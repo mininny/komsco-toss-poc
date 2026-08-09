@@ -1,0 +1,315 @@
+/**
+ * E2E 검증 (spec §15.4) — 실제 데브넷에 대고 전 플로우를 돌린다.
+ *
+ *   충전 → 결제 → 정산 → 출금  +  취소 4분기(S1/S2/S3/S4)
+ *
+ * 매 단계마다 I1(담보 == 발행량)을 확인한다.
+ */
+const API = process.env.API_URL ?? 'http://localhost:3001';
+
+let pass = 0;
+let fail = 0;
+const failures: string[] = [];
+
+function check(label: string, cond: boolean, detail = '') {
+  if (cond) {
+    pass++;
+    console.log(`  ✓ ${label}`);
+  } else {
+    fail++;
+    failures.push(label);
+    console.log(`  ✗ ${label} ${detail}`);
+  }
+}
+
+const key = () => `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+async function api(
+  path: string,
+  opts: { method?: string; token?: string; body?: unknown } = {},
+): Promise<any> {
+  const r = await fetch(`${API}${path}`, {
+    method: opts.method ?? 'GET',
+    headers: {
+      'content-type': 'application/json',
+      ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+    },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const text = await r.text();
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: r.status, body: json };
+}
+
+async function login(slug: string): Promise<string> {
+  const r = await api('/auth/login', { method: 'POST', body: { personaId: slug } });
+  if (r.status !== 200) throw new Error(`login failed for ${slug}: ${JSON.stringify(r.body)}`);
+  return r.body.token;
+}
+
+async function metrics(adminToken: string) {
+  return (await api('/admin/metrics', { token: adminToken })).body;
+}
+
+async function assertI1(adminToken: string, label: string) {
+  const m = await metrics(adminToken);
+  check(
+    `I1 유지 (${label}): ${m.collateral.exchangeMkrw} == ${m.collateral.lctTotalSupply}`,
+    m.collateral.ok,
+    JSON.stringify(m.collateral),
+  );
+  check(`I3 유지 (${label})`, m.pool.ok, JSON.stringify(m.pool));
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitCancel(id: string, want: string[], timeoutMs = 30_000) {
+  const t0 = Date.now();
+  let last = '';
+  while (Date.now() - t0 < timeoutMs) {
+    const r = await api(`/refund-requests/${id}/status`);
+    last = r.body.status;
+    if (want.includes(last)) return r.body;
+    await sleep(500);
+  }
+  return { status: last };
+}
+
+async function main() {
+  console.log('\n=== chak PoC E2E (devnet) ===\n');
+
+  const admin = await login('admin');
+  const u1 = await login('user1');
+  const u2 = await login('user2');
+  const m1 = await login('merchant1');
+  const m2 = await login('merchant2');
+
+  const health = (await api('/health')).body;
+  console.log(`chain ${health.chainId} @ block ${health.block}, privacy=${health.privacyAdapter}\n`);
+
+  await assertI1(admin, '시작');
+
+  // ── 1. 충전 ──────────────────────────────────────────────────────
+  console.log('\n[1] 충전 — 9만원 내고 10만원');
+  const balBefore = (await api('/me/balance', { token: u1 })).body;
+  const charge = await api('/charges', {
+    method: 'POST', token: u1, body: { amount: '100000', idempotencyKey: key() },
+  });
+  check('충전 생성', charge.status === 201, JSON.stringify(charge.body));
+  check('90/10 분해', charge.body.payerAmount === '90000' && charge.body.subsidyAmount === '10000',
+    JSON.stringify(charge.body));
+  check('충전 완료', charge.body.status === 'completed', charge.body.status);
+
+  const balAfter = (await api('/me/balance', { token: u1 })).body;
+  check(
+    `개인지갑 mKRW -90,000 (${balBefore.mkrwPersonal} → ${balAfter.mkrwPersonal})`,
+    BigInt(balBefore.mkrwPersonal) - BigInt(balAfter.mkrwPersonal) === 90_000n,
+  );
+  check(
+    `LCT +100,000 (${balBefore.lct} → ${balAfter.lct})`,
+    BigInt(balAfter.lct) - BigInt(balBefore.lct) === 100_000n,
+  );
+  check('LCT가 은닉 상태', BigInt(balAfter.shieldedLct) >= 100_000n, balAfter.shieldedLct);
+  await assertI1(admin, '충전 후');
+
+  // 멱등성
+  const dupKey = key();
+  const c1 = await api('/charges', { method: 'POST', token: u1, body: { amount: '10000', idempotencyKey: dupKey } });
+  const c2 = await api('/charges', { method: 'POST', token: u1, body: { amount: '10000', idempotencyKey: dupKey } });
+  check('멱등성: 같은 키 재요청이 같은 id 반환', c1.body.id === c2.body.id, `${c1.body.id} vs ${c2.body.id}`);
+
+  // ── 2. 결제 ──────────────────────────────────────────────────────
+  console.log('\n[2] 결제 — QR 스캔, 풀 내부 은닉 전송');
+  const qr = (await api('/merchant/qr?amount=30000', { token: m1 })).body;
+  check('동적 QR 발급', !!qr.payload && !!qr.nonce);
+
+  const t0 = Date.now();
+  const pay = await api('/payments', {
+    method: 'POST', token: u1, body: { qrPayload: qr.payload, idempotencyKey: key() },
+  });
+  const elapsed = Date.now() - t0;
+  check('결제 생성', pay.status === 201, JSON.stringify(pay.body));
+  check(`preconfirmed 도달 (${elapsed}ms)`, pay.body.status === 'preconfirmed', pay.body.status);
+  check('가맹점명 반환', pay.body.merchantName === '동네슈퍼', pay.body.merchantName);
+
+  // 이중 스캔 차단
+  const dup = await api('/payments', {
+    method: 'POST', token: u1, body: { qrPayload: qr.payload, idempotencyKey: key() },
+  });
+  check('동적 QR 재사용 차단', dup.status === 409, `${dup.status} ${JSON.stringify(dup.body)}`);
+
+  await sleep(2000);
+  const payDone = (await api(`/payments/${pay.body.id}`)).body;
+  check('completed 도달', payDone.status === 'completed', payDone.status);
+  await assertI1(admin, '결제 후');
+
+  // 결제가 온체인에 노출되지 않는가 — 은닉 전송이므로 chain_txs에 결제 관련 tx가 없어야 한다
+  const m1Summary = (await api('/merchant/summary', { token: m1 })).body;
+  check('가맹점 미정산 LCT +30,000', BigInt(m1Summary.unsettledLct) >= 30_000n, m1Summary.unsettledLct);
+
+  // ── 3. 취소 S1 (정산 전, 풀 내부 역전송) ────────────────────────
+  console.log('\n[3] 취소 S1 — 정산 전, 풀 내부 은닉 역전송');
+  const cancel1 = await api('/refund-requests', {
+    method: 'POST', token: u1,
+    body: { paymentId: pay.body.id, amount: '10000', reason: '테스트 취소', idempotencyKey: key() },
+  });
+  check('취소 요청 생성', cancel1.status === 201, JSON.stringify(cancel1.body));
+  check('pending_approval 상태', cancel1.body.status === 'pending_approval', cancel1.body.status);
+
+  const approvals = (await api('/merchant/refund-approvals', { token: m1 })).body;
+  check('가맹점 승인 대기 목록에 표시', approvals.some((a: any) => a.id === cancel1.body.id));
+
+  // 소프트 홀드 확인
+  const heldSummary = (await api('/merchant/summary', { token: m1 })).body;
+  check(`소프트 홀드 10,000 반영`, BigInt(heldSummary.softHold) >= 10_000n, heldSummary.softHold);
+  check('승인 대기 카운터', heldSummary.pendingApprovals >= 1, String(heldSummary.pendingApprovals));
+
+  await api(`/merchant/refund-approvals/${cancel1.body.id}`, {
+    method: 'POST', token: m1, body: { approve: true, idempotencyKey: key() },
+  });
+  const r1 = await waitCancel(cancel1.body.id, ['completed', 'failed']);
+  check('S1 취소 완료', r1.status === 'completed', JSON.stringify(r1));
+  check('S1 분기 선택', r1.branch === 'S1', r1.branch);
+  await assertI1(admin, 'S1 취소 후');
+
+  // ── 4. 취소 거절 ─────────────────────────────────────────────────
+  console.log('\n[4] 취소 거절 — 가맹점이 거절');
+  const cancel2 = await api('/refund-requests', {
+    method: 'POST', token: u1,
+    body: { paymentId: pay.body.id, amount: '1000', idempotencyKey: key() },
+  });
+  await api(`/merchant/refund-approvals/${cancel2.body.id}`, {
+    method: 'POST', token: m1, body: { approve: false, idempotencyKey: key() },
+  });
+  const r2 = (await api(`/refund-requests/${cancel2.body.id}/status`)).body;
+  check('거절 시 rejected', r2.status === 'rejected', r2.status);
+  check('실패 사유 기록', r2.failureCode === 'MERCHANT_REJECTED', r2.failureCode);
+
+  // ── 5. 정산 ──────────────────────────────────────────────────────
+  console.log('\n[5] 정산 — 가맹점이 원하는 시점에 즉시 (D+0)');
+  const beforeRedeem = (await api('/merchant/summary', { token: m1 })).body;
+  const red = await api('/redemptions', {
+    method: 'POST', token: m1, body: { amount: '20000', idempotencyKey: key() },
+  });
+  check('정산 생성', red.status === 201, JSON.stringify(red.body));
+  check('정산 완료', red.body.status === 'completed', red.body.status);
+  const afterRedeem = (await api('/merchant/summary', { token: m1 })).body;
+  check(
+    `정산 mKRW +20,000 (${beforeRedeem.settledMkrw} → ${afterRedeem.settledMkrw})`,
+    BigInt(afterRedeem.settledMkrw) - BigInt(beforeRedeem.settledMkrw) === 20_000n,
+  );
+  await assertI1(admin, '정산 후');
+
+  // ── 6. 취소 S3 (정산 후, mKRW 차감) ─────────────────────────────
+  console.log('\n[6] 취소 S3 — 정산 후, 가맹점 mKRW에서 차감');
+  // 가맹점의 LCT를 모두 정산해 S1/S2 경로를 없앤 뒤 취소를 요청한다
+  const s = (await api('/merchant/summary', { token: m1 })).body;
+  if (BigInt(s.redeemable) > 0n) {
+    await api('/redemptions', {
+      method: 'POST', token: m1, body: { amount: s.redeemable, idempotencyKey: key() },
+    });
+  }
+  const beforeS3 = (await api('/merchant/summary', { token: m1 })).body;
+  check('LCT 잔액 0 (S1/S2 경로 없음)', BigInt(beforeS3.unsettledLct) === 0n, beforeS3.unsettledLct);
+
+  const cancel3 = await api('/refund-requests', {
+    method: 'POST', token: u1,
+    body: { paymentId: pay.body.id, amount: '5000', idempotencyKey: key() },
+  });
+  await api(`/merchant/refund-approvals/${cancel3.body.id}`, {
+    method: 'POST', token: m1, body: { approve: true, idempotencyKey: key() },
+  });
+  const r3 = await waitCancel(cancel3.body.id, ['completed', 'failed']);
+  check('S3 취소 완료', r3.status === 'completed', JSON.stringify(r3));
+  check('S3 분기 선택', r3.branch === 'S3', r3.branch);
+  const afterS3 = (await api('/merchant/summary', { token: m1 })).body;
+  check(
+    `가맹점 mKRW -5,000 (${beforeS3.settledMkrw} → ${afterS3.settledMkrw})`,
+    BigInt(beforeS3.settledMkrw) - BigInt(afterS3.settledMkrw) === 5_000n,
+  );
+  await assertI1(admin, 'S3 취소 후');
+
+  // ── 7. 출금 ──────────────────────────────────────────────────────
+  console.log('\n[7] 출금 — 정산지갑 → 개인지갑');
+  const w = await api('/merchant/withdrawals', {
+    method: 'POST', token: m1, body: { amount: '5000', idempotencyKey: key() },
+  });
+  check('출금 완료', w.body.status === 'completed', JSON.stringify(w.body));
+  await assertI1(admin, '출금 후');
+
+  // ── 8. 취소 S4 (출금 후 → 처리 불가) ────────────────────────────
+  console.log('\n[8] 취소 S4 — 가맹점 재원 부족 시 실패 (자동 상계·대납 없음)');
+  const m2qr = (await api('/merchant/qr?amount=5000', { token: m2 })).body;
+  const pay2 = await api('/payments', {
+    method: 'POST', token: u1, body: { qrPayload: m2qr.payload, idempotencyKey: key() },
+  });
+  await sleep(1500);
+  // m2가 정산 후 전액 출금 → 재원 소진
+  const m2s = (await api('/merchant/summary', { token: m2 })).body;
+  await api('/redemptions', { method: 'POST', token: m2, body: { amount: m2s.redeemable, idempotencyKey: key() } });
+  const m2s2 = (await api('/merchant/summary', { token: m2 })).body;
+  await api('/merchant/withdrawals', { method: 'POST', token: m2, body: { amount: m2s2.withdrawable, idempotencyKey: key() } });
+
+  const cancel4 = await api('/refund-requests', {
+    method: 'POST', token: u1, body: { paymentId: pay2.body.id, amount: '5000', idempotencyKey: key() },
+  });
+  await api(`/merchant/refund-approvals/${cancel4.body.id}`, {
+    method: 'POST', token: m2, body: { approve: true, idempotencyKey: key() },
+  });
+  const r4 = await waitCancel(cancel4.body.id, ['completed', 'failed']);
+  check('S4 취소 실패', r4.status === 'failed', JSON.stringify(r4));
+  check('FUNDS_UNAVAILABLE 사유', r4.failureCode === 'FUNDS_UNAVAILABLE', r4.failureCode);
+  await assertI1(admin, 'S4 실패 후');
+
+  // ── 9. 정책 차단 ────────────────────────────────────────────────
+  console.log('\n[9] 정책 차단 데모 — 기획서 §5.1 위반 시나리오');
+  const demo = (await api('/admin/policy-demo', { token: admin })).body;
+  for (const r of demo.results) {
+    check(`${r.label} → ${r.blocked ? '차단' : '허용'}`, r.pass, r.reason ?? '');
+  }
+  check('정책 차단 전건 통과', demo.allPass);
+
+  // ── 10. 감사 뷰 ─────────────────────────────────────────────────
+  console.log('\n[10] 감사 뷰 — 은닉 거래를 평문으로 열람');
+  const audit = (await api('/admin/audit', { token: admin })).body;
+  const sends = audit.filter((a: any) => a.kind === 'send');
+  check('감사 뷰에서 은닉 전송 조회 가능', sends.length > 0, `${audit.length} entries`);
+  check('상대방 이름 해석', sends.some((a: any) => a.fromName && a.toName),
+    JSON.stringify(sends[0] ?? {}));
+  const reads = (await api('/admin/audit/reads', { token: admin })).body;
+  check('열람 이력 기록됨', reads.length > 0, `${reads.length} reads`);
+
+  // ── 11. 비용 리포트 ─────────────────────────────────────────────
+  console.log('\n[11] 비용 리포트');
+  const report = (await api('/admin/report', { token: admin })).body;
+  check('gasUsed 측정값 존재', Object.keys(report.measured).length > 0, JSON.stringify(report.measured));
+  check('절감률 산출', report.annualModel.savingPct > 0, String(report.annualModel.savingPct));
+  console.log(`     charge ${report.measured.charge?.avgGasUsed ?? '-'} gas → ${report.perTxKrw.charge}원`);
+  console.log(`     redeem ${report.measured.redeem?.avgGasUsed ?? '-'} gas → ${report.perTxKrw.redeem}원`);
+  console.log(`     연간 절감 ${report.annualModel.savingKrw.toLocaleString()}원 (${report.annualModel.savingPct}%)`);
+
+  // ── 결과 ────────────────────────────────────────────────────────
+  const finalM = await metrics(admin);
+  console.log('\n=== 최종 상태 ===');
+  console.log(`I1  담보 ${finalM.collateral.exchangeMkrw} == 발행 ${finalM.collateral.lctTotalSupply}  (delta ${finalM.collateral.delta})`);
+  console.log(`I3  풀보유 ${finalM.pool.holdings} == 은닉합 ${finalM.pool.totalShielded}  (delta ${finalM.pool.delta})`);
+  console.log(`거래량 ${JSON.stringify(finalM.volume)}`);
+  console.log(`지연   ${JSON.stringify(finalM.latency)}`);
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  if (fail > 0) {
+    console.log('\nfailures:');
+    failures.forEach((f) => console.log(`  - ${f}`));
+    process.exit(1);
+  }
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { API_URL, getToken } from './api.ts';
+
+/** 주기 폴링 훅 */
+export function usePoll<T>(fn: () => Promise<T>, ms = 3000, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+
+  const refresh = useCallback(async () => {
+    try {
+      setData(await fnRef.current());
+      setError(null);
+    } catch (e) {
+      setError(e as Error);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    if (ms <= 0) return;
+    const t = setInterval(() => void refresh(), ms);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ms, ...deps]);
+
+  return { data, error, refresh };
+}
+
+/**
+ * SSE 구독. EventSource는 헤더를 못 붙이므로 토큰을 쿼리로 넘기지 않고,
+ * fetch 스트림으로 직접 읽는다.
+ */
+export function useSSE(path: string, onEvent: (type: string, data: any) => void, enabled = true) {
+  const cbRef = useRef(onEvent);
+  cbRef.current = onEvent;
+
+  useEffect(() => {
+    if (!enabled) return;
+    const ctrl = new AbortController();
+    let stopped = false;
+
+    (async () => {
+      while (!stopped) {
+        try {
+          const r = await fetch(`${API_URL}${path}`, {
+            headers: { authorization: `Bearer ${getToken() ?? ''}`, accept: 'text/event-stream' },
+            signal: ctrl.signal,
+          });
+          if (!r.body) throw new Error('no stream');
+          const reader = r.body.getReader();
+          const dec = new TextDecoder();
+          let buf = '';
+          while (!stopped) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            const chunks = buf.split('\n\n');
+            buf = chunks.pop() ?? '';
+            for (const chunk of chunks) {
+              let type = 'message';
+              let payload = '';
+              for (const line of chunk.split('\n')) {
+                if (line.startsWith('event:')) type = line.slice(6).trim();
+                else if (line.startsWith('data:')) payload += line.slice(5).trim();
+              }
+              if (payload) {
+                try {
+                  cbRef.current(type, JSON.parse(payload));
+                } catch {
+                  /* keepalive 등 무시 */
+                }
+              }
+            }
+          }
+        } catch {
+          if (stopped) return;
+        }
+        await new Promise((r) => setTimeout(r, 1500)); // 재연결
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      ctrl.abort();
+    };
+  }, [path, enabled]);
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone?: 'ok' | 'err' | 'warn';
+}
+
+export function useToasts() {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const push = useCallback((text: string, tone?: Toast['tone'], ms = 3600) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, text, tone }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
+  }, []);
+  return { toasts, push };
+}
+
+/**
+ * 결제 도착 알림음 (spec §13.2 "SSE 결제 도착 토스트 + 사운드").
+ *
+ * 오디오 파일을 두지 않고 WebAudio로 2음 차임을 합성한다 — 시연 자산이
+ * 하나 줄고, 카운터에서 들리도록 볼륨·길이를 직접 조절할 수 있다.
+ *
+ * 브라우저 자동재생 정책상 AudioContext는 사용자 제스처 이후에만 소리가 난다.
+ * 가맹점 앱은 로그인 버튼을 누르는 시점에 이미 제스처가 발생하므로 문제되지 않는다.
+ */
+export function useChime() {
+  const ctxRef = useRef<AudioContext | null>(null);
+
+  return useCallback(() => {
+    try {
+      const Ctor = window.AudioContext ?? (window as any).webkitAudioContext;
+      if (!Ctor) return;
+      const ctx = (ctxRef.current ??= new Ctor());
+      if (ctx.state === 'suspended') void ctx.resume();
+
+      // 도착 느낌을 주는 상승 2음 (E6 → A6)
+      [1318.5, 1760].forEach((freq, i) => {
+        const t0 = ctx.currentTime + i * 0.13;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.22, t0 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.24);
+      });
+    } catch {
+      /* 소리는 있으면 좋은 것이지 필수가 아니다 */
+    }
+  }, []);
+}

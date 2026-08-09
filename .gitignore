@@ -1,0 +1,20 @@
+node_modules/
+dist/
+.DS_Store
+
+# 개인키가 들어 있다 — 절대 커밋하지 않는다
+.env
+.env.*
+!.env.example
+
+# Foundry 산출물
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# 로컬 체인 (scripts/local-chain.mjs)
+.anvil.pid
+.anvil.log
+
+# 로그
+*.log

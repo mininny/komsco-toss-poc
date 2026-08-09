@@ -1,0 +1,89 @@
+import { config as loadEnv } from 'dotenv';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import type { Address, Hex } from '@chak/shared';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+// ENV_FILE로 환경 파일을 통째로 갈아끼운다.
+// 로컬 체인(anvil) 시연은 컨트랙트 주소·RPC·DB가 전부 다르므로 .env를 건드리지 않고
+// .env.local을 쓴다 — 데브넷 설정을 실수로 덮어쓰는 사고를 막는다.
+//   ENV_FILE=.env.local pnpm api
+loadEnv({ path: join(root, process.env.ENV_FILE ?? '.env') });
+
+function req(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`missing env: ${name}`);
+  return v;
+}
+const num = (n: string, d?: number) => Number(process.env[n] ?? d ?? req(n));
+const bool = (n: string, d = false) => (process.env[n] ?? String(d)) === 'true';
+
+export const config = {
+  root,
+  port: num('PORT', 3001),
+
+  chain: {
+    rpcUrl: req('RPC_URL'),
+    chainId: num('CHAIN_ID'),
+    explorerUrl: process.env.EXPLORER_URL ?? '',
+  },
+
+  keys: {
+    deployer: req('DEPLOYER_PK') as Hex,
+    operator: req('OPERATOR_PK') as Hex,
+    relayerA: req('RELAYER_A_PK') as Hex,
+    relayerB: req('RELAYER_B_PK') as Hex,
+    pbRelayer: req('PB_RELAYER_PK') as Hex,
+    auditor: req('AUDITOR_PK') as Hex,
+  },
+
+  addr: {
+    krw: req('ADDR_KRW') as Address,
+    kyc: req('ADDR_KYC') as Address,
+    merchant: req('ADDR_MERCHANT') as Address,
+    lct: req('ADDR_LCT') as Address,
+    subsidy: req('ADDR_SUBSIDY') as Address,
+    exchange: req('ADDR_EXCHANGE') as Address,
+    privacyPool: req('PRIVACY_POOL_ADDR') as Address,
+    auditor: req('AUDITOR_ADDR') as Address,
+    operator: req('OPERATOR_ADDR') as Address,
+  },
+
+  wallets: {
+    mnemonic: req('WALLET_MNEMONIC'),
+    userBase: num('WALLET_INDEX_USER_BASE', 10),
+    merchantBase: num('WALLET_INDEX_MERCHANT_BASE', 20),
+    masterKey: req('KEYSTORE_MASTER_KEY'),
+  },
+
+  demo: {
+    userCount: num('DEMO_USER_COUNT', 5),
+    merchantCount: num('DEMO_MERCHANT_COUNT', 4),
+    initialMkrw: BigInt(process.env.DEMO_USER_INITIAL_MKRW ?? '1000000'),
+    subsidyBudget: BigInt(process.env.DEMO_SUBSIDY_BUDGET ?? '10000000'),
+    regionCode: num('DEMO_REGION_CODE', 11110),
+  },
+
+  app: {
+    databaseUrl: req('DATABASE_URL'),
+    jwtSecret: req('JWT_SECRET'),
+    qrHmacSecret: req('QR_HMAC_SECRET'),
+    cancelTimeoutSec: num('CANCEL_APPROVAL_TIMEOUT_SEC', 300),
+    cancelSoftHold: bool('CANCEL_SOFT_HOLD', true),
+    privacyAdapter: (process.env.PRIVACY_ADAPTER ?? 'mock') as 'mock' | 'pb',
+    discountRateBps: num('DISCOUNT_RATE_BPS', 1000),
+  },
+
+  report: {
+    gasPriceGwei: Number(process.env.REPORT_GAS_PRICE_GWEI ?? '0.001'),
+    ethKrw: Number(process.env.REPORT_ETH_KRW ?? '4500000'),
+    openBankingFeeKrw: Number(process.env.REPORT_OPENBANKING_FEE_KRW ?? '40'),
+    firmBankingFeeKrw: Number(process.env.REPORT_FIRMBANKING_FEE_KRW ?? '350'),
+  },
+} as const;
+
+/** 데모 페르소나 이름 (spec §2.5) */
+export const USER_NAMES = ['김민수', '이서연', '박지훈', '최유진', '정하나'];
+export const MERCHANT_NAMES = ['동네슈퍼', '우리정육점', '헤어살롱', '튼튼약국'];
+export const MERCHANT_BIZ_CODES = [5100, 5200, 7200, 5910];

@@ -1,0 +1,399 @@
+import {
+  KRWMockAbi, KYCRegistryAbi, LocalCurrencyTokenAbi, MerchantRegistryAbi, SubsidyTreasuryAbi,
+} from '@chak/shared';
+import type { Address } from '@chak/shared';
+import { q, q1, exec } from '../db/index.ts';
+import { config } from '../config.ts';
+import { submit } from '../chain/txQueue.ts';
+import { privacy } from '../privacy/index.ts';
+import { exchange, krw, lct, subsidy, publicClient, explorerAddress } from '../chain/client.ts';
+
+/**
+ * 운영자 콘솔 (spec §10.6, §14).
+ */
+
+// ─── 지표 ───────────────────────────────────────────────────────────
+
+export async function metrics() {
+  const [collateral, issued, budget, poolHoldings, totalShielded] = await Promise.all([
+    exchange.read.collateral() as Promise<bigint>,
+    exchange.read.issued() as Promise<bigint>,
+    subsidy.read.available() as Promise<bigint>,
+    privacy.poolHoldings(),
+    privacy.totalShielded(),
+  ]);
+
+  const volume = await q1<any>(`
+    SELECT (SELECT COUNT(*) FROM charges     WHERE status='completed')::int AS charges,
+           (SELECT COUNT(*) FROM payments    WHERE status IN ('preconfirmed','completed'))::int AS payments,
+           (SELECT COUNT(*) FROM redemptions WHERE status='completed')::int AS redemptions,
+           (SELECT COUNT(*) FROM withdrawals WHERE status='completed')::int AS withdrawals,
+           (SELECT COUNT(*) FROM cancel_requests WHERE status='completed')::int AS cancels_completed,
+           (SELECT COUNT(*) FROM cancel_requests WHERE status IN ('failed','rejected','expired'))::int AS cancels_failed,
+           (SELECT COUNT(*) FROM cancel_requests WHERE status='pending_approval')::int AS cancels_pending
+  `);
+
+  const latency = await q<any>(`
+    SELECT kind,
+           percentile_disc(0.5)  WITHIN GROUP (ORDER BY ms)::int AS p50,
+           percentile_disc(0.95) WITHIN GROUP (ORDER BY ms)::int AS p95,
+           percentile_disc(0.99) WITHIN GROUP (ORDER BY ms)::int AS p99,
+           COUNT(*)::int AS n
+    FROM latency_samples GROUP BY kind
+  `);
+
+  const gas = await q<any>(`
+    SELECT label, COUNT(*)::int AS n, AVG(gas_used)::bigint AS avg_gas, SUM(gas_used)::bigint AS total_gas
+    FROM chain_txs WHERE status='mined' AND gas_used IS NOT NULL GROUP BY label ORDER BY label
+  `);
+
+  const subsidyPulled = await q1<{ sum: string }>(
+    `SELECT COALESCE(SUM(subsidy_amount),0)::text AS sum FROM charges WHERE status='completed'`,
+  );
+
+  return {
+    // I1 — 담보 불변식. 대사 업무 소멸 가설의 온체인 증거물.
+    collateral: {
+      exchangeMkrw: String(collateral),
+      lctTotalSupply: String(issued),
+      delta: String(collateral - issued),
+      ok: collateral === issued,
+    },
+    // I3 — 풀 보유량 == 은닉 잔액 합
+    pool: {
+      holdings: String(poolHoldings),
+      totalShielded: String(totalShielded),
+      delta: String(poolHoldings - totalShielded),
+      ok: poolHoldings === totalShielded,
+    },
+    subsidy: { available: String(budget), pulledTotal: subsidyPulled?.sum ?? '0' },
+    volume,
+    latency: Object.fromEntries(latency.map((l) => [l.kind, l])),
+    gas: gas.map((g) => ({
+      label: g.label,
+      n: g.n,
+      avgGasUsed: String(g.avg_gas ?? 0),
+      totalGasUsed: String(g.total_gas ?? 0),
+    })),
+    invariants: {
+      I1: collateral === issued ? 'ok' : 'VIOLATED',
+      I3: poolHoldings === totalShielded ? 'ok' : 'VIOLATED',
+      lastCheckedAt: new Date().toISOString(),
+    },
+  };
+}
+
+// ─── 감사 뷰 (spec §7.5) ────────────────────────────────────────────
+
+export async function auditView(target: Address | null, from?: Date, to?: Date) {
+  const entries = await privacy.auditDecrypt(config.addr.auditor, target, { from, to });
+
+  // 모든 열람을 기록한다 — 감사 자체가 감사된다
+  await exec(
+    `INSERT INTO audit_reads (auditor, target, range_from, range_to) VALUES ($1,$2,$3,$4)`,
+    [config.addr.auditor, target, from ?? null, to ?? null],
+  );
+
+  // 주소 → 페르소나 이름 해석 (평문 수준 열람)
+  const wallets = await q<{ address: string; display_name: string; role: string }>(
+    `SELECT w.address, a.display_name, a.role FROM wallets w JOIN actors a ON a.id=w.actor_id`,
+  );
+  const nameOf = new Map(wallets.map((w) => [w.address.toLowerCase(), w.display_name]));
+
+  return entries.map((e) => ({
+    ref: e.ref,
+    kind: e.kind,
+    from: e.from,
+    fromName: e.from ? (nameOf.get(e.from.toLowerCase()) ?? null) : null,
+    to: e.to,
+    toName: e.to ? (nameOf.get(e.to.toLowerCase()) ?? null) : null,
+    amount: String(e.amount),
+    at: e.at,
+    memo: e.memo,
+  }));
+}
+
+export async function auditReads() {
+  return q(`SELECT * FROM audit_reads ORDER BY id DESC LIMIT 100`);
+}
+
+// ─── 명부 / 동결 / 회수 ─────────────────────────────────────────────
+
+export async function setKyc(address: Address, expirySec: number) {
+  return submit({
+    relayer: 'operator', to: config.addr.kyc, abi: KYCRegistryAbi,
+    functionName: 'setKYC', args: [address, BigInt(expirySec)], label: 'setKYC',
+  });
+}
+
+export async function revokeKyc(address: Address) {
+  return submit({
+    relayer: 'operator', to: config.addr.kyc, abi: KYCRegistryAbi,
+    functionName: 'revoke', args: [address], label: 'revokeKYC',
+  });
+}
+
+export async function setMerchantStatus(address: Address, status: number) {
+  return submit({
+    relayer: 'operator', to: config.addr.merchant, abi: MerchantRegistryAbi,
+    functionName: 'setStatus', args: [address, status], label: 'setMerchantStatus',
+  });
+}
+
+/** 가맹점 신규 등록 (spec §10.6). 시연 1번 항목의 '가맹점 등록'에 대응한다. */
+export async function registerMerchant(
+  address: Address,
+  regionCode: number,
+  businessCode: number,
+) {
+  return submit({
+    relayer: 'operator', to: config.addr.merchant, abi: MerchantRegistryAbi,
+    functionName: 'register', args: [address, regionCode, businessCode],
+    label: 'registerMerchant',
+  });
+}
+
+/**
+ * 할인 예산 편성 (spec §10.6, §13.3).
+ *
+ * `SubsidyTreasury.fund`는 호출자 지갑에서 pull하므로 운영자에게 mKRW가 있어야
+ * 한다. 은행 이체(온램프)가 목업인 PoC에서는 편성 시점에 필요한 만큼 mint한다 —
+ * 실제 시스템에서는 지자체 예산 계좌에서 들어오는 자금이다.
+ *
+ * 세 트랜잭션(mint → approve → fund)을 한 요청으로 묶어 콘솔에서 "예산 소진 →
+ * 충전 실패 → 예산 편성 → 충전 성공"을 끊김 없이 보여줄 수 있게 한다.
+ */
+export async function fundSubsidy(amount: bigint) {
+  const operator = config.addr.operator;
+  const bal = (await krw.read.balanceOf([operator])) as bigint;
+  if (bal < amount) {
+    await submit({
+      relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
+      functionName: 'mint', args: [operator, amount - bal], label: 'subsidyMint',
+    });
+  }
+  await submit({
+    relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
+    functionName: 'approve', args: [config.addr.subsidy, amount], label: 'subsidyApprove',
+  });
+  return submit({
+    relayer: 'operator', to: config.addr.subsidy, abi: SubsidyTreasuryAbi,
+    functionName: 'fund', args: [amount], label: 'subsidyFund',
+  });
+}
+
+export async function freeze(address: Address, on: boolean) {
+  return submit({
+    relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
+    functionName: on ? 'freeze' : 'unfreeze', args: [address], label: on ? 'freeze' : 'unfreeze',
+  });
+}
+
+/** 강제 회수 — freeze 후 forceTransfer (spec §5 부정 케이스) */
+export async function forceRecover(from: Address, to: Address, amount: bigint, reason: string) {
+  await freeze(from, true);
+  return submit({
+    relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
+    functionName: 'forceTransfer', args: [from, to, amount, reason], label: 'forceTransfer',
+  });
+}
+
+export async function mintMkrw(address: Address, amount: bigint) {
+  return submit({
+    relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
+    functionName: 'mint', args: [address, amount], label: 'onramp',
+  });
+}
+
+// ─── 비용 리포트 (spec §14.3, D9) ───────────────────────────────────
+
+export async function costReport(inputs?: {
+  merchants?: number;
+  settlementDaysPerYear?: number;
+  chargesPerYear?: number;
+}) {
+  const gas = await q<any>(`
+    SELECT label, AVG(gas_used)::bigint AS avg_gas, COUNT(*)::int AS n
+    FROM chain_txs WHERE status='mined' AND gas_used IS NOT NULL GROUP BY label
+  `);
+  const byLabel = Object.fromEntries(gas.map((g) => [g.label, Number(g.avg_gas ?? 0)]));
+
+  const { gasPriceGwei, ethKrw, openBankingFeeKrw, firmBankingFeeKrw } = config.report;
+  const krwPerGas = gasPriceGwei * 1e-9 * ethKrw;
+  const toKrw = (g: number) => Number((g * krwPerGas).toFixed(4));
+
+  const merchants = inputs?.merchants ?? 5000;
+  const settlementDays = inputs?.settlementDaysPerYear ?? 250;
+  const chargesPerYear = inputs?.chargesPerYear ?? 1_200_000;
+
+  const chargeKrw = toKrw(byLabel['charge'] ?? 0);
+  const redeemKrw = toKrw(byLabel['redeem'] ?? 0);
+
+  const current = {
+    chargeFeeKrw: chargesPerYear * openBankingFeeKrw,
+    settlementFeeKrw: merchants * settlementDays * firmBankingFeeKrw,
+  };
+  const tokenized = {
+    chargeFeeKrw: Math.round(chargesPerYear * chargeKrw),
+    // 토큰화 후에는 가맹점이 원할 때만 정산하므로 건수 자체가 줄어든다.
+    // 보수적으로 현행과 동일 건수를 가정해도 단가 차이만으로 절감이 성립한다.
+    settlementFeeKrw: Math.round(merchants * settlementDays * redeemKrw),
+  };
+  const currentTotal = current.chargeFeeKrw + current.settlementFeeKrw;
+  const tokenizedTotal = tokenized.chargeFeeKrw + tokenized.settlementFeeKrw;
+
+  return {
+    assumptions: {
+      gasPriceGwei,
+      ethKrw,
+      openBankingFeeKrw,
+      firmBankingFeeKrw,
+      note:
+        '데브넷 가스는 무료에 가까워(baseFee ~251 wei) gasUsed만 측정값이며, ' +
+        '원화 환산은 위 가정값 기반 모델이다.',
+    },
+    measured: Object.fromEntries(
+      gas.map((g) => [g.label, { avgGasUsed: Number(g.avg_gas ?? 0), samples: g.n }]),
+    ),
+    perTxKrw: {
+      charge: chargeKrw,
+      redeem: redeemKrw,
+      current_openbanking: openBankingFeeKrw,
+      current_firmbanking: firmBankingFeeKrw,
+    },
+    annualModel: {
+      inputs: { merchants, settlementDaysPerYear: settlementDays, chargesPerYear },
+      current: { ...current, totalKrw: currentTotal },
+      tokenized: { ...tokenized, totalKrw: tokenizedTotal },
+      savingKrw: currentTotal - tokenizedTotal,
+      savingPct: currentTotal ? Number((((currentTotal - tokenizedTotal) / currentTotal) * 100).toFixed(2)) : 0,
+    },
+  };
+}
+
+// ─── 정책 차단 데모 (spec §15.3) ────────────────────────────────────
+
+/**
+ * 기획서 §5.1의 위반 시나리오를 실제 체인에 대고 실행해 차단을 증명한다.
+ * eth_call로 시뮬레이션하므로 상태를 바꾸지 않는다.
+ */
+export async function policyDemo() {
+  const outsider = '0x000000000000000000000000000000000000dEaD' as Address;
+  const someUser = await q1<{ address: string }>(
+    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
+     WHERE a.role='user' AND w.kind='gov' LIMIT 1`,
+  );
+  const someMerchant = await q1<{ address: string }>(
+    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
+     WHERE a.role='merchant' AND w.kind='gov' LIMIT 1`,
+  );
+  const somePersonal = await q1<{ address: string }>(
+    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
+     WHERE a.role='user' AND w.kind='personal' LIMIT 1`,
+  );
+  const user = someUser?.address as Address;
+  const merchant = someMerchant?.address as Address;
+  const personal = somePersonal?.address as Address;
+
+  const cases: { id: string; label: string; expectBlocked: boolean; run: () => Promise<void> }[] = [
+    {
+      id: 'non-kyc',
+      label: '실명제 붕괴 — KYC 없는 주소로 전송',
+      expectBlocked: true,
+      run: () => tryTransfer(user, outsider),
+    },
+    {
+      id: 'dex',
+      label: '2차 시장 — 임의 컨트랙트(DEX)로 전송',
+      expectBlocked: true,
+      run: () => tryTransfer(user, config.addr.merchant), // 명부에 없는 임의 컨트랙트
+    },
+    {
+      id: 'personal-wallet',
+      label: 'I2 — 개인 지갑으로 LCT 전송',
+      expectBlocked: true,
+      run: () => tryTransfer(user, personal),
+    },
+    {
+      id: 'pool-escape',
+      label: '풀로 도피 — 풀에서 미등록 주소로 인출',
+      expectBlocked: true,
+      run: () => tryTransfer(config.addr.privacyPool, outsider),
+    },
+    {
+      // 대조군(positive control) — 차단이 무차별적이지 않음을 보인다.
+      // 은닉 모드에서는 LCT가 전부 풀에 있으므로, 실제로 실행 가능한 정상 경로는
+      // 풀 → 활성 가맹점(unshield)이다. 사용자 지자체지갑은 공개 잔액이 0이라
+      // 정책이 아닌 잔액 부족으로 실패하므로 대조군으로 부적합하다.
+      id: 'allowed',
+      label: '정상 경로 — 풀 → 활성 가맹점 인출 (허용되어야 함)',
+      expectBlocked: false,
+      run: () => tryTransfer(config.addr.privacyPool, merchant),
+    },
+  ];
+
+  const results = [];
+  for (const c of cases) {
+    let blocked = false;
+    let reason: string | null = null;
+    try {
+      await c.run();
+    } catch (e: any) {
+      blocked = true;
+      reason = e?.shortMessage ?? e?.message ?? 'reverted';
+    }
+    results.push({
+      id: c.id,
+      label: c.label,
+      expectBlocked: c.expectBlocked,
+      blocked,
+      pass: blocked === c.expectBlocked,
+      reason: reason?.slice(0, 200) ?? null,
+    });
+  }
+  return { results, allPass: results.every((r) => r.pass) };
+}
+
+async function tryTransfer(from: Address, to: Address): Promise<void> {
+  await publicClient.simulateContract({
+    address: config.addr.lct,
+    abi: LocalCurrencyTokenAbi,
+    functionName: 'transfer',
+    args: [to, 1n],
+    account: from,
+  });
+}
+
+export async function onchainSnapshot() {
+  const rows = await q<any>(
+    `SELECT a.id, a.role, a.display_name, a.slug,
+            MAX(CASE WHEN w.kind='personal' THEN w.address END) AS personal,
+            MAX(CASE WHEN w.kind='gov' THEN w.address END) AS gov
+     FROM actors a JOIN wallets w ON w.actor_id=a.id
+     GROUP BY a.id ORDER BY a.role, a.slug`,
+  );
+  return Promise.all(
+    rows.map(async (r) => {
+      const [mkrwPersonal, mkrwGov, openLct, shielded] = await Promise.all([
+        krw.read.balanceOf([r.personal]) as Promise<bigint>,
+        krw.read.balanceOf([r.gov]) as Promise<bigint>,
+        lct.read.balanceOf([r.gov]) as Promise<bigint>,
+        privacy.balanceOf(r.gov),
+      ]);
+      return {
+        id: r.id,
+        role: r.role,
+        name: r.display_name,
+        personal: r.personal,
+        gov: r.gov,
+        // 콘솔에서 주소를 바로 익스플로러로 열 수 있게 한다 (시연 §15.5 4번)
+        explorerGov: explorerAddress(r.gov),
+        explorerPersonal: explorerAddress(r.personal),
+        mkrwPersonal: String(mkrwPersonal),
+        mkrwGov: String(mkrwGov),
+        openLct: String(openLct),
+        shieldedLct: String(shielded),
+      };
+    }),
+  );
+}

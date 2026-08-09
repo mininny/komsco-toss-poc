@@ -1,0 +1,29 @@
+{
+  "name": "지역사랑상품권",
+  "short_name": "지역상품권",
+  "description": "지역사랑상품권 QR Pay 토큰화 PoC — 사용자 · 가맹점 · 운영자",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1115",
+  "theme_color": "#0f1115",
+  "lang": "ko",
+  "categories": ["finance"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "사용자 앱", "url": "/user" },
+    { "name": "가맹점 앱", "url": "/merchant" },
+    { "name": "운영자 콘솔", "url": "/admin" }
+  ]
+}

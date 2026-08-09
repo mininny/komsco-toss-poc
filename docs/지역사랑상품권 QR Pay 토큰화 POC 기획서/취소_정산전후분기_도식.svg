@@ -1,0 +1,58 @@
+<svg viewBox="0 0 880 420" xmlns="http://www.w3.org/2000/svg" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+  <style>
+    .fill-green { fill: #e9f6ee; stroke: #2f9e57; }
+    .fill-amber { fill: #fbf3e9; stroke: #c79a54; }
+    .lbl { font-size: 15px; fill: #1f2733; font-weight: 600; }
+    .sub { font-size: 12px; fill: #5b6472; }
+    .flow { font-size: 12.5px; fill: #37414f; }
+    .phase { font-size: 14px; fill: #1f2733; font-weight: 700; }
+    .note { font-size: 12px; fill: #b5732a; font-weight: 600; }
+    .reject { font-size: 12px; fill: #c0392b; font-weight: 600; }
+    .title { font-size: 18px; fill: #16202c; font-weight: 700; }
+  </style>
+
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 Z" fill="#37414f"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="10" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 Z" fill="#c07a2b"/>
+    </marker>
+  </defs>
+
+  <text x="30" y="40" class="title">취소 처리: 정산 상태에 따른 분기 (가맹점 승인 후)</text>
+
+  <!-- divider -->
+  <line x1="440" y1="72" x2="440" y2="400" stroke="#d8dce2" stroke-width="1.5" stroke-dasharray="4 5"/>
+
+  <!-- ===== 정산 전 ===== -->
+  <text x="40" y="100" class="phase">[정산 전] 정산 지갑에 토큰이 남아있음</text>
+
+  <rect class="fill-green" rx="8" x="130" y="126" width="200" height="54"/>
+  <text x="230" y="150" text-anchor="middle" class="lbl">정산 지갑</text>
+  <text x="230" y="168" text-anchor="middle" class="sub">지역화폐 토큰 보유</text>
+
+  <line x1="230" y1="180" x2="230" y2="284" stroke="#37414f" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="245" y="226" class="flow">토큰 즉시 역이동</text>
+  <text x="245" y="244" class="flow">(실자금 이동 없음)</text>
+
+  <rect class="fill-green" rx="8" x="130" y="286" width="200" height="54"/>
+  <text x="230" y="310" text-anchor="middle" class="lbl">사용자 지자체 지갑</text>
+  <text x="230" y="328" text-anchor="middle" class="sub">토큰 원복</text>
+
+  <!-- ===== 정산 후 ===== -->
+  <text x="480" y="100" class="phase">[정산 후] 이미 정산받아 스테이블코인 보유</text>
+
+  <rect class="fill-amber" rx="8" x="570" y="126" width="200" height="54"/>
+  <text x="670" y="150" text-anchor="middle" class="lbl">정산 지갑</text>
+  <text x="670" y="168" text-anchor="middle" class="sub">스테이블코인에서 차감</text>
+
+  <line x1="670" y1="180" x2="670" y2="284" stroke="#c07a2b" stroke-width="2" marker-end="url(#arrow-orange)"/>
+  <text x="685" y="226" class="note">차감 + 동액 재발행</text>
+
+  <rect class="fill-green" rx="8" x="570" y="286" width="200" height="54"/>
+  <text x="670" y="310" text-anchor="middle" class="lbl">사용자 지자체 지갑</text>
+  <text x="670" y="328" text-anchor="middle" class="sub">동액 토큰 재발행</text>
+
+  <text x="480" y="378" class="reject">잔액 부족 시 실패 → 반환 청구(민사)</text>
+</svg>

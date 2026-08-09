@@ -1,0 +1,38 @@
+{
+  "name": "chak-poc",
+  "private": true,
+  "version": "0.1.0",
+  "description": "지역사랑상품권 QR Pay 토큰화 PoC",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "contracts:build": "cd contracts && forge build",
+    "contracts:test": "cd contracts && forge test",
+    "contracts:verify-policy": "node scripts/verify-policy.mjs",
+    "contracts:deploy": "cd contracts && forge script script/Deploy.s.sol:Deploy --rpc-url $RPC_URL --broadcast --slow",
+    "abi:sync": "node scripts/sync-abi.mjs",
+    "db:up": "docker compose -f infra/docker-compose.yml up -d",
+    "db:down": "docker compose -f infra/docker-compose.yml down",
+    "db:migrate": "pnpm --filter @chak/api migrate",
+    "demo:seed": "pnpm --filter @chak/api seed",
+    "demo:reset": "pnpm --filter @chak/api reset",
+    "api": "pnpm --filter @chak/api dev",
+    "web": "pnpm --filter @chak/web dev",
+    "local:up": "node scripts/local-chain.mjs",
+    "local:down": "node scripts/local-chain.mjs --stop",
+    "local:e2e": "ENV_FILE=.env.local pnpm --filter @chak/api e2e",
+    "local:verify-policy": "ENV_FILE=.env.local node scripts/verify-policy.mjs",
+    "dev": "pnpm --parallel --filter @chak/api --filter @chak/web dev",
+    "dev:legacy": "pnpm --parallel --filter \"./apps/web-*\" dev",
+    "icons": "node scripts/gen-icons.mjs",
+    "demo:build": "pnpm --filter @chak/web build",
+    "demo:serve": "node scripts/serve.mjs",
+    "demo:tunnel": "cloudflared tunnel --url http://localhost:8080",
+    "e2e": "pnpm --filter @chak/api e2e"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

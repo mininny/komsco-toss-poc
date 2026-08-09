@@ -1,0 +1,51 @@
+<svg viewBox="0 0 925 250" xmlns="http://www.w3.org/2000/svg" font-family="'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',sans-serif">
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 Z" fill="#444"/></marker>
+  </defs>
+  <style>
+    .zone{fill:#F2F5F9;stroke:#9DB2C8;stroke-width:1.2;stroke-dasharray:6 5}
+    .kzone{fill:#FBF6EC;stroke:#C9A85C;stroke-width:1.2;stroke-dasharray:6 5}
+    .zl{font-size:14px;font-weight:800;fill:#5B7699;text-anchor:middle}
+    .kl{font-size:14px;font-weight:800;fill:#9A7A2E;text-anchor:middle}
+    .box{fill:#fff;stroke:#555;stroke-width:1.6}
+    .t{font-size:15px;font-weight:700;fill:#222;text-anchor:middle}
+    .al{font-size:12.5px;fill:#444;text-anchor:middle}
+    .f{stroke:#444;stroke-width:2;fill:none;marker-end:url(#a)}
+  </style>
+
+  <text x="462" y="28" text-anchor="middle" font-size="18" font-weight="800" fill="#111">현행 자금 흐름: 충전 → 결제 → 정산</text>
+
+  <!-- zones -->
+  <rect class="zone" x="10" y="52" width="352" height="150" rx="10"/>
+  <text class="zl" x="186" y="76">은행망</text>
+  <rect class="kzone" x="372" y="52" width="180" height="150" rx="10"/>
+  <text class="kl" x="462" y="76">조폐공사</text>
+  <text class="kl" x="462" y="94" font-size="12">(원장 · 자체 결제망)</text>
+  <rect class="zone" x="562" y="52" width="353" height="150" rx="10"/>
+  <text class="zl" x="738" y="76">은행망</text>
+
+  <!-- boxes -->
+  <rect class="box" x="22" y="112" width="145" height="60" rx="8"/>
+  <text class="t" x="94" y="147">사용자 계좌</text>
+  <rect class="box" x="207" y="112" width="145" height="60" rx="8"/>
+  <text class="t" x="279" y="140">입금용 계좌</text>
+  <text class="al" x="279" y="160">(무이자)</text>
+  <rect class="box" x="390" y="112" width="145" height="60" rx="8"/>
+  <text class="t" x="462" y="147">조폐공사 원장</text>
+  <rect class="box" x="577" y="112" width="145" height="60" rx="8"/>
+  <text class="t" x="649" y="140">출금용 계좌</text>
+  <text class="al" x="649" y="160">(무이자)</text>
+  <rect class="box" x="762" y="112" width="145" height="60" rx="8"/>
+  <text class="t" x="834" y="147">가맹점 계좌</text>
+
+  <!-- arrows -->
+  <line class="f" x1="167" y1="142" x2="205" y2="142"/>
+  <line class="f" x1="352" y1="142" x2="388" y2="142"/>
+  <line class="f" x1="535" y1="142" x2="575" y2="142"/>
+  <line class="f" x1="722" y1="142" x2="760" y2="142"/>
+
+  <!-- arrow labels -->
+  <text class="al" x="94" y="222">① 충전: 일 1회 합계 입금 (D+0)</text>
+  <text class="al" x="462" y="222">② 결제: 원장 내부 이동 (현금 이동 없음)</text>
+  <text class="al" x="834" y="222">③ 정산: 가맹점별 대량이체 (D+1~2)</text>
+</svg>

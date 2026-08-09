@@ -1,0 +1,25 @@
+{
+  "name": "@chak/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5180 --strictPort --host",
+    "build": "vite build",
+    "preview": "vite preview --port 5180 --host",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chak/shared": "workspace:*",
+    "@chak/ui": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.7",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  }
+}

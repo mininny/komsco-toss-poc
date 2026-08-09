@@ -1,0 +1,118 @@
+import { pool, exec, q1 } from '../db/index.ts';
+import { migrate } from '../db/migrate.ts';
+import { config, USER_NAMES, MERCHANT_NAMES, MERCHANT_BIZ_CODES } from '../config.ts';
+import { userWallets, merchantWallets, encryptKey } from '../chain/keystore.ts';
+import { privacy } from '../privacy/index.ts';
+import { lct } from '../chain/client.ts';
+import { logger } from '../lib/logger.ts';
+
+/**
+ * 데모 시딩 — 사용자 5인 로테이션 + 가맹점 4곳 (spec §2.5, D11).
+ *
+ * 온체인 등록(KYC/명부/permit)은 contracts/script/Seed.s.sol이 담당한다.
+ * 이 스크립트는 백엔드 DB에 페르소나·지갑을 등록하고, 이미 온체인에 존재하는
+ * 공개 LCT 잔액을 은닉 기장에 동기화한다.
+ */
+export async function seed(): Promise<void> {
+  await migrate();
+
+  for (let k = 0; k < config.demo.userCount; k++) {
+    const w = userWallets(k);
+    await upsertActor({
+      slug: `user${k + 1}`,
+      role: 'user',
+      displayName: USER_NAMES[k] ?? `사용자${k + 1}`,
+      regionCode: config.demo.regionCode,
+      businessCode: null,
+      personal: w.personal,
+      gov: w.gov,
+    });
+  }
+
+  for (let j = 0; j < config.demo.merchantCount; j++) {
+    const w = merchantWallets(j);
+    await upsertActor({
+      slug: `merchant${j + 1}`,
+      role: 'merchant',
+      displayName: MERCHANT_NAMES[j] ?? `가맹점${j + 1}`,
+      regionCode: config.demo.regionCode,
+      businessCode: MERCHANT_BIZ_CODES[j] ?? null,
+      personal: w.personal,
+      gov: w.gov,
+    });
+  }
+
+  await upsertActor({
+    slug: 'admin',
+    role: 'admin',
+    displayName: '조폐공사 운영자',
+    regionCode: null,
+    businessCode: null,
+    personal: { address: config.addr.operator, privateKey: config.keys.operator, path: 'env', index: -1 },
+    gov: { address: config.addr.auditor, privateKey: config.keys.auditor, path: 'env', index: -2 },
+  });
+
+  await syncShieldedFromChain();
+  logger.info('seed complete');
+}
+
+async function upsertActor(a: {
+  slug: string;
+  role: 'user' | 'merchant' | 'admin';
+  displayName: string;
+  regionCode: number | null;
+  businessCode: number | null;
+  personal: { address: string; privateKey: string; path: string; index: number };
+  gov: { address: string; privateKey: string; path: string; index: number };
+}) {
+  const row = await q1<{ id: string }>(
+    `INSERT INTO actors (role, display_name, slug, region_code, business_code)
+     VALUES ($1,$2,$3,$4,$5)
+     ON CONFLICT (slug) DO UPDATE SET display_name=EXCLUDED.display_name
+     RETURNING id`,
+    [a.role, a.displayName, a.slug, a.regionCode, a.businessCode],
+  );
+  const actorId = row!.id;
+
+  for (const [kind, w] of [['personal', a.personal], ['gov', a.gov]] as const) {
+    await exec(
+      `INSERT INTO wallets (actor_id, kind, address, hd_path, enc_key)
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (actor_id, kind) DO UPDATE
+         SET address=EXCLUDED.address, hd_path=EXCLUDED.hd_path, enc_key=EXCLUDED.enc_key`,
+      [actorId, kind, w.address, w.path, JSON.stringify(encryptKey(w.privateKey as `0x${string}`))],
+    );
+  }
+  await exec(
+    `INSERT INTO provisioning_jobs (actor_id, status) VALUES ($1,'completed')
+     ON CONFLICT (actor_id) DO UPDATE SET status='completed', updated_at=now()`,
+    [actorId],
+  );
+}
+
+/**
+ * 온체인에 이미 LCT를 보유한 지자체 지갑을 은닉 기장으로 옮긴다.
+ * (Seed.s.sol의 스모크 충전 등으로 생긴 공개 잔액을 데모 시작 상태로 정리)
+ */
+async function syncShieldedFromChain(): Promise<void> {
+  const rows = await pool.query<{ address: string }>(
+    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
+     WHERE w.kind='gov' AND a.role IN ('user','merchant')`,
+  );
+  for (const r of rows.rows) {
+    const open = (await lct.read.balanceOf([r.address as `0x${string}`])) as bigint;
+    if (open > 0n) {
+      logger.info({ address: r.address, amount: String(open) }, 'shielding pre-existing LCT');
+      await privacy.shield(r.address as `0x${string}`, open);
+    }
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  seed()
+    .then(() => pool.end())
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    });
+}

@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import jsQR from 'jsqr';
+
+/**
+ * QR 스캐너 (spec §13.1 "카메라 or QR 이미지 붙여넣기/선택").
+ *
+ * 디코더 선택
+ *   - BarcodeDetector가 있으면 사용한다 (Android Chrome — 네이티브라 빠르고 배터리도 덜 먹는다)
+ *   - 없으면 jsQR로 폴백한다. iOS Safari에는 BarcodeDetector가 없으므로
+ *     아이폰 시연에서는 사실상 jsQR 경로가 쓰인다.
+ *
+ * 입력 경로 3종
+ *   camera  실제 스캔. getUserMedia는 보안 컨텍스트(HTTPS 또는 localhost)에서만 동작한다.
+ *   image   사진 촬영·앨범 선택. 카메라 권한이 막힌 환경의 우회로.
+ *   paste   페이로드 문자열 직접 입력. 데스크톱 화면 시연용.
+ */
+
+type Mode = 'camera' | 'image' | 'paste';
+
+interface BarcodeDetectorLike {
+  detect(source: CanvasImageSource): Promise<{ rawValue: string }[]>;
+}
+
+const hasBarcodeDetector = () => typeof (globalThis as any).BarcodeDetector === 'function';
+const cameraAvailable = () =>
+  typeof navigator !== 'undefined' &&
+  !!navigator.mediaDevices?.getUserMedia &&
+  (window.isSecureContext || location.hostname === 'localhost');
+
+/** ImageData에서 QR을 읽는다. jsQR은 반전된 코드도 시도한다. */
+function decodeImageData(d: ImageData): string | null {
+  const r = jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+  return r?.data ?? null;
+}
+
+export function QrScanner({
+  onResult,
+  hint,
+}: {
+  onResult: (text: string) => void;
+  hint?: string;
+}) {
+  const canUseCamera = cameraAvailable();
+  const [mode, setMode] = useState<Mode>(canUseCamera ? 'camera' : 'paste');
+  const [err, setErr] = useState<string | null>(null);
+  const [paste, setPaste] = useState('');
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  // 같은 코드가 프레임마다 반복 인식되는 것을 막는다
+  const firedRef = useRef(false);
+
+  const emit = useCallback(
+    (text: string) => {
+      if (firedRef.current) return;
+      firedRef.current = true;
+      onResult(text);
+    },
+    [onResult],
+  );
+
+  // ─── 카메라 루프 ─────────────────────────────────────────────────
+  useEffect(() => {
+    if (mode !== 'camera') return;
+    let stopped = false;
+    let raf = 0;
+    let detector: BarcodeDetectorLike | null = null;
+    firedRef.current = false;
+
+    if (hasBarcodeDetector()) {
+      try {
+        detector = new (globalThis as any).BarcodeDetector({ formats: ['qr_code'] });
+      } catch {
+        detector = null;
+      }
+    }
+
+    (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+        if (stopped) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const v = videoRef.current;
+        if (!v) return;
+        v.srcObject = stream;
+        // iOS는 playsInline 없이는 전체화면으로 튀어나간다 (JSX 속성으로도 지정)
+        v.setAttribute('playsinline', 'true');
+        await v.play();
+        setErr(null);
+      } catch (e: any) {
+        setErr(
+          e?.name === 'NotAllowedError'
+            ? '카메라 권한이 거부되었습니다. 사진 선택이나 직접 입력을 사용하세요.'
+            : '카메라를 열 수 없습니다. 사진 선택이나 직접 입력을 사용하세요.',
+        );
+        return;
+      }
+
+      let last = 0;
+      const tick = async (ts: number) => {
+        if (stopped) return;
+        raf = requestAnimationFrame(tick);
+        // 10fps로 제한 — 매 프레임 디코딩은 발열·배터리만 먹는다
+        if (ts - last < 100) return;
+        last = ts;
+
+        const v = videoRef.current;
+        const c = canvasRef.current;
+        if (!v || !c || v.readyState < 2 || !v.videoWidth) return;
+
+        try {
+          if (detector) {
+            const found = await detector.detect(v);
+            if (found[0]?.rawValue) return emit(found[0].rawValue);
+            return;
+          }
+          // jsQR 경로 — 긴 변을 480px로 줄여 디코딩 비용을 낮춘다
+          const scale = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight));
+          c.width = Math.round(v.videoWidth * scale);
+          c.height = Math.round(v.videoHeight * scale);
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          ctx.drawImage(v, 0, 0, c.width, c.height);
+          const text = decodeImageData(ctx.getImageData(0, 0, c.width, c.height));
+          if (text) emit(text);
+        } catch {
+          /* 프레임 단위 실패는 무시하고 다음 프레임에서 재시도 */
+        }
+      };
+      raf = requestAnimationFrame(tick);
+    })();
+
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+  }, [mode, emit]);
+
+  // ─── 이미지 파일 ─────────────────────────────────────────────────
+  const onFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    setErr(null);
+    try {
+      const bmp = await createImageBitmap(file);
+      const scale = Math.min(1, 1000 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale);
+      c.height = Math.round(bmp.height * scale);
+      const ctx = c.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(bmp, 0, 0, c.width, c.height);
+      const text = decodeImageData(ctx.getImageData(0, 0, c.width, c.height));
+      if (text) {
+        firedRef.current = false;
+        emit(text);
+      } else {
+        setErr('이미지에서 QR을 찾지 못했습니다. 더 크게 찍어 보세요.');
+      }
+    } catch {
+      setErr('이미지를 읽을 수 없습니다.');
+    }
+  };
+
+  // 클립보드 이미지 붙여넣기 (데스크톱에서 QR 캡처 → Cmd+V)
+  useEffect(() => {
+    if (mode !== 'image') return;
+    const onPaste = (e: ClipboardEvent) => {
+      const item = Array.from(e.clipboardData?.items ?? []).find((i) =>
+        i.type.startsWith('image/'),
+      );
+      if (item) void onFile(item.getAsFile());
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+
+  const MODES: [Mode, string, boolean][] = [
+    ['camera', '카메라', canUseCamera],
+    ['image', '사진', true],
+    ['paste', '직접 입력', true],
+  ];
+
+  return (
+    <div className="col" style={{ gap: 12 }}>
+      <div className="seg">
+        {MODES.filter(([, , ok]) => ok).map(([m, label]) => (
+          <button key={m} data-on={mode === m} onClick={() => { setErr(null); setMode(m); }}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {!canUseCamera && mode !== 'paste' && (
+        <div className="tiny muted">
+          카메라는 HTTPS(또는 localhost)에서만 열립니다. 휴대폰 시연은 터널 URL로 접속하세요.
+        </div>
+      )}
+      {err && <div className="badge err" style={{ whiteSpace: 'normal', lineHeight: 1.5 }}>{err}</div>}
+
+      {mode === 'camera' && (
+        <div className="scanner">
+          <video ref={videoRef} playsInline muted autoPlay />
+          <div className="scanner-frame" />
+          <canvas ref={canvasRef} style={{ display: 'none' }} />
+        </div>
+      )}
+
+      {mode === 'image' && (
+        <label className="dropzone">
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={(e) => void onFile(e.target.files?.[0])}
+          />
+          <div style={{ fontSize: 30 }}>🖼</div>
+          <div className="small">QR 사진을 찍거나 이미지를 선택하세요</div>
+          <div className="tiny muted">클립보드 이미지는 붙여넣기(⌘V)도 됩니다</div>
+        </label>
+      )}
+
+      {mode === 'paste' && (
+        <div className="col" style={{ gap: 8 }}>
+          <textarea
+            className="input mono"
+            rows={4}
+            placeholder="chak://pay?d=..."
+            value={paste}
+            onChange={(e) => setPaste(e.target.value)}
+          />
+          <button
+            className="btn sec"
+            disabled={!paste.trim()}
+            onClick={() => {
+              firedRef.current = false;
+              emit(paste.trim());
+            }}
+          >
+            이 페이로드로 결제
+          </button>
+        </div>
+      )}
+
+      {hint && <div className="tiny muted">{hint}</div>}
+    </div>
+  );
+}
