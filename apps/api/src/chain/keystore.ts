@@ -18,6 +18,8 @@ export interface EncryptedKey {
   version: 1;
 }
 
+export type EncryptedSecret = EncryptedKey;
+
 const masterKey = Buffer.from(config.wallets.masterKey, 'hex');
 if (masterKey.length !== 32) {
   throw new Error('KEYSTORE_MASTER_KEY must be 32 bytes (64 hex chars)');
@@ -43,6 +45,28 @@ export function decryptKey(e: EncryptedKey): Hex {
     decipher.final(),
   ]);
   return `0x${pt.toString('hex')}` as Hex;
+}
+
+/** Encrypt non-key recovery material (for example a PB mnemonic) at rest. */
+export function encryptSecret(value: string): EncryptedSecret {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', masterKey, iv);
+  const ct = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  return {
+    iv: iv.toString('hex'),
+    tag: cipher.getAuthTag().toString('hex'),
+    ciphertext: ct.toString('hex'),
+    version: 1,
+  };
+}
+
+export function decryptSecret(e: EncryptedSecret): string {
+  const decipher = createDecipheriv('aes-256-gcm', masterKey, Buffer.from(e.iv, 'hex'));
+  decipher.setAuthTag(Buffer.from(e.tag, 'hex'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(e.ciphertext, 'hex')),
+    decipher.final(),
+  ]).toString('utf8');
 }
 
 // ─── HD 파생 (spec §2.5) ────────────────────────────────────────────

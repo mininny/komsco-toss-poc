@@ -18,6 +18,24 @@ function req(name: string): string {
 }
 const num = (n: string, d?: number) => Number(process.env[n] ?? d ?? req(n));
 const bool = (n: string, d = false) => (process.env[n] ?? String(d)) === 'true';
+const opt = (n: string) => process.env[n]?.trim() || undefined;
+const csv = (n: string) => (opt(n) ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+
+const corsOrigins = csv('CORS_ORIGINS');
+if (process.env.NODE_ENV === 'production' && corsOrigins.length === 0) {
+  throw new Error('missing env: CORS_ORIGINS (comma-separated exact web origins)');
+}
+
+const privacyAdapter = (process.env.PRIVACY_ADAPTER ?? 'mock') as 'mock' | 'pb';
+if (!['mock', 'pb'].includes(privacyAdapter)) {
+  throw new Error('PRIVACY_ADAPTER must be mock or pb');
+}
+if (privacyAdapter === 'pb') {
+  for (const name of ['PB_SERVER_URL', 'PB_APP_ID', 'PB_ADMIN_KEY']) req(name);
+  if (Boolean(opt('PB_CLIENT_ID')) !== Boolean(opt('PB_CLIENT_SECRET'))) {
+    throw new Error('PB_CLIENT_ID and PB_CLIENT_SECRET must be configured together');
+  }
+}
 
 export const config = {
   root,
@@ -71,10 +89,22 @@ export const config = {
     databaseUrl: req('DATABASE_URL'),
     jwtSecret: req('JWT_SECRET'),
     qrHmacSecret: req('QR_HMAC_SECRET'),
+    corsOrigins,
     cancelTimeoutSec: num('CANCEL_APPROVAL_TIMEOUT_SEC', 300),
     cancelSoftHold: bool('CANCEL_SOFT_HOLD', true),
-    privacyAdapter: (process.env.PRIVACY_ADAPTER ?? 'mock') as 'mock' | 'pb',
+    privacyAdapter,
     discountRateBps: num('DISCOUNT_RATE_BPS', 1000),
+  },
+
+  privacyBoost: {
+    serverUrl: opt('PB_SERVER_URL'),
+    appId: opt('PB_APP_ID'),
+    adminKey: opt('PB_ADMIN_KEY'),
+    auditGateway: opt('PB_AUDIT_GATEWAY') as Address | undefined,
+    clientId: opt('PB_CLIENT_ID'),
+    clientSecret: opt('PB_CLIENT_SECRET'),
+    allowPlaintext: bool('PB_ALLOW_PLAINTEXT', false),
+    timeoutMs: num('PB_TIMEOUT_MS', 180_000),
   },
 
   report: {

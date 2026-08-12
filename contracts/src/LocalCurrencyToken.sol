@@ -13,7 +13,7 @@ import {IKYCRegistry, IMerchantRegistry} from "./interfaces/IRegistries.sol";
 ///         전송이 허용되는 대상:
 ///           - KYC 유효 사용자 지갑
 ///           - 활성 가맹점 지갑
-///           - Privacy Boost 풀
+///           - Privacy Boost 풀과 입금 릴레이어
 ///           - Exchange (금고)
 ///
 ///         풀에서 나오는 출금(unshield)도 일반 전송이라 이 훅을 통과해야 하므로,
@@ -27,6 +27,8 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
 
     address public exchange;
     address public privacyPool;
+    address public privacyRelayer;
+    address public auditor;
 
     mapping(address => bool) public frozen;
     bool public paused;
@@ -38,12 +40,20 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
     error AccountFrozen(address account);
     error TokenPaused();
     error ZeroAddress();
+    error RecoverySourceNotFrozen(address account);
+    error InvalidRecoveryDestination(address account);
+    error NotConfiguredAuditor(address account);
 
     event Frozen(address indexed account);
     event Unfrozen(address indexed account);
     event PausedSet(bool paused);
     event ExchangeSet(address indexed exchange);
     event PrivacyPoolSet(address indexed privacyPool);
+    event PrivacyRelayerSet(address indexed privacyRelayer);
+    event AuditorSet(address indexed auditor);
+    event AuditReadLogged(
+        address indexed auditor, address indexed target, uint64 rangeFrom, uint64 rangeTo, bytes32 resultDigest
+    );
     event ForcedTransfer(address indexed from, address indexed to, uint256 amount, string reason);
 
     constructor(address admin, address operator, IKYCRegistry kyc_, IMerchantRegistry merchants_)
@@ -77,7 +87,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
 
     function _checkParty(address account) internal view {
         if (frozen[account]) revert AccountFrozen(account);
-        if (account == exchange || account == privacyPool) return;
+        if (account == exchange || account == privacyPool || account == privacyRelayer) return;
         if (kyc.isValid(account)) return;
         if (merchantRegistry.isActive(account)) return;
         revert TransferNotAllowed(account);
@@ -93,7 +103,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
 
     function _partyOk(address account) internal view returns (bool) {
         if (frozen[account]) return false;
-        if (account == exchange || account == privacyPool) return true;
+        if (account == exchange || account == privacyPool || account == privacyRelayer) return true;
         return kyc.isValid(account) || merchantRegistry.isActive(account);
     }
 
@@ -128,12 +138,22 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
         emit PausedSet(p);
     }
 
-    /// @notice 부정 사용 강제 회수. 훅을 우회하므로 freeze된 계정에서도 회수 가능하고,
-    ///         회수 대상 주소가 명부에 없어도 동작한다. freeze 후 회수라는 순서상 필수.
+    /// @notice Mock privacy profile의 감사 열람 증적. 실제 PB profile에서는 PB의
+    ///         AuditGateway가 같은 역할을 한다. 감사자 EOA가 직접 제출해야 한다.
+    function logAuditRead(address target, uint64 rangeFrom, uint64 rangeTo, bytes32 resultDigest) external {
+        if (msg.sender != auditor) revert NotConfiguredAuditor(msg.sender);
+        emit AuditReadLogged(msg.sender, target, rangeFrom, rangeTo, resultDigest);
+    }
+
+    /// @notice 부정 사용 강제 회수. 출발지는 먼저 freeze되어야 하고 목적지는 일반
+    ///         정책상 허용 주소여야 한다. 따라서 운영자 기능으로도 개인지갑에 LCT를
+    ///         보내 I2를 깨뜨릴 수 없다.
     function forceTransfer(address from, address to, uint256 amount, string calldata reason)
         external
         onlyRole(OPERATOR_ROLE)
     {
+        if (!frozen[from]) revert RecoverySourceNotFrozen(from);
+        if (!_partyOk(to)) revert InvalidRecoveryDestination(to);
         _forcing = true;
         _update(from, to, amount);
         _forcing = false;
@@ -146,6 +166,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
 
     function setExchange(address exchange_) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (exchange_ == address(0)) revert ZeroAddress();
+        if (exchange != address(0)) _revokeRole(EXCHANGE_ROLE, exchange);
         exchange = exchange_;
         _grantRole(EXCHANGE_ROLE, exchange_);
         emit ExchangeSet(exchange_);
@@ -155,5 +176,17 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
         if (pool == address(0)) revert ZeroAddress();
         privacyPool = pool;
         emit PrivacyPoolSet(pool);
+    }
+
+    function setPrivacyRelayer(address relayer) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (relayer == address(0)) revert ZeroAddress();
+        privacyRelayer = relayer;
+        emit PrivacyRelayerSet(relayer);
+    }
+
+    function setAuditor(address auditor_) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (auditor_ == address(0)) revert ZeroAddress();
+        auditor = auditor_;
+        emit AuditorSet(auditor_);
     }
 }

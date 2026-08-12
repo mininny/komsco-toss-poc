@@ -14,8 +14,8 @@ remappings = [
 runs = 256
 
 [profile.default.invariant]
-runs = 256
-depth = 32
+runs = 1000
+depth = 50
 fail_on_revert = false
 
 [rpc_endpoints]

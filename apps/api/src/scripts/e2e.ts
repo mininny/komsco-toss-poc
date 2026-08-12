@@ -5,6 +5,8 @@
  *
  * 매 단계마다 I1(담보 == 발행량)을 확인한다.
  */
+import { privacy, pool as dbPool } from '../privacy/index.ts';
+
 const API = process.env.API_URL ?? 'http://localhost:3001';
 
 let pass = 0;
@@ -80,6 +82,17 @@ async function waitCancel(id: string, want: string[], timeoutMs = 30_000) {
   return { status: last };
 }
 
+async function waitPayment(id: string, want: string[], timeoutMs = 30_000) {
+  const t0 = Date.now();
+  let last: any = { status: '' };
+  while (Date.now() - t0 < timeoutMs) {
+    last = (await api(`/payments/${id}`)).body;
+    if (want.includes(last.status)) return last;
+    await sleep(500);
+  }
+  return last;
+}
+
 async function main() {
   console.log('\n=== chak PoC E2E (devnet) ===\n');
 
@@ -143,8 +156,9 @@ async function main() {
   });
   check('동적 QR 재사용 차단', dup.status === 409, `${dup.status} ${JSON.stringify(dup.body)}`);
 
-  await sleep(2000);
-  const payDone = (await api(`/payments/${pay.body.id}`)).body;
+  // Real PB finality includes sequencer/prover/indexer latency. Poll the
+  // application lifecycle instead of assuming mock-speed completion.
+  const payDone = await waitPayment(pay.body.id, ['completed', 'failed']);
   check('completed 도달', payDone.status === 'completed', payDone.status);
   await assertI1(admin, '결제 후');
 
@@ -190,18 +204,66 @@ async function main() {
   check('거절 시 rejected', r2.status === 'rejected', r2.status);
   check('실패 사유 기록', r2.failureCode === 'MERCHANT_REJECTED', r2.failureCode);
 
+  // 서로 다른 idempotency key로 동시에 남은 금액보다 큰 부분취소를 예약해도
+  // payment row lock 때문에 정확히 하나만 성공해야 한다.
+  console.log('\n[4-a] 동시 부분취소 — 초과 환불 경합 차단');
+  const concurrentBodies = [key(), key()].map((idempotencyKey) => ({
+    paymentId: pay.body.id,
+    amount: '15000',
+    idempotencyKey,
+  }));
+  const concurrent = await Promise.all(
+    concurrentBodies.map((body) =>
+      api('/refund-requests', { method: 'POST', token: u1, body }),
+    ),
+  );
+  const accepted = concurrent.filter((r) => r.status === 201);
+  const blocked = concurrent.filter((r) => r.status === 400);
+  check('동시 요청 중 하나만 예약', accepted.length === 1, JSON.stringify(concurrent));
+  check('다른 요청은 CANCEL_AMOUNT_EXCEEDS',
+    blocked.length === 1 && blocked[0].body?.error?.code === 'CANCEL_AMOUNT_EXCEEDS',
+    JSON.stringify(blocked));
+  if (accepted[0]) {
+    await api(`/merchant/refund-approvals/${accepted[0].body.id}`, {
+      method: 'POST', token: m1, body: { approve: false, idempotencyKey: key() },
+    });
+  }
+
+  // ── 4-b. 취소 S2 (unshield 후 redeem 전) ─────────────────────────
+  console.log('\n[4-b] 취소 S2 — 공개 LCT, redeem 전 역이동');
+  const merchantMe = (await api('/me', { token: m1 })).body;
+  const beforeS2Setup = (await api('/merchant/summary', { token: m1 })).body;
+  const privateAmount = BigInt(beforeS2Setup.shieldedLct);
+  if (privateAmount > 0n) {
+    await privacy.unshield(merchantMe.gov, privateAmount, `e2e:s2:${key()}:unshield`);
+  }
+  const cancelS2 = await api('/refund-requests', {
+    method: 'POST', token: u1,
+    body: { paymentId: pay.body.id, amount: '2000', idempotencyKey: key() },
+  });
+  await api(`/merchant/refund-approvals/${cancelS2.body.id}`, {
+    method: 'POST', token: m1, body: { approve: true, idempotencyKey: key() },
+  });
+  const s2 = await waitCancel(cancelS2.body.id, ['completed', 'failed']);
+  check('S2 취소 완료', s2.status === 'completed', JSON.stringify(s2));
+  check('S2 분기 선택', s2.branch === 'S2', s2.branch);
+  await assertI1(admin, 'S2 취소 후');
+
   // ── 5. 정산 ──────────────────────────────────────────────────────
   console.log('\n[5] 정산 — 가맹점이 원하는 시점에 즉시 (D+0)');
   const beforeRedeem = (await api('/merchant/summary', { token: m1 })).body;
+  const redeemAmount = BigInt(beforeRedeem.redeemable) < 10_000n
+    ? BigInt(beforeRedeem.redeemable)
+    : 10_000n;
   const red = await api('/redemptions', {
-    method: 'POST', token: m1, body: { amount: '20000', idempotencyKey: key() },
+    method: 'POST', token: m1, body: { amount: String(redeemAmount), idempotencyKey: key() },
   });
   check('정산 생성', red.status === 201, JSON.stringify(red.body));
   check('정산 완료', red.body.status === 'completed', red.body.status);
   const afterRedeem = (await api('/merchant/summary', { token: m1 })).body;
   check(
-    `정산 mKRW +20,000 (${beforeRedeem.settledMkrw} → ${afterRedeem.settledMkrw})`,
-    BigInt(afterRedeem.settledMkrw) - BigInt(beforeRedeem.settledMkrw) === 20_000n,
+    `정산 mKRW +${redeemAmount} (${beforeRedeem.settledMkrw} → ${afterRedeem.settledMkrw})`,
+    BigInt(afterRedeem.settledMkrw) - BigInt(beforeRedeem.settledMkrw) === redeemAmount,
   );
   await assertI1(admin, '정산 후');
 
@@ -305,11 +367,14 @@ async function main() {
   if (fail > 0) {
     console.log('\nfailures:');
     failures.forEach((f) => console.log(`  - ${f}`));
+    await dbPool.end();
     process.exit(1);
   }
+  await dbPool.end();
 }
 
-main().catch((e) => {
+main().catch(async (e) => {
   console.error(e);
+  await dbPool.end().catch(() => {});
   process.exit(1);
 });

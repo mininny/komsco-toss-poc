@@ -53,12 +53,8 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
         bytes32 ref
     );
     event Redeemed(address indexed merchant, uint256 amount, bytes32 ref);
-    event CancelledBeforeRedeem(
-        address indexed user, address indexed merchant, uint256 amount, bytes32 ref
-    );
-    event CancelledAfterRedeem(
-        address indexed user, address indexed merchant, uint256 amount, bytes32 ref
-    );
+    event CancelledBeforeRedeem(address indexed user, address indexed merchant, uint256 amount, bytes32 ref);
+    event CancelledAfterRedeem(address indexed user, address indexed merchant, uint256 amount, bytes32 ref);
     event DiscountRateSet(uint16 bps);
     event LinkedPayerSet(address indexed govWallet, address indexed payer);
 
@@ -121,11 +117,7 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
     // 2. 정산 — 등록 가맹점 전용. 토큰을 현금화하는 유일한 경로 (깡 차단)
     // ------------------------------------------------------------------
 
-    function redeem(address merchant, uint256 amount, bytes32 ref)
-        external
-        onlyRole(RELAYER_ROLE)
-        nonReentrant
-    {
+    function redeem(address merchant, uint256 amount, bytes32 ref) external onlyRole(RELAYER_ROLE) nonReentrant {
         if (amount == 0) revert ZeroAmount();
         _consumeRef(ref);
         if (!merchantRegistry.isActive(merchant)) revert NotActiveMerchant(merchant);
@@ -197,11 +189,7 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
     }
 
     /// @notice 충전 금액 분해 미리보기 (프론트 "9만원 내고 10만원" 표시용)
-    function previewCharge(uint256 gross)
-        external
-        view
-        returns (uint256 payerAmount, uint256 subsidyAmount)
-    {
+    function previewCharge(uint256 gross) external view returns (uint256 payerAmount, uint256 subsidyAmount) {
         subsidyAmount = (gross * discountRateBps) / BPS_DENOMINATOR;
         payerAmount = gross - subsidyAmount;
     }

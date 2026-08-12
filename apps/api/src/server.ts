@@ -9,13 +9,14 @@ import { config } from './config.ts';
 import { pool, q, q1 } from './db/index.ts';
 import { logger } from './lib/logger.ts';
 import { AppError } from './lib/errors.ts';
-import { withIdempotency } from './lib/idempotency.ts';
+import { idempotencyEntityId, withIdempotency } from './lib/idempotency.ts';
 import { signToken, readSession, requireRole, loadActor } from './lib/auth.ts';
 import { subscribe, topics } from './realtime/sse.ts';
+import { recordActivity, subscribeActivity } from './realtime/activity.ts';
 import { resyncNonces } from './chain/txQueue.ts';
 import { startSweeper } from './recovery/sweep.ts';
 import { krw, lct, exchange, explorerAddress, explorerTx } from './chain/client.ts';
-import { privacy } from './privacy/index.ts';
+import { initializePrivacy, privacy, privacyHealth } from './privacy/index.ts';
 import { issueQr, decodeQr } from './qr.ts';
 import * as Charge from './domain/charge.ts';
 import * as Payment from './domain/payment.ts';
@@ -25,7 +26,47 @@ import * as Admin from './domain/admin.ts';
 import * as Provisioning from './domain/provisioning.ts';
 
 const app = Fastify({ logger: false });
-await app.register(cors, { origin: true, credentials: true });
+await app.register(cors, {
+  // Local development remains convenient; production refuses to boot without an exact allowlist.
+  origin: config.app.corsOrigins.length ? config.app.corsOrigins : true,
+  credentials: true,
+});
+
+const requestStarted = new WeakMap<object, number>();
+const quietPaths = new Set([
+  '/health',
+  '/admin/activity-feed',
+  '/admin/feed',
+  '/me/feed',
+  '/merchant/feed',
+  '/admin/metrics',
+  '/admin/snapshot',
+]);
+
+app.addHook('onRequest', async (req) => {
+  requestStarted.set(req, Date.now());
+});
+
+app.addHook('onResponse', async (req, reply) => {
+  const path = req.url.split('?')[0] ?? req.url;
+  if (quietPaths.has(path)) return;
+  let actor: { actorId: string; role: string } | null = null;
+  if (req.headers.authorization) {
+    try {
+      const session = readSession(req);
+      actor = { actorId: session.actorId, role: session.role };
+    } catch {
+      // Failed/expired authentication is represented by the response status.
+    }
+  }
+  const durationMs = Date.now() - (requestStarted.get(req) ?? Date.now());
+  const level = reply.statusCode >= 500 ? 'error' : reply.statusCode >= 400 ? 'warn' : req.method === 'GET' ? 'debug' : 'info';
+  recordActivity('api', `${req.method} ${path} 응답 ${reply.statusCode}`, {
+    requestId: req.id,
+    durationMs,
+    ...(actor ?? {}),
+  }, level);
+});
 
 // BigInt를 JSON으로 직렬화 (전 응답에서 문자열로)
 app.setSerializerCompiler(() => (data) =>
@@ -168,7 +209,11 @@ app.post('/charges', async (req, reply) => {
   const s = requireRole(req, 'user');
   const b = body(CreateChargeBody, req.body);
   const out = await withIdempotency(s.actorId, b.idempotencyKey, { amount: String(b.amount) }, () =>
-    Charge.createCharge(s.actorId, b.amount),
+    Charge.createCharge(
+      s.actorId,
+      b.amount,
+      idempotencyEntityId(s.actorId, b.idempotencyKey, 'charge'),
+    ),
   );
   return reply.status(201).send(out);
 });
@@ -214,7 +259,12 @@ app.post('/payments', async (req, reply) => {
   const out = await withIdempotency(
     s.actorId, b.idempotencyKey,
     { qrPayload: b.qrPayload, amount: b.amount ? String(b.amount) : null },
-    () => Payment.createPayment(s.actorId, b.qrPayload, b.amount),
+    () => Payment.createPayment(
+      s.actorId,
+      b.qrPayload,
+      b.amount,
+      idempotencyEntityId(s.actorId, b.idempotencyKey, 'payment'),
+    ),
   );
   return reply.status(201).send(out);
 });
@@ -241,7 +291,11 @@ app.post('/redemptions', async (req, reply) => {
   const s = requireRole(req, 'merchant');
   const b = body(CreateRedemptionBody, req.body);
   const out = await withIdempotency(s.actorId, b.idempotencyKey, { amount: String(b.amount) }, () =>
-    Settle.createRedemption(s.actorId, b.amount),
+    Settle.createRedemption(
+      s.actorId,
+      b.amount,
+      idempotencyEntityId(s.actorId, b.idempotencyKey, 'redemption'),
+    ),
   );
   return reply.status(201).send(out);
 });
@@ -250,7 +304,11 @@ app.post('/merchant/withdrawals', async (req, reply) => {
   const s = requireRole(req, 'merchant');
   const b = body(CreateWithdrawalBody, req.body);
   const out = await withIdempotency(s.actorId, b.idempotencyKey, { amount: String(b.amount) }, () =>
-    Settle.createWithdrawal(s.actorId, b.amount),
+    Settle.createWithdrawal(
+      s.actorId,
+      b.amount,
+      idempotencyEntityId(s.actorId, b.idempotencyKey, 'withdrawal'),
+    ),
   );
   return reply.status(201).send(out);
 });
@@ -267,8 +325,14 @@ app.post('/refund-requests', async (req, reply) => {
   const b = body(CreateCancelBody, req.body);
   const out = await withIdempotency(
     s.actorId, b.idempotencyKey,
-    { paymentId: b.paymentId, amount: String(b.amount) },
-    () => Cancel.requestCancel(s.actorId, b.paymentId, b.amount, b.reason),
+    { paymentId: b.paymentId, amount: String(b.amount), reason: b.reason ?? null },
+    () => Cancel.requestCancel(
+      s.actorId,
+      b.paymentId,
+      b.amount,
+      b.reason,
+      idempotencyEntityId(s.actorId, b.idempotencyKey, 'cancel'),
+    ),
   );
   return reply.status(201).send(out);
 });
@@ -325,67 +389,141 @@ app.get('/admin/audit/reads', async (req) => {
 });
 
 app.post('/admin/kyc', async (req) => {
-  requireRole(req, 'admin');
+  const s = requireRole(req, 'admin');
   const b = body(
-    z.object({ address: z.string(), expiry: z.number().int().optional(), revoke: z.boolean().optional() }),
+    z.object({
+      address: z.string(),
+      expiry: z.number().int().optional(),
+      revoke: z.boolean().optional(),
+      idempotencyKey: z.string().min(8),
+    }),
     req.body,
   );
-  const r = b.revoke
-    ? await Admin.revokeKyc(b.address as Address)
-    : await Admin.setKyc(b.address as Address, b.expiry ?? Math.floor(Date.now() / 1000) + 31_536_000);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  return withIdempotency(s.actorId, b.idempotencyKey, b, async () => {
+    const op = `admin:${s.actorId}:${b.idempotencyKey}:kyc`;
+    const r = b.revoke
+      ? await Admin.revokeKyc(b.address as Address, op)
+      : await Admin.setKyc(
+          b.address as Address,
+          b.expiry ?? Math.floor(Date.now() / 1000) + 31_536_000,
+          op,
+        );
+    return { hash: r.hash, explorer: explorerTx(r.hash) };
+  });
 });
 
 app.post('/admin/merchants', async (req) => {
-  requireRole(req, 'admin');
+  const s = requireRole(req, 'admin');
   const b = body(
     z.object({
       address: z.string(),
       regionCode: z.number().int().min(0).max(65535),
       businessCode: z.number().int().min(0).max(65535),
+      idempotencyKey: z.string().min(8),
     }),
     req.body,
   );
-  const r = await Admin.registerMerchant(b.address as Address, b.regionCode, b.businessCode);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  return withIdempotency(s.actorId, b.idempotencyKey, b, async () => {
+    const r = await Admin.registerMerchant(
+      b.address as Address,
+      b.regionCode,
+      b.businessCode,
+      `admin:${s.actorId}:${b.idempotencyKey}:register-merchant`,
+    );
+    return { hash: r.hash, explorer: explorerTx(r.hash) };
+  });
 });
 
 app.patch('/admin/merchants', async (req) => {
-  requireRole(req, 'admin');
-  const b = body(z.object({ address: z.string(), status: z.number().int().min(0).max(3) }), req.body);
-  const r = await Admin.setMerchantStatus(b.address as Address, b.status);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  const s = requireRole(req, 'admin');
+  const b = body(z.object({
+    address: z.string(),
+    status: z.number().int().min(0).max(3),
+    idempotencyKey: z.string().min(8),
+  }), req.body);
+  return withIdempotency(s.actorId, b.idempotencyKey, b, async () => {
+    const r = await Admin.setMerchantStatus(
+      b.address as Address,
+      b.status,
+      `admin:${s.actorId}:${b.idempotencyKey}:merchant-status`,
+    );
+    return { hash: r.hash, explorer: explorerTx(r.hash) };
+  });
 });
 
 app.post('/admin/subsidy/fund', async (req) => {
-  requireRole(req, 'admin');
-  const b = body(z.object({ amount: z.coerce.bigint().positive() }), req.body);
-  const r = await Admin.fundSubsidy(b.amount);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  const s = requireRole(req, 'admin');
+  const b = body(z.object({
+    amount: z.coerce.bigint().positive(), idempotencyKey: z.string().min(8),
+  }), req.body);
+  return withIdempotency(s.actorId, b.idempotencyKey, { amount: String(b.amount) }, async () => {
+    const r = await Admin.fundSubsidy(
+      b.amount,
+      `admin:${s.actorId}:${b.idempotencyKey}:subsidy`,
+    );
+    return { hash: r.hash, explorer: explorerTx(r.hash) };
+  });
 });
 
 app.post('/admin/freeze', async (req) => {
-  requireRole(req, 'admin');
-  const b = body(z.object({ address: z.string(), on: z.boolean() }), req.body);
-  const r = await Admin.freeze(b.address as Address, b.on);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  const s = requireRole(req, 'admin');
+  const b = body(z.object({
+    address: z.string(), on: z.boolean(), idempotencyKey: z.string().min(8),
+  }), req.body);
+  return withIdempotency(s.actorId, b.idempotencyKey, b, async () => {
+    const r = await Admin.freeze(
+      b.address as Address,
+      b.on,
+      `admin:${s.actorId}:${b.idempotencyKey}:freeze`,
+    );
+    return { hash: r.hash, explorer: explorerTx(r.hash) };
+  });
 });
 
 app.post('/admin/force-recover', async (req) => {
-  requireRole(req, 'admin');
+  const s = requireRole(req, 'admin');
   const b = body(
-    z.object({ from: z.string(), to: z.string(), amount: z.coerce.bigint().positive(), reason: z.string() }),
+    z.object({
+      from: z.string(), to: z.string(), amount: z.coerce.bigint().positive(),
+      reason: z.string(), idempotencyKey: z.string().min(8),
+    }),
     req.body,
   );
-  const r = await Admin.forceRecover(b.from as Address, b.to as Address, b.amount, b.reason);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  return withIdempotency(
+    s.actorId,
+    b.idempotencyKey,
+    { ...b, amount: String(b.amount) },
+    async () => {
+      const r = await Admin.forceRecover(
+        b.from as Address,
+        b.to as Address,
+        b.amount,
+        b.reason,
+        `admin:${s.actorId}:${b.idempotencyKey}:force-recover`,
+      );
+      return { hash: r.hash, explorer: explorerTx(r.hash) };
+    },
+  );
 });
 
 app.post('/admin/onramp', async (req) => {
-  requireRole(req, 'admin');
-  const b = body(z.object({ address: z.string(), amount: z.coerce.bigint().positive() }), req.body);
-  const r = await Admin.mintMkrw(b.address as Address, b.amount);
-  return { hash: r.hash, explorer: explorerTx(r.hash) };
+  const s = requireRole(req, 'admin');
+  const b = body(z.object({
+    address: z.string(), amount: z.coerce.bigint().positive(), idempotencyKey: z.string().min(8),
+  }), req.body);
+  return withIdempotency(
+    s.actorId,
+    b.idempotencyKey,
+    { address: b.address, amount: String(b.amount) },
+    async () => {
+      const r = await Admin.mintMkrw(
+        b.address as Address,
+        b.amount,
+        `admin:${s.actorId}:${b.idempotencyKey}:onramp`,
+      );
+      return { hash: r.hash, explorer: explorerTx(r.hash) };
+    },
+  );
 });
 
 app.get('/admin/report', async (req) => {
@@ -411,6 +549,11 @@ app.get('/admin/feed', async (req, reply) => {
   await subscribe(reply, topics.admin(), req.headers['last-event-id'] as string | undefined);
 });
 
+app.get('/admin/activity-feed', async (req, reply) => {
+  requireRole(req, 'admin');
+  subscribeActivity(reply);
+});
+
 // ─── health ─────────────────────────────────────────────────────────
 
 app.get('/health', async () => {
@@ -423,6 +566,7 @@ app.get('/health', async () => {
     chainId: config.chain.chainId,
     block: String(block),
     privacyAdapter: privacy.kind,
+    privacy: privacyHealth(),
     contracts: config.addr,
   };
 });
@@ -430,6 +574,12 @@ app.get('/health', async () => {
 // ─── boot ───────────────────────────────────────────────────────────
 
 const start = async () => {
+  recordActivity('system', 'Chak API 시작 중', {
+    port: config.port,
+    chainId: config.chain.chainId,
+    privacyAdapter: config.app.privacyAdapter,
+  });
+  await initializePrivacy();
   await resyncNonces();
   startSweeper(5_000);
   await app.listen({ port: config.port, host: '0.0.0.0' });

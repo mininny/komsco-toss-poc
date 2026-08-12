@@ -33,11 +33,7 @@ contract CollateralInvariantTest is BaseTest {
 
     /// I1 — 담보 == 발행량. 4개 진입점 전부 양변을 동액 변동시킨다.
     function invariant_I1_collateralEqualsSupply() public view {
-        assertEq(
-            krw.balanceOf(address(exchange)),
-            lct.totalSupply(),
-            "I1 violated: collateral != totalSupply"
-        );
+        assertEq(krw.balanceOf(address(exchange)), lct.totalSupply(), "I1 violated: collateral != totalSupply");
     }
 
     /// I2 — LCT는 개인 지갑에 존재할 수 없다. 훅이 구조적으로 보장한다.
@@ -50,11 +46,7 @@ contract CollateralInvariantTest is BaseTest {
 
     /// I4 — 누적 보조금 인출액이 충전액의 할인율 몫과 정확히 일치한다.
     function invariant_I4_subsidyMatchesDiscountShare() public view {
-        assertEq(
-            10_000_000 - treasury.available(),
-            handler.ghostSubsidyPulled(),
-            "I4 violated: subsidy drain mismatch"
-        );
+        assertEq(10_000_000 - treasury.available(), handler.ghostSubsidyPulled(), "I4 violated: subsidy drain mismatch");
     }
 
     /// 담보는 절대 발행량보다 적을 수 없다 (지급 불능 방지). I1의 부분집합이지만
@@ -68,7 +60,6 @@ contract CollateralInvariantTest is BaseTest {
     ///      "공허한 통과" 방지는 아래 test_allPathsExecute_withInvariantHeldThroughout이
     ///      결정론적으로 담당한다.
     function afterInvariant() public view {
-
         console2.log("charge       ", handler.okCharge());
         console2.log("payment      ", handler.okPayment());
         console2.log("shield       ", handler.okShield());

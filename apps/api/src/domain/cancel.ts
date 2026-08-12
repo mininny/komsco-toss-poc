@@ -1,15 +1,16 @@
 import { keccak256, toHex } from 'viem';
 import { ChakExchangeAbi, type CancelBranch } from '@chak/shared';
-import { q1, q, exec } from '../db/index.ts';
+import { q1, q, exec, tx } from '../db/index.ts';
 import { config } from '../config.ts';
-import { submit, toChainRevert, ChainRevert } from '../chain/txQueue.ts';
+import { submit, toChainRevert, ChainPending, ChainRevert } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
-import { transition, fail } from '../lib/machine.ts';
+import { transition, transitionWithClient, fail } from '../lib/machine.ts';
 import { AppError, mapContractError, isAlreadyProcessed } from '../lib/errors.ts';
 import { publishBoth, publish, topics } from '../realtime/sse.ts';
 import { loadActor, type ActorWallets } from '../lib/auth.ts';
 import { krw, lct } from '../chain/client.ts';
 import { logger } from '../lib/logger.ts';
+import { crashPoint } from '../lib/chaos.ts';
 
 /**
  * 취소 (spec §5)
@@ -31,35 +32,59 @@ export async function requestCancel(
   paymentId: string,
   amount: bigint,
   reason?: string,
+  requestedId?: string,
 ) {
-  const p = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [paymentId]);
-  if (!p) throw new AppError('NOT_FOUND', 404);
-  if (p.user_id !== userId) throw new AppError('FORBIDDEN', 403);
-
-  // 결제 존재·금액·중복 취소 여부 검증 (spec §5.5)
-  const inflight = await q1<{ sum: string }>(
-    `SELECT COALESCE(SUM(amount),0)::text AS sum FROM cancel_requests
-     WHERE payment_id=$1 AND status IN ('pending_approval','approved','executing','post_shield')`,
-    [paymentId],
-  );
-  const available = BigInt(p.amount) - BigInt(p.cancelled_amount) - BigInt(inflight?.sum ?? '0');
-  if (amount > available) {
-    throw new AppError('CANCEL_AMOUNT_EXCEEDS', 400, {
-      requested: String(amount),
-      available: String(available),
-    });
+  if (requestedId) {
+    const existing = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [requestedId]);
+    if (existing) {
+      if (
+        existing.user_id !== userId || existing.payment_id !== paymentId
+        || BigInt(existing.amount) !== amount
+      ) {
+        throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
+      }
+      return present(existing);
+    }
   }
+  // payment 행을 잠근 상태에서 가용액 계산과 요청 생성을 끝낸다. 서로 다른
+  // idempotency key로 동시에 들어온 부분 취소도 이 임계구역을 순서대로 통과한다.
+  const created = await tx(async (c) => {
+    const payment = await c.query<any>(`SELECT * FROM payments WHERE id=$1 FOR UPDATE`, [paymentId]);
+    const p = payment.rows[0];
+    if (!p) throw new AppError('NOT_FOUND', 404);
+    if (p.user_id !== userId) throw new AppError('FORBIDDEN', 403);
+    if (!['preconfirmed', 'completed'].includes(p.status)) {
+      throw new AppError('PAYMENT_NOT_CANCELLABLE', 409);
+    }
 
-  const row = await q1<{ id: string }>(
-    `INSERT INTO cancel_requests
-       (payment_id, user_id, merchant_id, amount, status, reason, onchain_ref, expires_at)
-     VALUES ($1,$2,$3,$4,'pending_approval',$5,'pending', now() + ($6 || ' seconds')::interval)
-     RETURNING id`,
-    [paymentId, userId, p.merchant_id, String(amount), reason ?? null,
-     String(config.app.cancelTimeoutSec)],
-  );
-  const id = row!.id;
-  await exec(`UPDATE cancel_requests SET onchain_ref=$2 WHERE id=$1`, [id, keccak256(toHex(id))]);
+    const inflight = await c.query<{ sum: string }>(
+      `SELECT COALESCE(SUM(amount),0)::text AS sum FROM cancel_requests
+       WHERE payment_id=$1 AND status IN ('pending_approval','approved','executing','post_shield')`,
+      [paymentId],
+    );
+    const available =
+      BigInt(p.amount) - BigInt(p.cancelled_amount) - BigInt(inflight.rows[0]?.sum ?? '0');
+    if (amount > available) {
+      throw new AppError('CANCEL_AMOUNT_EXCEEDS', 400, {
+        requested: String(amount),
+        available: String(available),
+      });
+    }
+
+    const id = requestedId ?? crypto.randomUUID();
+    const onchainRef = keccak256(toHex(id));
+    await c.query(
+      `INSERT INTO cancel_requests
+         (id, payment_id, user_id, merchant_id, amount, status, reason, onchain_ref, expires_at)
+       VALUES ($1,$2,$3,$4,$5,'pending_approval',$6,$7,
+               now() + ($8 || ' seconds')::interval)`,
+      [id, paymentId, userId, p.merchant_id, String(amount), reason ?? null, onchainRef,
+       String(config.app.cancelTimeoutSec)],
+    );
+    return { id, payment: p };
+  });
+  const { id } = created;
+  const p = created.payment;
 
   const user = await loadActor(userId);
   await publishBoth(topics.merchant(p.merchant_id), {
@@ -77,26 +102,42 @@ export async function requestCancel(
 // ─── 2) 가맹점 승인 / 거절 ──────────────────────────────────────────
 
 export async function decideCancel(merchantId: string, cancelId: string, approve: boolean) {
-  const c = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
-  if (!c) throw new AppError('NOT_FOUND', 404);
-  if (c.merchant_id !== merchantId) throw new AppError('FORBIDDEN', 403);
+  const decision = await tx(async (db) => {
+    const selected = await db.query<any>(
+      `SELECT * FROM cancel_requests WHERE id=$1 FOR UPDATE`,
+      [cancelId],
+    );
+    const c = selected.rows[0];
+    if (!c) throw new AppError('NOT_FOUND', 404);
+    if (c.merchant_id !== merchantId) throw new AppError('FORBIDDEN', 403);
+    if (c.status !== 'pending_approval') return { status: c.status, changed: false };
 
-  if (!approve) {
-    await transition('cancel_requests', cancelId, 'pending_approval', 'rejected', {
+    // 만료 스위퍼와 승인 요청의 경합도 동일 row lock 아래서 결정한다. 만료시각 뒤에
+    // 도착한 승인이 먼저 실행됐다는 이유로 자금 이동을 시작할 수 없다.
+    if (new Date(c.expires_at).getTime() <= Date.now()) {
+      await transitionWithClient(db, 'cancel_requests', cancelId, 'pending_approval', 'expired', {
+        failure_code: 'MERCHANT_NO_RESPONSE',
+      });
+      return { status: 'expired', changed: true };
+    }
+
+    const status = approve ? 'approved' : 'rejected';
+    await transitionWithClient(db, 'cancel_requests', cancelId, 'pending_approval', status, {
       decided_by: merchantId,
-      failure_code: 'MERCHANT_REJECTED',
+      ...(approve
+        ? { approved_at: new Date() }
+        : { failure_code: 'MERCHANT_REJECTED' }),
     });
-    await notifyResolved(cancelId);
+    return { status, changed: true };
+  });
+
+  if (decision.status === 'rejected' || decision.status === 'expired') {
+    if (decision.changed) await notifyResolved(cancelId);
     const out = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
     return present(out!);
   }
 
-  if (
-    !(await transition('cancel_requests', cancelId, 'pending_approval', 'approved', {
-      approved_at: new Date(),
-      decided_by: merchantId,
-    }))
-  ) {
+  if (decision.status !== 'approved') {
     const out = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
     return present(out!);
   }
@@ -134,7 +175,7 @@ export async function resolveBranch(
 // ─── 4) 실행 (spec §5.2, §5.4) ──────────────────────────────────────
 
 export async function executeCancel(cancelId: string): Promise<void> {
-  const c = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
+  let c = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
   if (!c || ['completed', 'rejected', 'expired', 'failed'].includes(c.status)) return;
 
   const merchant = await loadActor(c.merchant_id);
@@ -144,32 +185,40 @@ export async function executeCancel(cancelId: string): Promise<void> {
   if (c.status === 'approved') {
     // 분기 판정은 요청 시점이 아니라 실행 시점에 한다 (D6).
     const { branch } = await resolveBranch(merchant, amount);
-    if (!(await transition('cancel_requests', cancelId, 'approved', 'executing', { branch })))
-      return;
+    await transition('cancel_requests', cancelId, 'approved', 'executing', { branch });
+    c = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
+  }
 
+  if (c?.status === 'executing') {
+    const branch = c.branch as CancelBranch;
     if (branch === 'S4') {
-      await fail('cancel_requests', cancelId, 'executing', 'FUNDS_UNAVAILABLE');
-      await notifyResolved(cancelId);
+      if (await fail('cancel_requests', cancelId, 'executing', 'FUNDS_UNAVAILABLE')) {
+        await notifyResolved(cancelId);
+      }
       return;
     }
 
     try {
-      await runBranch(branch, user, merchant, amount, c.onchain_ref);
+      await runBranch(branch, user, merchant, amount, c.onchain_ref, cancelId);
+      crashPoint('cancel.after_branch');
     } catch (e) {
+      if (e instanceof ChainPending) return;
       const rev = e instanceof ChainRevert ? e : toChainRevert(e);
-      if (isAlreadyProcessed(rev.errorName)) {
-        // 이미 온체인에 반영됨
-      } else if (c.retry_count < 1) {
-        // 잔액 부족으로 실패 → 한 단계 아래 상태로 1회 자동 재분기 (D6)
-        logger.warn({ cancelId, branch, err: rev.errorName }, 'cancel re-branching');
-        await exec(
-          `UPDATE cancel_requests SET retry_count=retry_count+1, status='approved' WHERE id=$1`,
-          [cancelId],
-        );
-        return executeCancel(cancelId);
-      } else {
-        await fail('cancel_requests', cancelId, 'executing', mapContractError(rev.errorName));
-        await notifyResolved(cancelId);
+      if (!isAlreadyProcessed(rev.errorName)) {
+        if (Number(c.retry_count) < 1 && isFundsError(e, rev)) {
+          // 잔액 경합만 한 번 재분기한다. 정책/동결/인프라 오류를 다른 자금
+          // 경로로 우회하지 않는다.
+          logger.warn({ cancelId, branch, err: rev.errorName }, 'cancel re-branching');
+          const moved = await transition('cancel_requests', cancelId, 'executing', 'approved', {
+            retry_count: Number(c.retry_count) + 1,
+          });
+          if (moved) return executeCancel(cancelId);
+          return;
+        }
+        const code = e instanceof AppError ? e.code : mapContractError(rev.errorName);
+        if (await fail('cancel_requests', cancelId, 'executing', code)) {
+          await notifyResolved(cancelId);
+        }
         return;
       }
     }
@@ -183,21 +232,35 @@ export async function executeCancel(cancelId: string): Promise<void> {
   if (c2?.status === 'post_shield') {
     if (c2.branch !== 'S1') {
       try {
-        const ref = await privacy.shield(user.gov, amount);
+        const ref = await privacy.shield(user.gov, amount, `cancel:${cancelId}:shield`);
+        crashPoint('cancel.after_shield');
         await exec(`UPDATE cancel_requests SET pb_ref=$2 WHERE id=$1`, [cancelId, ref]);
       } catch (e) {
-        await fail('cancel_requests', cancelId, 'post_shield', 'INTERNAL');
-        await notifyResolved(cancelId);
+        if (e instanceof ChainPending) return;
+        // 환불 자산은 이미 사용자 공개 잔액으로 이동했다. 여기서 failed로 바꾸면
+        // 예약이 풀려 같은 금액을 다시 환불할 수 있으므로 post_shield에 유지한다.
         throw e;
       }
     }
-    await transition('cancel_requests', cancelId, 'post_shield', 'completed');
-    await exec(
-      `UPDATE payments SET cancelled_amount = cancelled_amount + $2, updated_at=now()
-       WHERE id=$1`,
-      [c2.payment_id, String(amount)],
-    );
-    await notifyResolved(cancelId);
+    // 외부 자산 이동이 끝난 뒤의 두 DB 변경은 반드시 함께 커밋한다. 요청 생성 시
+    // payment 잠금으로 금액을 예약했으므로 여기서 제약 위반이 나면 데이터 손상 신호다.
+    const finalized = await tx(async (db) => {
+      const moved = await transitionWithClient(
+        db, 'cancel_requests', cancelId, 'post_shield', 'completed',
+      );
+      if (!moved) return false;
+      const updated = await db.query(
+        `UPDATE payments
+         SET cancelled_amount = cancelled_amount + $2, updated_at=now()
+         WHERE id=$1 AND cancelled_amount + $2 <= amount`,
+        [c2.payment_id, String(amount)],
+      );
+      if (updated.rowCount !== 1) {
+        throw new Error(`cancel finalization invariant failed: ${cancelId}`);
+      }
+      return true;
+    });
+    if (finalized) await notifyResolved(cancelId);
   }
 }
 
@@ -207,6 +270,7 @@ async function runBranch(
   merchant: ActorWallets,
   amount: bigint,
   ref: string,
+  cancelId: string,
 ): Promise<void> {
   switch (branch) {
     /**
@@ -215,12 +279,19 @@ async function runBranch(
      * 정상 흐름에서는 이 경로가 압도적으로 많다.
      */
     case 'S1':
-      await privacy.send(merchant.gov, user.gov, amount, { cancelRef: ref });
+      await privacy.send(
+        merchant.gov,
+        user.gov,
+        amount,
+        { cancelRef: ref },
+        `cancel:${cancelId}:send`,
+      );
       return;
 
     /** S2 — 가맹점이 unshield했지만 아직 redeem 전. LCT만 역이동, 실자금 이동 없음 */
     case 'S2':
       await submit({
+        operationKey: `cancel:${cancelId}:before-redeem`,
         relayer: 'relayerB',
         to: config.addr.exchange,
         abi: ChakExchangeAbi,
@@ -233,6 +304,7 @@ async function runBranch(
     /** S3 — 이미 mKRW로 상환받은 상태. 가맹점 mKRW에서 차감하고 동액 LCT 재발행 */
     case 'S3':
       await submit({
+        operationKey: `cancel:${cancelId}:after-redeem`,
         relayer: 'relayerB',
         to: config.addr.exchange,
         abi: ChakExchangeAbi,
@@ -245,6 +317,14 @@ async function runBranch(
     case 'S4':
       throw new AppError('FUNDS_UNAVAILABLE', 400);
   }
+}
+
+function isFundsError(error: unknown, revert: ChainRevert): boolean {
+  if (error instanceof AppError) return error.code === 'FUNDS_UNAVAILABLE';
+  if (String((error as Error)?.message ?? '').includes('insufficient shielded balance')) return true;
+  return ['InsufficientMerchantFunds', 'ERC20InsufficientBalance'].includes(
+    revert.errorName ?? '',
+  );
 }
 
 async function notifyResolved(cancelId: string): Promise<void> {

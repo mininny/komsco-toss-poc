@@ -16,6 +16,35 @@ import {
   SubsidyTreasuryAbi,
 } from '@chak/shared';
 import { config } from '../config.ts';
+import { recordActivity } from '../realtime/activity.ts';
+
+const rpcTransport = () => {
+  const base = http(config.chain.rpcUrl);
+  return ((options: any) => {
+    const transport = base(options);
+    return {
+      ...transport,
+      async request(args: any, requestOptions: any) {
+        const started = Date.now();
+        try {
+          const result = await transport.request(args, requestOptions);
+          recordActivity('contract', `RPC ${args.method}`, {
+            chainId: config.chain.chainId,
+            durationMs: Date.now() - started,
+          }, 'debug');
+          return result;
+        } catch (error) {
+          recordActivity('contract', `RPC ${args.method} 호출 실패`, {
+            chainId: config.chain.chainId,
+            durationMs: Date.now() - started,
+            error,
+          }, 'warn');
+          throw error;
+        }
+      },
+    };
+  }) as ReturnType<typeof http>;
+};
 
 export const devnet = defineChain({
   id: config.chain.chainId,
@@ -30,7 +59,7 @@ export const devnet = defineChain({
 // 블록 타임이 1초이므로 기본 4초 폴링은 과하다. 500ms로 낮춰 체감 지연을 줄인다.
 export const publicClient = createPublicClient({
   chain: devnet,
-  transport: http(config.chain.rpcUrl),
+  transport: rpcTransport(),
   pollingInterval: 500,
 });
 
@@ -43,12 +72,13 @@ export const RELAYERS = {
   relayerA: privateKeyToAccount(config.keys.relayerA), // 충전·정산·출금
   relayerB: privateKeyToAccount(config.keys.relayerB), // 취소
   pbRelayer: privateKeyToAccount(config.keys.pbRelayer), // 프라이버시 풀
+  auditor: privateKeyToAccount(config.keys.auditor), // 감사 열람 증적
 } as const;
 
 export type RelayerName = keyof typeof RELAYERS;
 
 function makeWallet(account: (typeof RELAYERS)[RelayerName]) {
-  return createWalletClient({ account, chain: devnet, transport: http(config.chain.rpcUrl) });
+  return createWalletClient({ account, chain: devnet, transport: rpcTransport() });
 }
 
 export const walletClients: Record<RelayerName, ReturnType<typeof makeWallet>> = {
@@ -56,6 +86,7 @@ export const walletClients: Record<RelayerName, ReturnType<typeof makeWallet>> =
   relayerA: makeWallet(RELAYERS.relayerA),
   relayerB: makeWallet(RELAYERS.relayerB),
   pbRelayer: makeWallet(RELAYERS.pbRelayer),
+  auditor: makeWallet(RELAYERS.auditor),
 };
 
 // ─── 컨트랙트 (읽기 전용 인스턴스) ──────────────────────────────────

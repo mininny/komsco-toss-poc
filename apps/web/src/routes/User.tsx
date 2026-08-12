@@ -6,7 +6,6 @@ import {
   api, idem, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, ymd, type Persona, type Step,
 } from '@chak/ui';
-import { RoleSwitch } from '../RoleSwitch.tsx';
 
 /**
  * 사용자 앱 — 시안(tmp-toss/index.html)의 화면 스택을 그대로 구현했다.
@@ -76,31 +75,14 @@ export function UserApp() {
     !!me && !!getToken(),
   );
 
-  const shell = (children: ReactNode, sub?: string) => (
-    <PhoneShell
-      title="지역화폐 디지털화 PoC"
-      sub={sub ?? '사용자 앱'}
-      toasts={toasts}
-      right={
-        <>
-          <RoleSwitch active="user" />
-          {me && (
-            <div className="topbar__actions">
-              <button
-                className="mini-btn"
-                onClick={() => {
-                  clearAuth();
-                  setMe(null);
-                  setScr({ s: 'home' });
-                }}
-              >
-                로그아웃
-              </button>
-            </div>
-          )}
-        </>
-      }
-    >
+  const logout = () => {
+    clearAuth();
+    setMe(null);
+    setScr({ s: 'home' });
+  };
+
+  const shell = (children: ReactNode) => (
+    <PhoneShell toasts={toasts}>
       {children}
     </PhoneShell>
   );
@@ -137,7 +119,7 @@ export function UserApp() {
   const body = (() => {
     switch (scr.s) {
       case 'home':
-        return <Home me={me} balance={balance.data} history={history.data} go={go} />;
+        return <Home me={me} balance={balance.data} history={history.data} go={go} onLogout={logout} />;
       case 'charge':
         return <Charge go={go} push={push} onDone={refreshAll} />;
       case 'charge-done':
@@ -167,7 +149,7 @@ export function UserApp() {
     }
   })();
 
-  return shell(body, me.name);
+  return shell(body);
 }
 
 // ─── 거래 목록 ──────────────────────────────────────────────────────
@@ -229,7 +211,7 @@ function TxRow({ t, go }: { t: Tx; go: (s: Scr) => void }) {
 
 // ─── 홈 ────────────────────────────────────────────────────────────
 
-function Home({ me, balance, history, go }: any) {
+function Home({ me, balance, history, go, onLogout }: any) {
   const txs = txList(history).slice(0, 5);
   const cancels: any[] = history?.cancels ?? [];
   const live = cancels.find((c) =>
@@ -252,6 +234,9 @@ function Home({ me, balance, history, go }: any) {
           </button>
           <button onClick={() => go({ s: 'wallet' })} aria-label="내 지갑">
             <Ic n="user" className="ic thin" />
+          </button>
+          <button onClick={onLogout} aria-label="로그아웃" title="로그아웃">
+            <Ic n="logout" className="ic thin" />
           </button>
         </span>
       </div>

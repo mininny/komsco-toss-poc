@@ -1,10 +1,20 @@
-import { MockPrivacyPort, type MockStore, type PbEntry, type PrivacyPort } from '@chak/privacy';
+import {
+  MockPrivacyPort,
+  type MockStore,
+  type PbEntry,
+  type PbRef,
+  type PbStatus,
+  type PbWatchHandle,
+  type PrivacyPort,
+} from '@chak/privacy';
 import type { Address } from '@chak/shared';
 import { LocalCurrencyTokenAbi } from '@chak/shared';
 import { pool, q, q1, exec, tx } from '../db/index.ts';
 import { config } from '../config.ts';
-import { lct } from '../chain/client.ts';
+import { kycRegistry, lct, merchantRegistry } from '../chain/client.ts';
 import { submit } from '../chain/txQueue.ts';
+import { AppError } from '../lib/errors.ts';
+import { PbPrivacyPort, initializePb, type PbHealth } from './pb.ts';
 
 /**
  * Postgres 기반 은닉 기장 저장소.
@@ -19,53 +29,70 @@ const store: MockStore = {
     return BigInt(r?.balance ?? '0');
   },
 
-  async credit(owner, amount) {
-    await exec(
-      `INSERT INTO shielded_balances (owner, balance) VALUES ($1,$2)
-       ON CONFLICT (owner) DO UPDATE SET balance = shielded_balances.balance + EXCLUDED.balance`,
-      [owner.toLowerCase(), String(amount)],
-    );
-  },
-
-  async debit(owner, amount) {
-    // CHECK (balance >= 0) 이 잔액 부족을 DB 레벨에서 차단한다
-    const n = await exec(
-      `UPDATE shielded_balances SET balance = balance - $2
-       WHERE owner=$1 AND balance >= $2`,
-      [owner.toLowerCase(), String(amount)],
-    );
-    if (n === 0) throw new Error('insufficient shielded balance');
-  },
-
-  async transfer(from, to, amount) {
+  async creditAndRecord(e) {
     await tx(async (c) => {
+      const recorded = await c.query(
+        `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (ref) DO NOTHING RETURNING id`,
+        [e.ref, e.kind, e.from?.toLowerCase() ?? null, e.to?.toLowerCase() ?? null,
+         String(e.amount), e.memo ? JSON.stringify(e.memo) : null],
+      );
+      if (recorded.rowCount === 0) return;
+      await c.query(
+        `INSERT INTO shielded_balances (owner, balance) VALUES ($1,$2)
+         ON CONFLICT (owner) DO UPDATE SET balance=shielded_balances.balance+EXCLUDED.balance`,
+        [e.from!.toLowerCase(), String(e.amount)],
+      );
+    });
+  },
+
+  async transferAndRecord(e) {
+    await tx(async (c) => {
+      const recorded = await c.query(
+        `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (ref) DO NOTHING RETURNING id`,
+        [e.ref, e.kind, e.from?.toLowerCase() ?? null, e.to?.toLowerCase() ?? null,
+         String(e.amount), e.memo ? JSON.stringify(e.memo) : null],
+      );
+      if (recorded.rowCount === 0) return;
       const d = await c.query(
         `UPDATE shielded_balances SET balance = balance - $2
          WHERE owner=$1 AND balance >= $2`,
-        [from.toLowerCase(), String(amount)],
+        [e.from!.toLowerCase(), String(e.amount)],
       );
       if (d.rowCount === 0) throw new Error('insufficient shielded balance');
       await c.query(
         `INSERT INTO shielded_balances (owner, balance) VALUES ($1,$2)
          ON CONFLICT (owner) DO UPDATE SET balance = shielded_balances.balance + EXCLUDED.balance`,
-        [to.toLowerCase(), String(amount)],
+        [e.to!.toLowerCase(), String(e.amount)],
       );
     });
   },
 
-  async record(e) {
-    await exec(
-      `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
-       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (ref) DO NOTHING`,
-      [
-        e.ref,
-        e.kind,
-        e.from?.toLowerCase() ?? null,
-        e.to?.toLowerCase() ?? null,
-        String(e.amount),
-        e.memo ? JSON.stringify(e.memo) : null,
-      ],
-    );
+  async unshieldAndRecord(e, effect) {
+    await tx(async (c) => {
+      const already = await c.query(`SELECT 1 FROM shielded_entries WHERE ref=$1`, [e.ref]);
+      if (already.rowCount) return;
+      const balance = await c.query<{ balance: string }>(
+        `SELECT balance FROM shielded_balances WHERE owner=$1 FOR UPDATE`,
+        [e.to!.toLowerCase()],
+      );
+      if (!balance.rows[0] || BigInt(balance.rows[0].balance) < e.amount) {
+        throw new Error('insufficient shielded balance');
+      }
+      // txQueue가 raw tx를 먼저 영속화하므로 이 DB 트랜잭션이 끊겨도 재실행 가능하다.
+      await effect();
+      await c.query(
+        `UPDATE shielded_balances SET balance=balance-$2 WHERE owner=$1`,
+        [e.to!.toLowerCase(), String(e.amount)],
+      );
+      await c.query(
+        `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [e.ref, e.kind, e.from?.toLowerCase() ?? null, e.to?.toLowerCase() ?? null,
+         String(e.amount), e.memo ? JSON.stringify(e.memo) : null],
+      );
+    });
   },
 
   async history(owner, limit) {
@@ -129,11 +156,12 @@ function toEntry(r: Record<string, any>): PbEntry {
  *   unshield → lct.transfer(owner, amt)            — POOL 키로 제출
  * 두 경로 모두 LCT 전송 훅을 통과한다.
  */
-export const privacy: PrivacyPort = new MockPrivacyPort({
+const mockPrivacy = new MockPrivacyPort({
   poolAddress: config.addr.privacyPool,
 
-  async pullIntoPool(owner: Address, amount: bigint) {
+  async pullIntoPool(owner: Address, amount: bigint, operationKey: string) {
     const r = await submit({
+      operationKey,
       relayer: 'pbRelayer',
       to: config.addr.lct,
       abi: LocalCurrencyTokenAbi,
@@ -144,8 +172,9 @@ export const privacy: PrivacyPort = new MockPrivacyPort({
     return r.hash;
   },
 
-  async pushOutOfPool(to: Address, amount: bigint) {
+  async pushOutOfPool(to: Address, amount: bigint, operationKey: string) {
     const r = await submit({
+      operationKey,
       relayer: 'pbRelayer',
       to: config.addr.lct,
       abi: LocalCurrencyTokenAbi,
@@ -164,5 +193,101 @@ export const privacy: PrivacyPort = new MockPrivacyPort({
   preconfirmMs: 150,
   completeMs: 1200,
 });
+
+/**
+ * Private ledger transfers do not invoke ERC-20 `_update`, so the exact same
+ * policy must be checked at this boundary immediately before every hidden send.
+ */
+class PolicyPrivacyPort implements PrivacyPort {
+  readonly kind: 'mock' | 'pb';
+
+  constructor(private readonly inner: PrivacyPort) {
+    this.kind = inner.kind;
+  }
+
+  registerAccount(owner: Address) {
+    return this.inner.registerAccount(owner);
+  }
+
+  shield(owner: Address, amount: bigint, operationId: string) {
+    return this.inner.shield(owner, amount, operationId);
+  }
+
+  async send(
+    from: Address,
+    to: Address,
+    amount: bigint,
+    memo?: Record<string, string>,
+    operationId?: string,
+  ): Promise<PbRef> {
+    const [paused, fromFrozen, toFrozen, fromKyc, toKyc, fromMerchant, toMerchant] =
+      await Promise.all([
+        lct.read.paused() as Promise<boolean>,
+        lct.read.frozen([from]) as Promise<boolean>,
+        lct.read.frozen([to]) as Promise<boolean>,
+        kycRegistry.read.isValid([from]) as Promise<boolean>,
+        kycRegistry.read.isValid([to]) as Promise<boolean>,
+        merchantRegistry.read.isActive([from]) as Promise<boolean>,
+        merchantRegistry.read.isActive([to]) as Promise<boolean>,
+      ]);
+    if (paused) throw new AppError('POLICY_BLOCKED', 409);
+    if (fromFrozen || toFrozen) throw new AppError('ACCOUNT_FROZEN', 409);
+    const paymentDirection = fromKyc && toMerchant;
+    const cancellationDirection = fromMerchant && toKyc;
+    if (!paymentDirection && !cancellationDirection) {
+      throw new AppError('POLICY_BLOCKED', 409);
+    }
+    return this.inner.send(from, to, amount, memo, operationId);
+  }
+
+  unshield(owner: Address, amount: bigint, operationId: string) {
+    return this.inner.unshield(owner, amount, operationId);
+  }
+
+  balanceOf(owner: Address) {
+    return this.inner.balanceOf(owner);
+  }
+
+  history(owner: Address, limit?: number) {
+    return this.inner.history(owner, limit);
+  }
+
+  watch(ref: PbRef, cb: (status: PbStatus, detail?: unknown) => void): PbWatchHandle {
+    return this.inner.watch(ref, cb);
+  }
+
+  auditDecrypt(
+    auditor: Address,
+    target: Address | null,
+    range?: { from?: Date; to?: Date },
+  ) {
+    return this.inner.auditDecrypt(auditor, target, range);
+  }
+
+  poolHoldings() {
+    return this.inner.poolHoldings();
+  }
+
+  totalShielded() {
+    return this.inner.totalShielded();
+  }
+}
+
+const configuredPrivacy: PrivacyPort = config.app.privacyAdapter === 'pb'
+  ? new PbPrivacyPort()
+  : mockPrivacy;
+
+export const privacy: PrivacyPort = new PolicyPrivacyPort(configuredPrivacy);
+
+let health: PbHealth | { adapter: 'mock'; ready: true } = { adapter: 'mock', ready: true };
+
+export async function initializePrivacy() {
+  health = config.app.privacyAdapter === 'pb' ? await initializePb() : { adapter: 'mock', ready: true };
+  return health;
+}
+
+export function privacyHealth() {
+  return health;
+}
 
 export { pool };

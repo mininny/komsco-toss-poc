@@ -47,23 +47,45 @@ CREATE TABLE IF NOT EXISTS provisioning_jobs (
 -- ─── 온체인 트랜잭션 ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS chain_txs (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  operation_key text,
   relayer       text NOT NULL,
   nonce         bigint,
   to_addr       text NOT NULL,
   data          text NOT NULL,
   value         numeric(78,0) NOT NULL DEFAULT 0,
   hash          text,
+  raw_tx        text,
   status        text NOT NULL,
   attempts      int  NOT NULL DEFAULT 0,
   gas_used      bigint,
   eff_gas_price numeric(78,0),
+  block_number  bigint,
   revert_reason text,
   label         text NOT NULL,
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE chain_txs ADD COLUMN IF NOT EXISTS operation_key text;
+ALTER TABLE chain_txs ADD COLUMN IF NOT EXISTS raw_tx text;
+ALTER TABLE chain_txs ADD COLUMN IF NOT EXISTS block_number bigint;
+ALTER TABLE chain_txs ADD COLUMN IF NOT EXISTS value numeric(78,0) NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS chain_txs_operation_key
+  ON chain_txs (operation_key) WHERE operation_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS chain_txs_relayer_nonce
   ON chain_txs (relayer, nonce) WHERE nonce IS NOT NULL;
+
+-- 서명된 원문을 전송 전에 저장한다. 서버가 broadcast 전/후 어느 지점에서 죽어도
+-- 같은 raw transaction을 다시 제출할 수 있고, 가스 교체본의 모든 hash도 추적한다.
+CREATE TABLE IF NOT EXISTS chain_tx_attempts (
+  id          bigserial PRIMARY KEY,
+  chain_tx_id uuid NOT NULL REFERENCES chain_txs(id) ON DELETE CASCADE,
+  attempt     int NOT NULL,
+  hash        text NOT NULL UNIQUE,
+  raw_tx      text NOT NULL,
+  sent_at     timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (chain_tx_id, attempt)
+);
 
 CREATE TABLE IF NOT EXISTS relayer_nonces (
   relayer    text PRIMARY KEY,
@@ -89,6 +111,41 @@ CREATE TABLE IF NOT EXISTS shielded_entries (
 );
 CREATE INDEX IF NOT EXISTS shielded_entries_from ON shielded_entries (from_addr);
 CREATE INDEX IF NOT EXISTS shielded_entries_to   ON shielded_entries (to_addr);
+
+-- ─── Privacy Boost production adapter ─────────────────────────────
+-- Recovery material is AES-GCM encrypted by the application keystore. The
+-- operation journal is deliberately separate from domain state so ambiguous
+-- PB submissions can be recovered without blindly submitting a second spend.
+CREATE TABLE IF NOT EXISTS pb_accounts (
+  owner             text PRIMARY KEY,
+  recovery_secret   jsonb NOT NULL,
+  privacy_address   text UNIQUE,
+  mpk               text,
+  account_id        text UNIQUE,
+  status            text NOT NULL DEFAULT 'active',
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  updated_at        timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS pb_operations (
+  operation_key text PRIMARY KEY,
+  kind          text NOT NULL CHECK (kind IN ('shield','send','unshield')),
+  from_addr     text,
+  to_addr       text,
+  amount        numeric(78,0) NOT NULL CHECK (amount > 0),
+  memo          jsonb,
+  status        text NOT NULL,
+  request_id    text,
+  tx_hash       text,
+  prepared      jsonb,
+  last_error    text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pb_operations_request
+  ON pb_operations (kind, request_id) WHERE request_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pb_operations_owner
+  ON pb_operations (from_addr, to_addr, created_at DESC);
 
 -- ─── 자산 흐름 ──────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS charges (
@@ -142,11 +199,13 @@ CREATE TABLE IF NOT EXISTS redemptions (
   status       text   NOT NULL,
   onchain_ref  text   NOT NULL UNIQUE,
   unshield_ref text,
+  unshield_amount bigint,
   chain_tx_id  uuid REFERENCES chain_txs(id),
   failure_code text,
   created_at   timestamptz NOT NULL DEFAULT now(),
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE redemptions ADD COLUMN IF NOT EXISTS unshield_amount bigint;
 
 CREATE TABLE IF NOT EXISTS withdrawals (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -192,9 +251,13 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   request_hash  text NOT NULL,
   status        text NOT NULL,
   response_json jsonb,
+  lease_token   text,
   created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (caller_id, key)
 );
+ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS lease_token text;
 
 CREATE TABLE IF NOT EXISTS state_events (
   id          bigserial PRIMARY KEY,
@@ -224,6 +287,19 @@ CREATE TABLE IF NOT EXISTS audit_reads (
   range_to   timestamptz,
   onchain_tx text,
   created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS recovery_jobs (
+  operation_key   text PRIMARY KEY,
+  from_addr       text NOT NULL,
+  to_addr         text NOT NULL,
+  amount          bigint NOT NULL CHECK (amount > 0),
+  reason          text NOT NULL,
+  unshield_amount bigint NOT NULL DEFAULT 0,
+  status          text NOT NULL DEFAULT 'created',
+  chain_tx_id     uuid REFERENCES chain_txs(id),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS latency_samples (

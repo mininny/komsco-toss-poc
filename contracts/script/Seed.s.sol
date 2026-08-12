@@ -18,9 +18,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///       직접 제출할 수 없다. 모든 승인은 EIP-2612 permit으로 처리하며,
 ///       서명은 지갑 키로 만들고 제출은 릴레이어가 한다. (spec D1/D2)
 contract Seed is Script {
-    bytes32 internal constant PERMIT_TYPEHASH = keccak256(
-        "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"
-    );
+    bytes32 internal constant PERMIT_TYPEHASH =
+        keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)");
 
     KRWMock krw;
     KYCRegistry kyc;
@@ -32,7 +31,7 @@ contract Seed is Script {
     string mnemonic;
     uint256 operatorPk;
     uint256 relayerPk;
-    address poolAddr;
+    address privacySpender;
     uint256 deadline;
 
     uint32 userBase;
@@ -58,7 +57,7 @@ contract Seed is Script {
         mnemonic = vm.envString("WALLET_MNEMONIC");
         operatorPk = vm.envUint("OPERATOR_PK");
         relayerPk = vm.envUint("RELAYER_A_PK");
-        poolAddr = vm.envAddress("PRIVACY_POOL_ADDR");
+        privacySpender = vm.addr(vm.envUint("PB_RELAYER_PK"));
         deadline = block.timestamp + 365 days;
 
         userBase = uint32(vm.envUint("WALLET_INDEX_USER_BASE"));
@@ -113,7 +112,7 @@ contract Seed is Script {
         vm.stopBroadcast();
     }
 
-    // ---- 2) permit 승인 3종 — 서명은 지갑 키, 제출은 릴레이어 ----
+    // ---- 2) permit 승인 4종 — 서명은 지갑 키, 제출은 릴레이어 ----
 
     function _grantPermits() internal {
         address exchangeAddr = address(exchange);
@@ -121,13 +120,13 @@ contract Seed is Script {
             // #1 사용자 개인지갑 → Exchange (mKRW, 충전용)
             _permit(address(krw), userBase + uint32(2 * k), exchangeAddr);
             // #2 사용자 지자체지갑 → 프라이버시 어댑터 spender (LCT, shield/send용)
-            _permit(address(lct), userBase + uint32(2 * k + 1), poolAddr);
+            _permit(address(lct), userBase + uint32(2 * k + 1), privacySpender);
         }
         address relayerAddr = vm.addr(relayerPk);
         for (uint256 j = 0; j < nMerchants; j++) {
             uint32 govIdx = merchBase + uint32(2 * j + 1);
             // #2 가맹점 정산지갑 → 프라이버시 어댑터 spender (LCT)
-            _permit(address(lct), govIdx, poolAddr);
+            _permit(address(lct), govIdx, privacySpender);
             // #3 가맹점 정산지갑 → Exchange (mKRW, 정산 후 취소용)
             //    Exchange가 내부에서 transferFrom을 호출하므로 spender는 Exchange다.
             _permit(address(krw), govIdx, exchangeAddr);
@@ -153,18 +152,9 @@ contract Seed is Script {
         returns (uint8, bytes32, bytes32)
     {
         bytes32 structHash = keccak256(
-            abi.encode(
-                PERMIT_TYPEHASH,
-                owner,
-                spender,
-                type(uint256).max,
-                IERC20Permit(token).nonces(owner),
-                deadline
-            )
+            abi.encode(PERMIT_TYPEHASH, owner, spender, type(uint256).max, IERC20Permit(token).nonces(owner), deadline)
         );
-        bytes32 digest = keccak256(
-            abi.encodePacked("\x19\x01", IERC20Permit(token).DOMAIN_SEPARATOR(), structHash)
-        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", IERC20Permit(token).DOMAIN_SEPARATOR(), structHash));
         return vm.sign(pk, digest);
     }
 
@@ -180,7 +170,7 @@ contract Seed is Script {
             console2.log(
                 "  permits     mKRW->EX=%s  LCT->pool=%s",
                 krw.allowance(_personal(k), address(exchange)) > 0,
-                lct.allowance(_gov(k), poolAddr) > 0
+                lct.allowance(_gov(k), privacySpender) > 0
             );
         }
         for (uint256 j = 0; j < nMerchants; j++) {
@@ -188,7 +178,7 @@ contract Seed is Script {
             console2.log("  gov         %s  active=%s", _mGov(j), merchants.isActive(_mGov(j)));
             console2.log(
                 "  permits     LCT->pool=%s  mKRW->EX=%s",
-                lct.allowance(_mGov(j), poolAddr) > 0,
+                lct.allowance(_mGov(j), privacySpender) > 0,
                 krw.allowance(_mGov(j), address(exchange)) > 0
             );
         }

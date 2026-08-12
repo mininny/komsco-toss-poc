@@ -8,6 +8,7 @@ import { krw, lct, exchange, kycRegistry, merchantRegistry, publicClient, RELAYE
 import { AppError } from '../lib/errors.ts';
 import { logger } from '../lib/logger.ts';
 import * as Admin from './admin.ts';
+import { privacy } from '../privacy/index.ts';
 
 /**
  * 런타임 계정 생성 (spec §13 확장).
@@ -155,8 +156,9 @@ export async function provision(actorId: string): Promise<void> {
       await mark('permits');
       // #1 개인지갑 → Exchange (mKRW, 충전용)
       await grantPermit(config.addr.krw, KRWMockAbi, actor.personalKey, config.addr.exchange);
-      // #2 지자체지갑 → 프라이버시 풀 (LCT, 예치·전송용)
-      await grantPermit(config.addr.lct, LocalCurrencyTokenAbi, actor.govKey, config.addr.privacyPool);
+      // #2 지자체지갑 → PB 릴레이어 (릴레이 예치용)
+      await grantPermit(config.addr.lct, LocalCurrencyTokenAbi, actor.govKey, RELAYERS.pbRelayer.address);
+      await privacy.registerAccount(actor.gov);
       done++;
     } else {
       await mark('registry');
@@ -166,8 +168,9 @@ export async function provision(actorId: string): Promise<void> {
       done++;
 
       await mark('permits');
-      // #2 정산지갑 → 프라이버시 풀 (LCT)
-      await grantPermit(config.addr.lct, LocalCurrencyTokenAbi, actor.govKey, config.addr.privacyPool);
+      // #2 정산지갑 → PB 릴레이어 (릴레이 예치용)
+      await grantPermit(config.addr.lct, LocalCurrencyTokenAbi, actor.govKey, RELAYERS.pbRelayer.address);
+      await privacy.registerAccount(actor.gov);
       // #3 정산지갑 → Exchange (mKRW, 정산 후 취소용)
       await grantPermit(config.addr.krw, KRWMockAbi, actor.govKey, config.addr.exchange);
       // #4 정산지갑 → 릴레이어 (mKRW, 출금용 — 릴레이어가 직접 transferFrom)

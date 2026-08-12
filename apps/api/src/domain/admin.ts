@@ -3,11 +3,13 @@ import {
   SubsidyTreasuryAbi,
 } from '@chak/shared';
 import type { Address } from '@chak/shared';
+import { keccak256, toHex, zeroAddress } from 'viem';
 import { q, q1, exec } from '../db/index.ts';
 import { config } from '../config.ts';
 import { submit } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
 import { exchange, krw, lct, subsidy, publicClient, explorerAddress } from '../chain/client.ts';
+import { AppError } from '../lib/errors.ts';
 
 /**
  * 운영자 콘솔 (spec §10.6, §14).
@@ -89,11 +91,34 @@ export async function metrics() {
 export async function auditView(target: Address | null, from?: Date, to?: Date) {
   const entries = await privacy.auditDecrypt(config.addr.auditor, target, { from, to });
 
-  // 모든 열람을 기록한다 — 감사 자체가 감사된다
-  await exec(
-    `INSERT INTO audit_reads (auditor, target, range_from, range_to) VALUES ($1,$2,$3,$4)`,
+  // 모든 열람을 기록한다 — Mock profile도 감사자 EOA가 직접 온체인 증적을
+  // 남긴 뒤에만 평문 결과를 반환한다. 실제 PB profile은 AuditGateway가 수행한다.
+  const read = await q1<{ id: string }>(
+    `INSERT INTO audit_reads (auditor, target, range_from, range_to)
+     VALUES ($1,$2,$3,$4) RETURNING id::text`,
     [config.addr.auditor, target, from ?? null, to ?? null],
   );
+  if (privacy.kind === 'mock') {
+    const digest = keccak256(
+      toHex(JSON.stringify(entries, (_key, value) =>
+        typeof value === 'bigint' ? String(value) : value)),
+    );
+    const chainRead = await submit({
+      operationKey: `audit-read:${read!.id}`,
+      relayer: 'auditor',
+      to: config.addr.lct,
+      abi: LocalCurrencyTokenAbi,
+      functionName: 'logAuditRead',
+      args: [
+        target ?? zeroAddress,
+        BigInt(from ? Math.max(0, Math.floor(from.getTime() / 1000)) : 0),
+        BigInt(to ? Math.max(0, Math.floor(to.getTime() / 1000)) : 0),
+        digest,
+      ],
+      label: 'auditRead',
+    });
+    await exec(`UPDATE audit_reads SET onchain_tx=$2 WHERE id=$1`, [read!.id, chainRead.hash]);
+  }
 
   // 주소 → 페르소나 이름 해석 (평문 수준 열람)
   const wallets = await q<{ address: string; display_name: string; role: string }>(
@@ -120,22 +145,25 @@ export async function auditReads() {
 
 // ─── 명부 / 동결 / 회수 ─────────────────────────────────────────────
 
-export async function setKyc(address: Address, expirySec: number) {
+export async function setKyc(address: Address, expirySec: number, operationKey?: string) {
   return submit({
+    operationKey,
     relayer: 'operator', to: config.addr.kyc, abi: KYCRegistryAbi,
     functionName: 'setKYC', args: [address, BigInt(expirySec)], label: 'setKYC',
   });
 }
 
-export async function revokeKyc(address: Address) {
+export async function revokeKyc(address: Address, operationKey?: string) {
   return submit({
+    operationKey,
     relayer: 'operator', to: config.addr.kyc, abi: KYCRegistryAbi,
     functionName: 'revoke', args: [address], label: 'revokeKYC',
   });
 }
 
-export async function setMerchantStatus(address: Address, status: number) {
+export async function setMerchantStatus(address: Address, status: number, operationKey?: string) {
   return submit({
+    operationKey,
     relayer: 'operator', to: config.addr.merchant, abi: MerchantRegistryAbi,
     functionName: 'setStatus', args: [address, status], label: 'setMerchantStatus',
   });
@@ -160,8 +188,10 @@ export async function registerMerchant(
   address: Address,
   regionCode: number,
   businessCode: number,
+  operationKey?: string,
 ) {
   return submit({
+    operationKey,
     relayer: 'operator', to: config.addr.merchant, abi: MerchantRegistryAbi,
     functionName: 'register', args: [address, regionCode, businessCode],
     label: 'registerMerchant',
@@ -178,43 +208,97 @@ export async function registerMerchant(
  * 세 트랜잭션(mint → approve → fund)을 한 요청으로 묶어 콘솔에서 "예산 소진 →
  * 충전 실패 → 예산 편성 → 충전 성공"을 끊김 없이 보여줄 수 있게 한다.
  */
-export async function fundSubsidy(amount: bigint) {
+export async function fundSubsidy(amount: bigint, operationKey?: string) {
   const operator = config.addr.operator;
   const bal = (await krw.read.balanceOf([operator])) as bigint;
   if (bal < amount) {
     await submit({
+      operationKey: operationKey ? `${operationKey}:mint` : undefined,
       relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
       functionName: 'mint', args: [operator, amount - bal], label: 'subsidyMint',
     });
   }
   await submit({
+    operationKey: operationKey ? `${operationKey}:approve` : undefined,
     relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
     functionName: 'approve', args: [config.addr.subsidy, amount], label: 'subsidyApprove',
   });
   return submit({
+    operationKey: operationKey ? `${operationKey}:fund` : undefined,
     relayer: 'operator', to: config.addr.subsidy, abi: SubsidyTreasuryAbi,
     functionName: 'fund', args: [amount], label: 'subsidyFund',
   });
 }
 
-export async function freeze(address: Address, on: boolean) {
+export async function freeze(address: Address, on: boolean, operationKey?: string) {
   return submit({
+    operationKey,
     relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
     functionName: on ? 'freeze' : 'unfreeze', args: [address], label: on ? 'freeze' : 'unfreeze',
   });
 }
 
-/** 강제 회수 — freeze 후 forceTransfer (spec §5 부정 케이스) */
-export async function forceRecover(from: Address, to: Address, amount: bigint, reason: string) {
-  await freeze(from, true);
-  return submit({
+/**
+ * 강제 회수. 공개 잔액이 부족하면 먼저 private balance를 공개 LCT로 복원한 뒤
+ * freeze + forceTransfer한다. operation key가 입력 전체에서 결정되므로 어느 체인
+ * 단계 직후 프로세스가 죽어도 같은 요청을 안전하게 다시 실행할 수 있다.
+ */
+export async function forceRecover(
+  from: Address,
+  to: Address,
+  amount: bigint,
+  reason: string,
+  operationKey?: string,
+) {
+  const operation = operationKey
+    ?? `force-recover:${keccak256(toHex(`${from}:${to}:${amount}:${reason}`))}`;
+  let job = await q1<any>(`SELECT * FROM recovery_jobs WHERE operation_key=$1`, [operation]);
+  if (!job) {
+    const [open, shielded] = await Promise.all([
+      lct.read.balanceOf([from]) as Promise<bigint>,
+      privacy.balanceOf(from),
+    ]);
+    if (open + shielded < amount) {
+      throw new AppError('INSUFFICIENT_BALANCE', 400, {
+        available: String(open + shielded),
+        requested: String(amount),
+      });
+    }
+    const toUnshield = amount > open ? amount - open : 0n;
+    job = await q1<any>(
+      `INSERT INTO recovery_jobs
+         (operation_key, from_addr, to_addr, amount, reason, unshield_amount)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (operation_key) DO UPDATE SET operation_key=EXCLUDED.operation_key
+       RETURNING *`,
+      [operation, from, to, String(amount), reason, String(toUnshield)],
+    );
+  }
+
+  const toUnshield = BigInt(job.unshield_amount);
+  if (toUnshield > 0n) {
+    // unshield도 일반 LCT 전송이므로 이미 동결된 계정은 이 단계 동안만 해제한다.
+    const frozen = (await lct.read.frozen([from])) as boolean;
+    if (frozen) await freeze(from, false);
+    await privacy.unshield(from, toUnshield, `${operation}:unshield`);
+  }
+  if (!((await lct.read.frozen([from])) as boolean)) await freeze(from, true);
+  const result = await submit({
+    operationKey: `${operation}:transfer`,
     relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
     functionName: 'forceTransfer', args: [from, to, amount, reason], label: 'forceTransfer',
   });
+  await exec(
+    `UPDATE recovery_jobs SET status='completed', chain_tx_id=$2, updated_at=now()
+     WHERE operation_key=$1`,
+    [operation, result.txId],
+  );
+  return result;
 }
 
-export async function mintMkrw(address: Address, amount: bigint) {
+export async function mintMkrw(address: Address, amount: bigint, operationKey?: string) {
   return submit({
+    operationKey,
     relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
     functionName: 'mint', args: [address, amount], label: 'onramp',
   });

@@ -1,20 +1,19 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
-  api, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts,
+  api, idem, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
-import { RoleSwitch } from '../RoleSwitch.tsx';
 
 /**
- * 운영자 콘솔 — 시안의 브라우저 프레임 + 사이드 내비 구조.
+ * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.
  *
  * 화면 하나에 "발행과 담보가 맞는가(I1·I3)", "은닉된 거래를 감사자는 어떻게
  * 보는가", "명부·예산을 어떻게 통제하는가", "현행 대비 비용이 얼마인가"를
  * 차례로 놓았다. 설계 문서의 12개 화면 밖에 있는 운영 도구다.
  */
 
-type Tab = 'dash' | 'audit' | 'members' | 'policy' | 'report';
+type Tab = 'dash' | 'logs' | 'audit' | 'members' | 'policy' | 'report';
 
 export function AdminApp() {
   const [me, setMe] = useState<Persona | null>(null);
@@ -44,6 +43,7 @@ export function AdminApp() {
   const m = metrics.data;
   const nav: NavItem[] = [
     { id: 'dash', label: '대시보드', icon: 'grid' },
+    { id: 'logs', label: '실시간 로그', icon: 'blocks' },
     { id: 'audit', label: '감사 로그', icon: 'eye' },
     { id: 'members', label: '회원 · 가맹점', icon: 'members' },
     { id: 'policy', label: '정책 차단', icon: 'ban' },
@@ -56,24 +56,10 @@ export function AdminApp() {
       active={tab}
       onNav={(t) => setTab(t as Tab)}
       toasts={toasts}
-      right={
-        <>
-          <RoleSwitch active="admin" />
-          {me && (
-            <div className="topbar__actions">
-              <button
-                className="mini-btn"
-                onClick={() => {
-                  clearAuth();
-                  setMe(null);
-                }}
-              >
-                로그아웃
-              </button>
-            </div>
-          )}
-        </>
-      }
+      onExit={me ? () => {
+        clearAuth();
+        setMe(null);
+      } : undefined}
     >
       {children}
     </ConsoleShell>
@@ -96,6 +82,7 @@ export function AdminApp() {
   return shell(
     <>
       {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} events={events} />}
+      {tab === 'logs' && <LiveLogs enabled={tab === 'logs'} />}
       {tab === 'audit' && <Audit push={push} />}
       {tab === 'members' && (
         <Members
@@ -111,6 +98,289 @@ export function AdminApp() {
       {tab === 'policy' && <Policy />}
       {tab === 'report' && <Report />}
     </>,
+  );
+}
+
+// ─── 백엔드 실시간 로그 ────────────────────────────────────────────
+
+type ActivitySource = 'api' | 'backend' | 'database' | 'contract' | 'privacy-boost' | 'system';
+type ActivityLevel = 'debug' | 'info' | 'warn' | 'error';
+type ActivityEntry = {
+  id: string;
+  at: string;
+  level: ActivityLevel;
+  source: ActivitySource;
+  message: string;
+  details: Record<string, unknown>;
+};
+
+const SOURCE_LABEL: Record<ActivitySource, string> = {
+  api: 'API',
+  backend: '백엔드',
+  database: '상태 전이',
+  contract: '컨트랙트',
+  'privacy-boost': '프라이버시 부스트',
+  system: '시스템',
+};
+
+const LEVEL_LABEL: Record<ActivityLevel, string> = {
+  debug: '상세',
+  info: '정보',
+  warn: '경고',
+  error: '오류',
+};
+
+const DETAIL_LABEL: Record<string, string> = {
+  operation: '작업',
+  entity: '대상 종류',
+  table: '대상 종류',
+  id: 'ID',
+  entityId: '대상 ID',
+  from: '출발·이전',
+  to: '도착·다음',
+  amount: '금액',
+  status: '상태',
+  previousStatus: '이전 상태',
+  action: '동작',
+  relayer: '릴레이어',
+  transactionHash: '트랜잭션 해시',
+  poolTransactionHash: '풀 트랜잭션 해시',
+  transactionId: '트랜잭션 ID',
+  blockNumber: '블록',
+  gasUsed: '가스 사용량',
+  durationMs: '소요 시간(ms)',
+  requestId: '요청 ID',
+  actorId: '사용자 ID',
+  role: '권한',
+  error: '오류',
+  err: '오류',
+  owner: '소유자',
+  accountId: 'PB 계정 ID',
+  token: '토큰',
+  contract: '컨트랙트',
+  nonce: '논스',
+  attempt: '시도',
+  chainId: '체인 ID',
+  port: '포트',
+  adapter: '어댑터',
+  ready: '준비 상태',
+  poolAddress: '풀 주소',
+  relayAddress: '릴레이 주소',
+  tokenRegistryAddress: '토큰 레지스트리',
+  tokenId: '토큰 ID',
+  privacyAdapter: '프라이버시 어댑터',
+  poolHoldings: '풀 보유량',
+  totalShielded: '은닉 잔액 합',
+  entries: '조회 건수',
+  limit: '조회 한도',
+  auditor: '감사자',
+  target: '조회 대상',
+  topic: '이벤트 채널',
+  cancelId: '취소 ID',
+  branch: '처리 경로',
+  slug: '식별자',
+  index: '순번',
+  removed: '삭제 건수',
+  address: '주소',
+  privacy: '프라이버시 모드',
+  collateral: '담보',
+  issued: '발행량',
+  shielded: '은닉 잔액',
+  onchain: '온체인 논스',
+  availableBalance: '사용 가능 잔액',
+  server: 'PB 서버',
+};
+
+const VALUE_LABEL: Record<string, string> = {
+  created: '생성됨',
+  provisioning: '프로비저닝 중',
+  active: '활성',
+  prepared: '준비됨',
+  submitting: '제출 중',
+  submitted: '제출됨',
+  pending: '대기 중',
+  pending_approval: '승인 대기',
+  approved: '승인됨',
+  executing: '실행 중',
+  chain_submitted: '체인 제출됨',
+  chain_confirmed: '체인 확정',
+  shield_submitted: '은닉 예치 제출됨',
+  preconfirmed: '사전 확정',
+  unshield_submitted: '은닉 인출 제출됨',
+  unshielded: '은닉 인출 완료',
+  redeem_submitted: '상환 제출됨',
+  post_shield: '은닉 예치 후처리',
+  completed: '완료',
+  failed: '실패',
+  rejected: '거절됨',
+  expired: '만료됨',
+  outcome_unknown: '결과 확인 중',
+  mined: '체인 확정',
+  queued: '대기열 등록',
+  reverted: '되돌림',
+  user: '사용자',
+  merchant: '가맹점',
+  admin: '운영자',
+  shield: '은닉 예치',
+  send: '은닉 전송',
+  unshield: '은닉 인출',
+  charges: '충전',
+  payments: '결제',
+  redemptions: '정산 상환',
+  withdrawals: '가맹점 출금',
+  cancel_requests: '결제 취소',
+  pb: 'Privacy Boost',
+};
+
+const IMPORTANT_DETAILS = [
+  'operation', 'entityId', 'from', 'to', 'amount', 'status', 'previousStatus',
+  'action', 'relayer', 'transactionHash', 'blockNumber', 'gasUsed', 'durationMs',
+  'requestId', 'actorId', 'role', 'error',
+];
+
+function logTime(at: string) {
+  return new Date(at).toLocaleTimeString('ko-KR', {
+    hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false,
+  });
+}
+
+function displayValue(key: string, value: unknown): string {
+  if (value === null || value === undefined) return '-';
+  if (typeof value === 'string') {
+    if (/^0x[a-f\d]{64}$/i.test(value)) return `${value.slice(0, 10)}…${value.slice(-8)}`;
+    if (/^0x[a-f\d]{40}$/i.test(value)) return shortAddr(value);
+    const translated = value.split(' | ').map((part) => VALUE_LABEL[part] ?? part).join(' | ');
+    if (translated !== value || ['status', 'previousStatus', 'from', 'to', 'role', 'entity', 'adapter'].includes(key)) {
+      return translated;
+    }
+    return value;
+  }
+  if (typeof value === 'object') return JSON.stringify(value);
+  if (typeof value === 'boolean') return value ? '예' : '아니요';
+  return String(value);
+}
+
+function detailLine(details: Record<string, unknown>) {
+  const ordered = [
+    ...IMPORTANT_DETAILS.filter((key) => key in details),
+    ...Object.keys(details).filter((key) => !IMPORTANT_DETAILS.includes(key)),
+  ];
+  return ordered.map((key) => `${DETAIL_LABEL[key] ?? key}=${displayValue(key, details[key])}`).join('  ·  ');
+}
+
+function LiveLogs({ enabled }: { enabled: boolean }) {
+  const [entries, setEntries] = useState<ActivityEntry[]>([]);
+  const [paused, setPaused] = useState(false);
+  const [verbose, setVerbose] = useState(false);
+  const [query, setQuery] = useState('');
+  const [sources, setSources] = useState<Set<ActivitySource>>(new Set());
+  const logRef = useRef<HTMLDivElement>(null);
+
+  useSSE(
+    '/admin/activity-feed',
+    (_type, value) => {
+      if (!value?.id) return;
+      setEntries((current) => {
+        if (current.some((entry) => entry.id === value.id)) return current;
+        return [...current, value as ActivityEntry].slice(-1_000);
+      });
+    },
+    enabled && !!getToken(),
+  );
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return entries.filter((entry) => {
+      if (!verbose && entry.level === 'debug') return false;
+      if (sources.size && !sources.has(entry.source)) return false;
+      if (!needle) return true;
+      return `${entry.source} ${entry.level} ${entry.message} ${JSON.stringify(entry.details)}`
+        .toLowerCase().includes(needle);
+    });
+  }, [entries, query, sources, verbose]);
+
+  useEffect(() => {
+    if (!paused) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
+  }, [filtered.length, paused]);
+
+  const toggleSource = (source: ActivitySource) => {
+    setSources((current) => {
+      const next = new Set(current);
+      if (next.has(source)) next.delete(source);
+      else next.add(source);
+      return next;
+    });
+  };
+
+  return (
+    <section className="cpage live-logs-page">
+      <div className="cpage__head">
+        <div>
+          <h3>실시간 로그</h3>
+          <p>Chak API · 컨트랙트 · Privacy Boost · 상태 머신</p>
+        </div>
+        <div className="head-actions">
+          <span className={`badge ${paused ? 'warn' : 'good'}`}>
+            <span className="live-dot" />{paused ? '일시정지' : '실시간'}
+          </span>
+          <button className="mini-btn" onClick={() => setPaused((value) => !value)}>
+            {paused ? '재개' : '일시정지'}
+          </button>
+          <button className="mini-btn" onClick={() => setEntries([])}>지우기</button>
+        </div>
+      </div>
+
+      <div className="log-toolbar">
+        <input
+          className="cinput log-search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="작업 ID, 해시, 주소, 메시지 검색…"
+          aria-label="실시간 로그 검색"
+        />
+        <label className="log-verbose">
+          <input type="checkbox" checked={verbose} onChange={(event) => setVerbose(event.target.checked)} />
+          조회·상세 로그 포함
+        </label>
+      </div>
+
+      <div className="log-filters" aria-label="로그 분류 필터">
+        {(Object.keys(SOURCE_LABEL) as ActivitySource[]).map((source) => (
+          <button
+            key={source}
+            className={`log-filter source-${source} ${sources.has(source) ? 'active' : ''}`}
+            onClick={() => toggleSource(source)}
+          >
+            {SOURCE_LABEL[source]}
+          </button>
+        ))}
+        {sources.size > 0 && <button className="log-filter" onClick={() => setSources(new Set())}>전체</button>}
+        <span className="log-count">{filtered.length.toLocaleString()}줄</span>
+      </div>
+
+      <div className="live-log" ref={logRef} role="log" aria-live="polite" aria-relevant="additions">
+        {filtered.map((entry) => (
+          <div key={entry.id} className={`log-line level-${entry.level}`}>
+            <time>{logTime(entry.at)}</time>
+            <span className={`log-source source-${entry.source}`}>{SOURCE_LABEL[entry.source]}</span>
+            <span className={`log-level ${entry.level}`}>{LEVEL_LABEL[entry.level]}</span>
+            <div className="log-copy">
+              <div className="log-message">{entry.message}</div>
+              {Object.keys(entry.details).length > 0 && (
+                <div className="log-details">{detailLine(entry.details)}</div>
+              )}
+            </div>
+          </div>
+        ))}
+        {!filtered.length && (
+          <div className="log-empty">{paused ? '로그 표시가 일시정지되었습니다.' : '백엔드 활동을 기다리는 중…'}</div>
+        )}
+      </div>
+      <p className="log-safety">
+        비밀정보를 제거한 운영 메타데이터만 표시합니다. 키, 인증 헤더, 복구 문구, 원시 calldata,
+        서명된 트랜잭션과 PB 인증정보는 브라우저 로그로 전송하지 않습니다.
+      </p>
+    </section>
   );
 }
 
@@ -423,7 +693,7 @@ function Audit({ push }: any) {
       <div style={{ marginTop: 16 }}>
         <Panel
           title="열람 이력 — 감사 자체도 감사됩니다"
-          note="현재 PoC에서는 열람 기록이 백엔드 DB에만 남습니다. 온체인 AuditGateway 기록은 실제 Privacy Boost 연동 시 추가됩니다 (spec §7.5)."
+          note="PB 프로파일에서는 감사자 서명으로 AuditGateway를 조회하고 열람 증적을 온체인에 남깁니다. 백엔드 로그는 시연용 조회 이력을 함께 보존합니다 (spec §7.5)."
         >
           <div className="tablescroll">
             <table className="ctable">
@@ -461,7 +731,10 @@ function Members({ snapshot, metrics, push, onDone }: any) {
   const call = async (label: string, path: string, body: unknown, method = 'POST') => {
     setBusy(label);
     try {
-      const r: any = await api(path, { method, body });
+      const r: any = await api(path, {
+        method,
+        body: { ...(body as Record<string, unknown>), idempotencyKey: idem() },
+      });
       push('처리 완료', 'ok', 3600, String(r.hash).slice(0, 14) + '…');
       onDone();
     } catch (e: any) {

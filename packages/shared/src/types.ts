@@ -74,6 +74,7 @@ export const ErrorCode = {
   IDEMPOTENCY_KEY_REUSED: '멱등성 키가 다른 요청에 재사용되었습니다',
   AMOUNT_HELD_BY_PENDING_CANCEL: '취소 승인 대기 중인 금액이 있어 처리할 수 없습니다',
   CANCEL_AMOUNT_EXCEEDS: '취소 가능 금액을 초과했습니다',
+  PAYMENT_NOT_CANCELLABLE: '아직 확정되지 않은 결제는 취소할 수 없습니다',
   INVALID_NAME: '이름을 입력해 주세요',
   DEMO_ACTOR_LIMIT: '데모 계정 수가 한도에 도달했습니다. 초기화 후 다시 시도해 주세요',
   PROVISIONING: '계정을 준비하는 중입니다. 잠시 후 다시 시도해 주세요',

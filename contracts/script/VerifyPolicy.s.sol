@@ -249,13 +249,9 @@ contract VerifyPolicy is Script {
     // 검증 헬퍼
     // ------------------------------------------------------------------
 
-    function _expectBlocked(
-        string memory label,
-        address from,
-        address target,
-        bytes memory data,
-        bytes4 expected
-    ) internal {
+    function _expectBlocked(string memory label, address from, address target, bytes memory data, bytes4 expected)
+        internal
+    {
         (bool ok, bytes4 sel) = _tryCall(from, target, data);
         if (ok) {
             failed++;
@@ -264,17 +260,18 @@ contract VerifyPolicy is Script {
         } else if (sel != expected) {
             failed++;
             console2.log("  [FAIL] %s", label);
-            console2.log(unicode"         차단되긴 했으나 사유가 다르다 (기대 %s / 실제 %s)",
-                vm.toString(expected), vm.toString(sel));
+            console2.log(
+                unicode"         차단되긴 했으나 사유가 다르다 (기대 %s / 실제 %s)",
+                vm.toString(expected),
+                vm.toString(sel)
+            );
         } else {
             passed++;
             console2.log("  [ OK ] %s  -> %s", label, _errName(sel));
         }
     }
 
-    function _expectAllowed(string memory label, address from, address target, bytes memory data)
-        internal
-    {
+    function _expectAllowed(string memory label, address from, address target, bytes memory data) internal {
         (bool ok, bytes4 sel) = _tryCall(from, target, data);
         if (ok) {
             passed++;
@@ -287,10 +284,7 @@ contract VerifyPolicy is Script {
     }
 
     /// @dev prank로 발신자를 바꿔 호출하고 성공 여부 + revert 셀렉터를 돌려준다
-    function _tryCall(address from, address target, bytes memory data)
-        internal
-        returns (bool ok, bytes4 sel)
-    {
+    function _tryCall(address from, address target, bytes memory data) internal returns (bool ok, bytes4 sel) {
         vm.prank(from);
         (bool s, bytes memory ret) = target.call(data);
         ok = s;

@@ -100,10 +100,11 @@ async function syncShieldedFromChain(): Promise<void> {
      WHERE w.kind='gov' AND a.role IN ('user','merchant')`,
   );
   for (const r of rows.rows) {
+    await privacy.registerAccount(r.address as `0x${string}`);
     const open = (await lct.read.balanceOf([r.address as `0x${string}`])) as bigint;
     if (open > 0n) {
       logger.info({ address: r.address, amount: String(open) }, 'shielding pre-existing LCT');
-      await privacy.shield(r.address as `0x${string}`, open);
+      await privacy.shield(r.address as `0x${string}`, open, `seed:${r.address}:shield`);
     }
   }
 }

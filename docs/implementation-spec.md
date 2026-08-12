@@ -2,7 +2,7 @@
 
 > **문서 위치**: `docs/implementation-spec.md`
 > **선행 문서**: `지역사랑상품권 QR Pay 토큰화 POC 기획서` (기획), `지역사랑상품권_토큰화_PoC_기술계획서_v2.docx` (기술 설계), `지역화폐_스테이블코인_PoC_회의록.docx` (조폐공사 협의), `devnet-setup.md` (실행 환경)
-> **이 문서의 역할**: 기술계획서 v2를 **구현 가능한 수준**으로 확정한다. 리포지토리 구조, 컨트랙트 시그니처·스토리지·불변식, DB DDL, API 계약, 상태머신 전이표, 테스트 목록, 3주 WBS까지 포함한다. 기술계획서가 "무엇을"이라면 이 문서는 "어떻게"다.
+> **이 문서의 역할**: 기술계획서 v2와 현재 구현을 대조하는 명세다. 아래 표에서 `계획`과 `현재 구현`을 구분한다.
 > **v2 대비 신규 결정 사항**은 §0.2에 모아두었다. 그중 일부는 조폐공사 협의가 필요하며 §16에 별도 정리했다.
 
 ---
@@ -15,7 +15,7 @@
 |---|---|---|
 | 체인 | OP Stack 데브넷 (`toss-0`, chainId 420120181) | 실제 (기제공) |
 | 컨트랙트 | 6종 (`KRWMock` `KYCRegistry` `MerchantRegistry` `LocalCurrencyToken` `SubsidyTreasury` `ChakExchange`) | 실제 구현 |
-| 프라이버시 | Privacy Boost 풀 + TEE/프루버/릴레이/인덱서 + 감사 뷰 | 실제 연동 (개발 초기엔 Mock 어댑터) |
+| 프라이버시 | Mock 풀 + 실제 PB SDK/풀/감사 뷰 | **Mock/PB 프로파일 완료**. 운영 TEE·프루버 배포 검증은 외부 환경 게이트 |
 | 백엔드 | Fastify 단일 서비스 + Postgres, 상태머신·릴레이어·복구 스윕 | 실제 구현 |
 | 프론트 | 사용자 앱 / 가맹점 앱 / 운영자 콘솔 (웹 3종) | 실제 구현 (시연용) |
 | 실명확인 | 관리자 등록으로 대체 | 목업 |
@@ -35,7 +35,7 @@
 | **D5** | `ChakExchange`의 취소 함수에 **`bytes32 paymentRef` + `usedRef` 맵**을 추가해 온체인 멱등성을 확보한다. | 결제가 풀 내부에서 은닉되므로 컨트랙트는 결제 금액을 알 수 없다. 금액 수준 권한은 백엔드가 갖되, **동일 취소의 재실행만은 온체인에서 차단**한다. |
 | **D6** | 취소 분기 판정은 **요청 시점이 아니라 실행 시점**에 하고, revert 시 **1회 자동 재분기**한다. 추가로 `pending_approval` 취소 금액만큼 정산 가능액을 소프트 홀드한다(설정 플래그). | 사용자 취소 요청과 가맹점 정산이 경합하면 분기 판정이 뒤집힌다 (§5.4). |
 | **D7** | `ChakExchange`에 **`linkedPayer` 매핑**을 두고 `charge`에서 검증한다. | 백엔드 버그로 엉뚱한 개인지갑에서 출금되는 사고를 온체인에서 차단. |
-| **D8** | Privacy Boost는 **`PrivacyPort` 인터페이스로 격리**하고, 동일 인터페이스의 `MockPrivacyPort`(평문 온체인 전송)를 먼저 만든다. | PB 실환경 구축이 3주 일정의 최대 리스크. 앱·백엔드 개발을 PB에 블로킹시키지 않는다 (§7.3). |
+| **D8** | Privacy Boost는 **`PrivacyPort` 인터페이스로 격리**한다. `MockPrivacyPort`와 실제 SDK 기반 `PbPrivacyPort`를 동일 도메인 흐름에서 선택한다. | Mock은 빠른 개발용이고 PB는 실제 shield/send/unshield/audit를 수행한다. `pb` 설정은 배선 불일치 시 fail-closed한다 (§7.3). |
 | **D9** | 비용 리포트는 **`gasUsed`(측정값) × 가정 가스가격 × 가정 ETH/KRW** 의 파라미터 모델로 산출한다. | 데브넷 가스는 사실상 무료(baseFee 251 wei)라 "건당 1~2원"을 직접 측정할 수 없다. 측정 가능한 것은 `gasUsed`뿐이며 이를 정직하게 명시한다 (§14.3). |
 | **D10** | 담보 불변식을 `mKRW.balanceOf(Exchange) == LCT.totalSupply()` **등호**로 유지하고 모든 플로우가 이를 보존하도록 설계한다. | 4개 진입점 전부 양변을 동액 변동시킨다(§4.8 증명). 이 등호가 "대사 소멸" 가설의 온체인 증거물이다. |
 
@@ -64,15 +64,12 @@ toss-poc-impl/
 │  └─ foundry.toml
 ├─ packages/
 │  ├─ shared/                       # 타입·zod 스키마·ABI·금액 유틸 (프론트/백엔드 공용)
-│  └─ privacy/                      # PrivacyPort 인터페이스 + PB 어댑터 + Mock 어댑터
+│  └─ privacy/                      # PrivacyPort 인터페이스 + Mock 어댑터
 ├─ apps/
-│  ├─ api/                          # Fastify 단일 서비스
-│  ├─ web-user/                     # 사용자 앱 (모바일 프레임)
-│  ├─ web-merchant/                 # 가맹점 앱 (가맹점 모드)
-│  └─ web-admin/                    # 운영자 콘솔
+│  ├─ api/                          # Fastify 단일 서비스 + 실제 PB 어댑터
+│  └─ web/                          # 단일 PWA: /user /merchant /admin
 ├─ infra/
-│  ├─ docker-compose.yml            # postgres 16
-│  └─ pb/                           # Privacy Boost 백엔드 구동 스크립트
+│  └─ docker-compose.yml            # Postgres 16
 └─ docs/
 ```
 
@@ -81,9 +78,9 @@ toss-poc-impl/
 | 영역 | 선택 | 비고 |
 |---|---|---|
 | 컨트랙트 | Solidity 0.8.28, Foundry, OpenZeppelin 5.x | OZ v5의 `_update` 훅이 기술계획서 설계와 일치 |
-| 백엔드 | Node 22, TypeScript, Fastify 5, viem 2.x, Postgres 16, Kysely, zod, pino | viem: 타입 안전 + `signTypedData`(permit)가 편함 |
-| 프론트 | Vite + React 19, TanStack Query, Tailwind | 데스크톱 화면 시연이므로 모바일 프레임을 CSS로 구현 |
-| 실시간 | SSE (`EventSource`) | WebSocket 불필요 |
+| 백엔드 | Node 22, TypeScript, Fastify 5, viem 2.x, `pg`, Postgres 16, zod, pino | viem: 타입 안전 + `signTypedData`(permit)가 편함 |
+| 프론트 | Vite + React 19 + 공유 CSS 디자인 시스템 | 통합 PWA가 역할별 라우트와 반응형 모바일 프레임을 제공 |
+| 실시간 | SSE (`fetch` stream + `Last-Event-ID`) | 커서를 직접 저장·복원하고 WebSocket은 사용하지 않음 |
 | 테스트 | Foundry(컨트랙트), Vitest(단위), Playwright(E2E 시연 시나리오) |
 
 ---
@@ -208,11 +205,37 @@ CANCEL_SOFT_HOLD=true            # D6
 PRIVACY_ADAPTER=mock|pb          # D8
 DISCOUNT_RATE_BPS=1000           # 10%
 
+# PRIVACY_ADAPTER=pb일 때 필수
+PB_SERVER_URL=https://...
+PB_APP_ID=app_...
+PB_ADMIN_KEY=                    # 감사 API; 서버 secret으로만 보관
+PRIVACY_POOL_ADDR=0x...          # PB server가 보고하는 실제 pool
+
+# PB 감사/인증 선택 설정
+PB_AUDIT_GATEWAY=0x...           # 지정 시 AUDITOR_ADDR 등록을 부팅 때 검증
+PB_CLIENT_ID=
+PB_CLIENT_SECRET=                # 둘은 반드시 함께 설정
+PB_ALLOW_PLAINTEXT=false         # 로컬 plaintext PB에서만 true
+PB_TIMEOUT_MS=180000
+
 # 비용 리포트 가정값 (D9)
 REPORT_GAS_PRICE_GWEI=0.001
 REPORT_ETH_KRW=4500000
 REPORT_OPENBANKING_FEE_KRW=40
 REPORT_FIRMBANKING_FEE_KRW=350
+```
+
+실제 PB 로컬 프로파일은 수동으로 주소를 조합하지 않고 아래 순서로 기동한다.
+`pb:local:setup`은 sibling PB의 Anvil·서버·인덱서·프루프 워커를 확인한 뒤 같은
+체인에 Chak 컨트랙트를 배포하고, LCT TokenRegistry 등록·AuditGateway 감사자 등록,
+온체인 명부/permit 시드, 격리된 `chak_pb` Postgres 마이그레이션과 PB 계정 등록까지
+수행한다. `pb:local:status`는 어느 하나라도 일치하지 않거나 API가 Mock이면 실패한다.
+
+```bash
+pnpm pb:local:setup       # 최초/재검증; 정상 PB 스택과 컨트랙트는 재사용
+pnpm pb:local:dev         # PB API(:3001) + Vite(:5180), Mock이면 기동 거부
+pnpm pb:local:status      # PB readiness·배선·등록·API adapter 검증
+pnpm pb:local:fresh       # PB 로컬 체인/개발 DB까지 명시적으로 새로 생성
 ```
 
 
@@ -661,7 +684,10 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
 
 Exchange 앞으로 준 승인은 Exchange가 호출할 때만 쓸 수 있으므로 하나로 겸용할 수 없다. #4가 없으면 출금이 `ERC20InsufficientAllowance`로 실패한다.
 
-> #2의 spender는 **프라이버시 어댑터가 요구하는 주소**다. Mock 모드에서는 풀 역할 EOA(idx4), 실제 PB 전환 시에는 PB 풀 컨트랙트 주소가 된다. 어댑터 교체 시 이 승인만 대상이 바뀐다.
+> #2의 spender는 **PB relayer EOA(idx4)** 다. Mock 모드에서는 이 EOA가 풀 역할도
+> 하고, PB 모드에서는 사용자 지갑의 LCT를 인수한 뒤 PB SDK가 만든 pool deposit
+> calldata를 제출한다. 실제 PB pool을 spender로 승인하면 sender allowlist 조건에서
+> 사용자 approve/deposit 제출 문제가 다시 생기므로 relayer 승인을 유지한다.
 
 전부 `type(uint256).max` 1회성, `permit` 서명 + 릴레이어 제출. 지갑별 가스 지급 절차는 없다 (D2).
 
@@ -855,38 +881,57 @@ export type PbRef = string;    // PB 트랜잭션 참조
 export type Address = `0x${string}`;
 
 export interface PrivacyPort {
-  registerAccount(govWallet: Address, signer: Signer): Promise<void>;
+  registerAccount(govWallet: Address): Promise<void>;
 
-  shield(owner: Address, amount: bigint, signer: Signer): Promise<PbRef>;
-  send(from: Address, to: Address, amount: bigint, signer: Signer,
-       memo?: { paymentId: string }): Promise<PbRef>;
-  unshield(owner: Address, amount: bigint, signer: Signer): Promise<PbRef>;
+  shield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
+  send(from: Address, to: Address, amount: bigint,
+       memo?: Record<string,string>, operationId?: string): Promise<PbRef>;
+  unshield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
 
   balanceOf(owner: Address): Promise<bigint>;
-  history(owner: Address, cursor?: string): Promise<PbEntry[]>;
+  history(owner: Address, limit?: number): Promise<PbEntry[]>;
 
   /** preconfirmed → completed 두 단계를 콜백으로 전달 */
   watch(ref: PbRef, cb: (s: 'preconfirmed'|'completed'|'failed', d?: unknown) => void): Unsubscribe;
 
   /** 감사 뷰: 감사자 서명 세션으로 복호화 조회 */
-  auditDecrypt(auditorSig: Hex, target: Address, range: TimeRange): Promise<PbEntry[]>;
+  auditDecrypt(auditor: Address, target: Address|null, range?: TimeRange): Promise<PbEntry[]>;
 }
 ```
 
-### 7.3 2단계 구현 전략 — 일정 리스크 차단
+### 7.3 구현 프로파일과 완료 경계
 
-**PB 실환경 구축(TEE 서버 + 프루버 + 릴레이 + 인덱서를 데브넷 위에 직접 구동)이 3주 일정의 최대 불확실성이다.** 이것이 완료될 때까지 백엔드·프론트 개발을 멈출 수 없다.
-
-| 단계 | 어댑터 | 동작 | 용도 |
+| 프로파일 | 어댑터 | 동작 | 상태 |
 |---|---|---|---|
-| 1 | `MockPrivacyPort` | `shield`/`unshield`는 no-op(가상 계정에 기장), `send`는 **LCT 평문 온체인 전송** | 1주차부터 전 플로우 E2E 개발·테스트 |
-| 2 | `PbPrivacyPort` | 실제 PB 풀 연동 | 2주차 교체 |
+| Mock PoC | `MockPrivacyPort` | `shield`/`unshield` 실제 LCT 이동, `send`는 Postgres 내부 은닉 기장 | **완료·기본값** |
+| PB | `PbPrivacyPort` | 실제 SDK/인덱서/relay/pool/AuditGateway | **완료·명시적 설정 필요** |
 
-`PRIVACY_ADAPTER=mock|pb` 로 전환한다. 두 어댑터가 동일 인터페이스를 만족하므로 **모든 E2E 테스트가 양쪽에서 그대로 돌아야 한다** — 이것이 교체 안전성의 회귀 기준선이다.
+PB 계정은 커스터디 지갑 서명에서 파생하며, SDK가 생성한 복구 니모닉은 앱
+키스토어 master key로 AES-256-GCM 암호화해 `pb_accounts`에 저장한다. 계정/operation
+저장은 provisioning·submit보다 먼저 수행한다. `send`와 `unshield`의 응답이 유실되어
+결과를 알 수 없으면 같은 요청을 재제출하지 않고 PB history와 대조한다.
 
-Mock 어댑터에서 `send`를 실제 LCT 전송으로 구현하면 부수 효과로 **전송 훅 검증이 조기에 이뤄진다.** 다만 이때는 사용자→가맹점 직접 전송이므로 `_checkParty` 양쪽이 명부에 있어야 한다 — 이미 그렇다.
+Shield는 SDK `prepareShield` 결과를 먼저 영속화한 뒤 PB relayer가
+`transferFrom(owner, relayer)`와 PB pool deposit calldata를 제출하고 SDK
+`finalizeShield`로 request ID를 확정한다. 따라서 사용자 EOA는 체인 트랜잭션을
+제출하지 않고 toss-0 sender allowlist와 D1을 보존한다.
 
-> **미확정**: PB SDK의 실제 시그니처, "타인 계정으로 shield" 지원 여부, preconfirmation 이벤트 형태는 PB 팀 확인이 필요하다 (§16 Q6). 위 인터페이스는 필요 기능의 목록이며, 실제 SDK에 맞춰 어댑터 내부만 조정한다 — **애플리케이션 코드는 영향받지 않는다.** 이것이 포트를 두는 이유다.
+`PRIVACY_ADAPTER=pb` 부팅은 PB server chain/pool, LCT `privacyPool`, LCT
+`privacyRelayer`를 교차 검증한다. `PB_AUDIT_GATEWAY`가 설정되면 `AUDITOR_ADDR`의
+on-chain 등록도 검증한다. 불일치하면 Mock으로 fallback하지 않고 실패하며 `/health`
+는 검증된 adapter/chain/pool/relay를 보고한다.
+
+Mock의 내부 send는 ERC-20 `_update`를 호출하지 않으므로 API의 `PolicyPrivacyPort`가
+매 전송 직전에 pause, 양쪽 freeze, 사용자 KYC, 가맹점 active를 체인에서 읽어 같은
+정책을 강제한다. 잔액 변경과 감사 entry는 한 DB 트랜잭션이고 operation ID가
+unique ref가 되어 crash/retry에도 한 번만 반영된다.
+
+PB SDK rc.6은 custom token provider의 Phase-A wallet bootstrap에 API-secret 자격증명을
+전달하는 표면이 없다. API secret을 설정한 경우 bootstrap은 활성화된 `app_id_only`를
+사용하고, 이어지는 full-session `/api/v1/auth/token` 교환은 API secret과 ViewAuth를
+PB WASM 암호화 transport로 전달한다. 운영에서 app-id bootstrap까지 credential로
+보호하려면 PB SDK가 `clientId`/`appAuthPayload` bootstrap 입력을 노출한 버전으로
+올려야 한다. secret은 브라우저나 로그로 전달하지 않는다.
 
 ### 7.4 지연 특성
 
@@ -899,9 +944,12 @@ Mock 어댑터에서 `send`를 실제 LCT 전송으로 구현하면 부수 효�
 
 ### 7.5 감사 뷰
 
-- 감사자 EOA(idx5)를 온체인 `AuditGateway`에 등록한다.
-- 운영자 콘솔에서 감사자 서명으로 세션을 열고 계정별 거래 내역을 복호화 조회한다.
-- **모든 열람이 온체인에 기록**되어 누가 언제 무엇을 열람했는지 남는다. 이를 `audit_reads` 테이블에도 미러링해 콘솔에서 열람 이력을 보여준다 — "감사 능력은 현행과 동등, 감사 자체도 감사된다"가 시연 포인트다.
+- Mock profile은 감사자 EOA(idx5)가 `LocalCurrencyToken.logAuditRead`로 결과 digest를
+  온체인 기록한 뒤 DB 기장을 반환하고, `audit_reads`에 tx hash를 미러링한다.
+- PB profile은 PB `AuditGateway` + 등록 감사자 EIP-712 서명으로 실제 감사 레코드를 조회한다.
+- PB 감사 응답은 note 단위다. self-transfer/change note가 별도 `in`/`out` 레코드로
+  나타날 수 있으므로 이를 임의의 앱 DB 기장으로 재구성하지 않는다.
+- 따라서 Mock 결과를 실제 viewing-key 복호화라고 표현하지 않는다.
 - 풀 내부에는 수신자 제한 규칙을 걸 수 없다. 커스터디 구조가 이를 보완한다 — 모든 은닉 전송은 백엔드만 생성하고, 취소 관련 전송은 가맹점 승인 이벤트가 선행된 경우에만 생성한다.
 
 ---
@@ -946,6 +994,8 @@ CREATE TABLE idempotency_keys (
   status        text   NOT NULL,   -- in_flight | done
   response_json jsonb,
   created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  lease_token   uuid,
   PRIMARY KEY (caller_id, key)
 );
 ```
@@ -954,7 +1004,8 @@ CREATE TABLE idempotency_keys (
 
 - 신규 → `in_flight` 삽입 후 처리, 완료 시 `done` + 응답 저장.
 - `done` 재요청 → 저장된 응답을 그대로 반환 (동일 상태 코드).
-- `in_flight` 재요청 → `409 REQUEST_IN_FLIGHT`.
+- 30초 이내의 `in_flight` 재요청 → `409 REQUEST_IN_FLIGHT`.
+- 30초를 넘긴 `in_flight` lease는 새 워커가 인계한다. 변경 API가 caller/key로 결정적 entity ID를 사용하므로 새로 생성하지 않고 기존 상태머신을 재개한다.
 - `request_hash` 불일치 → `422 IDEMPOTENCY_KEY_REUSED` (같은 키로 다른 내용을 보낸 경우).
 
 ### 8.4 상태머신 전이표
@@ -1373,7 +1424,7 @@ GET /admin/feed
 - 이벤트: `payment.preconfirmed`, `payment.completed`, `cancel.requested`, `cancel.resolved`, `redemption.completed`, `charge.completed`, `withdrawal.completed`
 - `outbox` 테이블 → 인메모리 팬아웃. 클라이언트는 `Last-Event-ID`로 재연결 시 놓친 이벤트를 복원한다.
 - 15초 keepalive 코멘트(`:ka`)로 프록시 타임아웃을 방지한다.
-- 취소 승인 요청도 동일 채널로 전달된다 — 가맹점 앱은 하나의 `EventSource`만 연다.
+- 취소 승인 요청도 동일 채널로 전달된다 — 가맹점 라우트는 하나의 SSE `fetch` stream만 연다.
 
 **시연 품질 요구**: `payment.preconfirmed`가 가맹점 화면에 뜨는 시각이 사용자 화면 "결제 완료"와 체감상 동시여야 한다. 두 SSE 발행을 같은 코드 경로에서 연속 수행한다.
 
@@ -1381,9 +1432,9 @@ GET /admin/feed
 
 ## 13. 프론트엔드
 
-3개 앱. 데스크톱 화면 시연이므로 사용자·가맹점 앱은 모바일 프레임(390×844) 안에 렌더링한다. 회의록 2.7의 "컴퓨터 화면 기반 데모(앱 형태 아님)"에 부합한다.
+단일 PWA(`apps/web`)가 `/user`, `/merchant`, `/admin` 역할별 라우트를 제공한다. 데스크톱에서는 사용자·가맹점 화면을 모바일 프레임 안에 렌더링하고, 실제 모바일 뷰포트에서는 프레임을 제거한다. 시연 분리가 필요하면 한 빌드를 역할별 오리진으로 제공한다.
 
-### 13.1 사용자 앱 (`web-user`)
+### 13.1 사용자 라우트 (`/user`)
 
 | 화면 | 내용 |
 |---|---|
@@ -1397,7 +1448,7 @@ GET /admin/feed
 | **취소 요청** | 금액 확인 → 요청 → **"가맹점 승인 대기중"** 상태 표시 (v2 §11) |
 | **취소 결과** | 완료 / **거절·실패 시 안내 문구**("가맹점과 직접 협의해 주세요") (v2 §11) |
 
-### 13.2 가맹점 앱 (`web-merchant`) — 가맹점 모드
+### 13.2 가맹점 라우트 (`/merchant`)
 
 | 화면 | 내용 |
 |---|---|
@@ -1419,7 +1470,7 @@ GET /admin/feed
 | 사용자 뷰 '가맹점 승인 대기중' 상태 화면 | ✅ |
 | 거절/실패 시 안내 문구 | ✅ |
 
-### 13.3 운영자 콘솔 (`web-admin`)
+### 13.3 운영자 라우트 (`/admin`)
 
 | 화면 | 내용 |
 |---|---|
@@ -1563,13 +1614,14 @@ function invariant_noLctInPersonalWallets() public {
 
 | 항목 | 방법 |
 |---|---|
-| E2E 시연 시나리오 | Playwright. 충전→결제→정산→출금 + 취소 4분기 전부 |
-| **서버 강제종료 훈련** | 각 상태머신 단계마다 `kill -9` → 재기동 → 복구 스윕이 완주하는지. **전 상태 × 전 플로우 매트릭스** |
+| API E2E 시연 시나리오 | `apps/api/src/scripts/e2e.ts`. 충전→결제→정산→출금 + 취소 S1~S4 + 동시 부분취소 |
+| 브라우저 E2E | Playwright desktop/mobile로 역할별 PWA 경계 smoke test |
+| **서버 강제종료 훈련** | `CHAOS_FAILPOINT` 8개 외부효과/DB커밋 창에서 SIGKILL 가능. 자동 재기동 매트릭스는 후속 CI 항목 |
 | 중복 결제 | 같은 동적 QR 2회 스캔(다른 멱등키) → 2번째 실패 |
 | 멱등성 재시도 | 같은 멱등키 10회 병렬 → 1건만 생성, 동일 응답 |
 | 취소 경합 | 취소 `pending_approval` 중 가맹점 정산 → 소프트 홀드로 차단 확인 / 홀드 off 시 재분기 확인 |
 | nonce 경합 | 릴레이어 1개로 50건 동시 요청 → nonce 갭·중복 없음 |
-| 어댑터 등가성 | 전체 E2E를 `mock`/`pb` 양쪽에서 실행 → 동일 결과 |
+| 어댑터 등가성 | 실제 PB stack에서 충전→shield→결제→취소 S1~S4→unshield→redeem→감사까지 **66/66 통과** (2026-08-12) |
 | 예산 소진 | 예산 < 요청 → 충전 실패 + "판매 마감" 문구 |
 
 ### 15.5 시연 리허설 스크립트
@@ -1603,13 +1655,15 @@ function invariant_noLctInPersonalWallets() public {
 | **Q3** | 정산 소프트 홀드 채택 | D6. 권장: 채택 (담보금 아님을 명확히) | 조폐공사 | 1주차 |
 | **Q4** | 정산 후 잔액 부족 시 사용자 안내 문구 | v2 §11 미정 | 조폐공사 | 2주차 |
 | **Q5** | 충전 한도 (월/1회) | 현행 지역화폐엔 월 한도 존재. PoC 반영 여부 | 조폐공사 | 1주차 |
-| **Q6** | Privacy Boost SDK 표면 | 실제 시그니처, 타인 계정 shield 지원, preconfirm 이벤트 형태 | PB 팀 | **착수 D+2** |
+| ~~**Q6**~~ | ~~Privacy Boost SDK 표면~~ | **✅ 해소 (2026-08-12)** — SDK rc.6 실제 shield/send/unshield/preconfirm/audit 및 relayed shield 검증. API-secret bootstrap 제약은 §7.3에 명시 | PB 팀 | 완료 |
 | **Q7** | 감사자 주체 | 조폐공사 / 지자체 / 감사기관 중 시연에 등장할 주체 | 조폐공사 | 2주차 |
 | **Q8** | 지역·업종 코드 강제 수준 | PoC는 기록만. 훅 강제까지 갈지 | 조폐공사 | 2주차 |
 | **Q9** | 데모 형태 | 웹 3화면 확정 여부 (회의록: 앱 아님, 추후 논의) | 양측 | 1주차 |
 | **Q10** | 비용 모델 입력값 | 가맹점 수, 연간 정산 건수, 충전 건수 — 리포트 정확도가 여기 달림 | 조폐공사 | 3주차 |
 
-**Q0은 해소되었다** (§2.2 검증 결과). **잔여 아키텍처 리스크는 Q6(PB SDK 표면) 하나**이며, D8의 Mock 어댑터 전략으로 일정 리스크는 이미 격리되어 있다.
+**Q0과 Q6은 해소되었다.** 남은 PB 관련 조건은 목표 환경의 TEE·프루버·인덱서
+운영 검증과 rc.6 이후 SDK에서 API-secret bootstrap 표면이 제공되는지 확인하는
+배포 과제이며, 애플리케이션 아키텍처 미확정 사항은 아니다.
 
 ---
 
@@ -1625,27 +1679,27 @@ function invariant_noLctInPersonalWallets() public {
 | **B. 체인 인프라** | 키스토어, 릴레이어, nonce, txQueue, watcher, 프로비저닝 |
 | **C. 도메인 백엔드** | 상태머신 5종, API, QR, SSE, 복구 스윕 |
 | **D. 프라이버시** | PB 환경 구축, Mock 어댑터, 실어댑터 교체, 감사 뷰 |
-| **E. 프론트** | 3개 앱 |
+| **E. 프론트** | 통합 PWA + 사용자·가맹점·운영자 라우트 |
 
 ### 17.2 주차별
 
 **W1 (7/28–8/1) — 기반**
 - ~~D+1: Q0 검증~~ → **완료. sender-gating 확정 (§2.2)**
-- ~~D+1: 컨트랙트 6종 구현·테스트·배포~~ → **완료. 61 테스트 통과, 데브넷 배포·시딩 완료 (§19)**
+- ~~D+1: 컨트랙트 6종 구현·테스트~~ → **완료. 현재 65 테스트 통과(1000×50 invariant 포함)**
 - A: 컨트랙트 6종 구현 + 단위 테스트 + 데브넷 배포
 - B: 키스토어 / 릴레이어 / nonce / txQueue / watcher
 - C: DB 스키마 + 마이그레이션, 멱등성, 충전·결제·정산 상태머신
 - D: **Mock 어댑터 완성** (C 언블록) + PB 환경 구축 착수 (병행)
-- E: 3앱 스캐폴딩 + 사용자 홈/충전 화면
+- E: 통합 PWA 스캐폴딩 + 사용자 홈/충전 화면
 - **W1 종료 게이트**: Mock 어댑터로 충전→결제→정산 E2E가 데브넷에서 통과
 
 **W2 (8/4–8/8) — 취소와 통합**
 - A: 불변식 테스트, 정책 네거티브 테스트 8종
 - B: 프로비저닝 상태머신, permit 3종, 복구 스윕
 - C: 취소 상태머신(S1~S4), 승인 게이트, 소프트 홀드, SSE, 출금, admin API
-- D: **PB 실어댑터 교체**, 감사 뷰
+- D: **PB 실어댑터 교체 완료**, Mock/PB 감사 뷰 완료
 - E: 가맹점 앱(QR·알림·승인), 사용자 취소 플로우, 콘솔
-- **W2 종료 게이트**: PB 실어댑터로 전체 E2E 통과 + 취소 4분기 동작
+- **W2 종료 게이트**: 취소 4분기는 Mock에서 동작. PB 핵심 흐름 실연동 완료
 
 **W3 (8/11–8/15) — 검증과 다듬기**
 - 카오스 테스트 (`kill -9` 매트릭스), 경합 테스트
@@ -1662,12 +1716,12 @@ function invariant_noLctInPersonalWallets() public {
 ```
 Q0 검증 ──→ 컨트랙트 배포 ──→ Mock E2E ──→ 취소 상태머신 ──→ 시연
                                   ↑
-PB 환경 구축 ──────── PB 실어댑터 ─┘   (이 합류가 최대 리스크)
+PB 환경 구축 ──────── PB 실어댑터 ─┘   (완료; 운영 환경 검증은 배포 gate)
 ```
 
 | 리스크 | 영향 | 완화 |
 |---|---|---|
-| PB 환경 구축 지연 | 프라이버시가 PoC 차별 포인트 | **Mock 어댑터로 나머지 100% 완성** 후 교체. 최악의 경우 Mock으로 플로우 시연 + PB는 별도 데모 |
+| PB 운영 환경 구축 지연 | 프라이버시가 PoC 차별 포인트 | 검증된 PB adapter를 유지하고 Mock 프로파일로 비-PB 회귀 테스트를 독립 실행 |
 | ~~Q0이 sender-gating이 아님~~ | — | **해소됨** — sender-gating 확정 (§2.2) |
 | preconfirm 1초 미달 | 핵심 UX 주장 약화 | 실측 후 UX 2단 표현으로 조정, p50/p95 정직하게 공개 |
 | 취소 경합 | 시연 중 예상외 실패 | 소프트 홀드 기본 on |

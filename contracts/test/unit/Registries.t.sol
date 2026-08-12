@@ -35,9 +35,7 @@ contract RegistriesTest is BaseTest {
     function test_kyc_rejectsPastExpiry() public {
         vm.prank(operator);
         vm.expectRevert(
-            abi.encodeWithSelector(
-                KYCRegistry.ExpiryInPast.selector, uint64(block.timestamp), block.timestamp
-            )
+            abi.encodeWithSelector(KYCRegistry.ExpiryInPast.selector, uint64(block.timestamp), block.timestamp)
         );
         kycRegistry.setKYC(outsider, uint64(block.timestamp));
     }
@@ -57,8 +55,7 @@ contract RegistriesTest is BaseTest {
     // ---- MerchantRegistry ----
 
     function test_merchant_registerStoresCodes() public view {
-        (uint16 region, uint16 biz, MerchantRegistry.Status status, uint64 at) =
-            merchantRegistry.merchants(mGov);
+        (uint16 region, uint16 biz, MerchantRegistry.Status status, uint64 at) = merchantRegistry.merchants(mGov);
         assertEq(region, REGION);
         assertEq(biz, BIZ_GROCERY);
         assertEq(uint8(status), uint8(MerchantRegistry.Status.Active));

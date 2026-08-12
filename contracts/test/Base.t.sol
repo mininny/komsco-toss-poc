@@ -23,6 +23,7 @@ abstract contract BaseTest is Test {
     address internal admin = makeAddr("admin");
     address internal operator = makeAddr("operator");
     address internal relayer = makeAddr("relayer");
+    address internal auditor = makeAddr("auditor");
 
     // 사용자 1
     address internal uPersonal = makeAddr("user1.personal");
@@ -38,6 +39,7 @@ abstract contract BaseTest is Test {
 
     // Privacy Boost 풀 (테스트에서는 단순 주소)
     address internal pool = makeAddr("privacyPool");
+    address internal privacyRelayer = makeAddr("privacyRelayer");
 
     // 정책 밖 주소들
     address internal outsider = makeAddr("outsider");
@@ -74,7 +76,10 @@ abstract contract BaseTest is Test {
         vm.startPrank(admin);
         lct.setExchange(address(exchange));
         lct.setPrivacyPool(pool);
+        lct.setPrivacyRelayer(privacyRelayer);
+        lct.setAuditor(auditor);
         treasury.setExchange(address(exchange));
+        krw.setCollateralPolicy(address(exchange), address(treasury));
         exchange.grantRole(exchange.RELAYER_ROLE(), relayer);
         vm.stopPrank();
 
@@ -130,8 +135,6 @@ abstract contract BaseTest is Test {
 
     /// @dev I1: 담보 == 발행량
     function assertCollateralInvariant() internal view {
-        assertEq(
-            krw.balanceOf(address(exchange)), lct.totalSupply(), "I1: collateral != totalSupply"
-        );
+        assertEq(krw.balanceOf(address(exchange)), lct.totalSupply(), "I1: collateral != totalSupply");
     }
 }

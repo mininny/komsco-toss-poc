@@ -1,6 +1,8 @@
 # 지역사랑상품권 QR Pay 토큰화 PoC
 
-기획서·기술계획서 v2를 구현한 PoC입니다. 설계 근거와 상세 명세는
+기획서의 PoC를 Mock과 실제 Privacy Boost 두 프로파일로 구현한 결과물입니다.
+기본 개발 프로파일은 Mock이며, `PRIVACY_ADAPTER=pb`에서는 PB SDK·인덱서·릴레이·
+AuditGateway를 실제로 사용합니다. 설계 근거와 상세 명세는
 [`docs/implementation-spec.md`](docs/implementation-spec.md)를 참고하세요.
 
 ## 실행 (개발)
@@ -23,6 +25,59 @@ pnpm dev                   # API(:3001) + 통합 앱(:5180) 동시 실행
 
 프론트는 항상 같은 오리진의 `/api`를 호출하고 개발 서버가 백엔드로 프록시합니다.
 따라서 **휴대폰에서 열어도 기기별 설정이 필요 없습니다**.
+
+## 실제 Privacy Boost 로컬 시연
+
+`pnpm dev`의 기본 프로파일은 빠른 UI 개발용 Mock입니다. 실제 PB 서버·인덱서·
+프루프 워커·풀·AuditGateway와 이 앱의 Postgres를 함께 쓰려면 다음 전용 명령을
+사용합니다. PB 저장소가 기본 위치인 `../privacy-boost-backend`에 있어야 합니다.
+
+```bash
+# 최초 1회 또는 PB/Chak 설정을 다시 검증할 때
+pnpm install
+pnpm pb:local:setup
+
+# 매일 실행할 때: 실제 PB API(:3001) + 프론트(:5180)
+pnpm pb:local:dev
+
+# 다른 터미널에서 mock fallback이 꺼졌는지 증명
+pnpm pb:local:status
+```
+
+브라우저에서 `http://localhost:5180`을 엽니다. 랜딩 하단에
+`Privacy Boost · REAL`과 `PB ready`가 둘 다 표시되어야 합니다.
+운영자 콘솔의 **실시간 로그** 탭에서는 API 요청, 상태 전이, 컨트랙트 RPC/트랜잭션,
+Privacy Boost shield/send/unshield/audit 과정을 줄 단위로 실시간 확인할 수 있습니다.
+이 스트림은 운영자 인증이 필요하며 키·인증 헤더·복구 구문·raw calldata·서명된
+트랜잭션·PB 자격증명은 서버에서 제거합니다.
+`pb:local:status`는 다음을 모두 확인하지 못하면 실패합니다.
+
+- PB public/admin readiness와 RPC chain ID
+- LCT의 실제 PB pool·relayer 배선
+- PB TokenRegistry의 LCT 등록
+- PB AuditGateway의 감사자 등록
+- Chak API가 `privacyAdapter=pb`, `privacy.ready=true`로 응답하는지
+
+완전히 깨끗한 임시 체인과 PB 개발 DB로 다시 만들려면 아래 명령을 사용합니다.
+이 명령은 `../privacy-boost-backend`의 **로컬 개발 체인/DB 상태를 교체**하므로 기존
+로컬 private note는 사라집니다.
+
+```bash
+pnpm pb:local:fresh
+pnpm pb:local:dev
+```
+
+종료는 앱 터미널에서 `Ctrl-C`를 누른 뒤 인프라까지 내릴 때만 실행합니다.
+
+```bash
+pnpm pb:local:down
+```
+
+이 프로파일에서 shield/private send/unshield/balance/audit는 fixture 응답이나
+`MockPrivacyPort`가 아니라 실제 PB SDK와 로컬 PB 프로토콜을 통과합니다. 다만 PoC의
+사업 입력은 의도적으로 합성입니다. `KRWMock`은 실제 은행 원화 대신 쓰는 테스트
+토큰이고, 시드 사용자·가맹점·KYC·초기 잔액도 데모 데이터입니다. 즉 **거래 실행과
+프라이버시 경로는 실제이고, 외부 은행·실명확인 연동은 시뮬레이션**입니다.
 
 ## 시연 (휴대폰 · PWA)
 
@@ -49,7 +104,7 @@ pnpm demo:tunnel           # cloudflared tunnel --url http://localhost:8080
 
 고정된 오리진에서는
 - `/`와 다른 역할 경로는 자기 역할로 302 리다이렉트됩니다 (사용자 URL에서 `/admin`을 눌러도 사용자 앱)
-- 상단바의 역할 전환과 역할 선택 화면이 사라집니다
+- 랜딩의 역할 선택 화면을 거치지 않고 해당 앱이 바로 열립니다
 - 매니페스트가 역할별로 바뀌어, 홈 화면에 추가하면 기기마다 다른 이름·아이콘으로 잡힙니다
 
 ```bash
@@ -77,26 +132,44 @@ PORT_USER=9001 PORT_MERCHANT=9002 pnpm demo:serve:split
 ### 화면 — 디자인 시안 반영
 
 UI는 디자인 시안(`tmp-toss/index.html`)의 토큰·컴포넌트를 그대로 구현했습니다.
-디자인 시스템은 `packages/ui/src/styles.css` 한 곳에 있고 2층 구조입니다.
+디자인 시스템은 `packages/ui/src/styles.css` 한 곳에 있습니다.
 
 | 층 | 토큰 | 범위 |
 |---|---|---|
-| 페이지 크롬 | `--canvas` `--ink` `--accent` … | 시연용 바깥 화면. 시스템 테마(라이트/다크)를 따름 |
+| 페이지 크롬 | `--canvas` `--ink` `--accent` … | 역할 선택 랜딩 화면. 시스템 테마(라이트/다크)를 따름 |
 | 제품 표면 | `--p-bg` `--p-text` `--p-primary` … | 앱 안쪽. 시안대로 **항상 라이트** |
 
-기기 프레임은 **뷰포트에 따라 스스로 벗겨집니다**.
+제품 라우트에서는 시연용 상단바·역할 전환 탭·기기 목업을 렌더하지 않고,
+**기기별 콘텐츠 크기만 제한**합니다.
 
 | 뷰포트 | 레이아웃 |
 |---|---|
-| ≥ 900px (데스크톱 시연) | 시안과 동일한 폰 목업 / 브라우저 목업 안에 렌더링 |
-| < 900px (실물 휴대폰) | 프레임·노치·상태바를 벗고 전체화면, 세이프에어리어 적용 |
-
-데스크톱에서는 시안 그대로 보여 주고, 실제 휴대폰에서는 폰 안에 폰이 그려지지
-않습니다 — 같은 빌드로 컴퓨터 화면과 실물 기기 시연을 모두 커버합니다(§16 Q9).
+| ≥ 900px (데스크톱) | 사용자·가맹점은 최대 `390×780`, 운영자 콘솔은 최대 `1200px` 너비 |
+| < 900px (휴대폰·태블릿) | 가용 화면을 다 쓰고 세이프에어리어 적용 |
 
 사용자·가맹점 앱은 탭바 대신 **화면 스택**(홈 → 충전 → 완료 …)으로 움직입니다.
 결제·충전은 한 번에 하나씩 끝내는 흐름이라 중간에 다른 탭으로 새는 길을 두지
 않았고, 시안도 그렇게 잡혀 있습니다.
+
+### Vercel 배포
+
+루트의 `vercel.json`은 pnpm 워크스페이스에서 `@chak/web`만 빌드하고
+`apps/web/dist`를 공개합니다. Vercel 프로젝트의 Root Directory는 저장소 루트(`.`)로
+두고, Production·Preview·Development 환경에 다음 값을 추가합니다.
+
+```text
+VITE_API_URL=https://api.example.com
+```
+
+값은 끝에 `/api`를 붙이지 않습니다. 클라이언트가 `VITE_API_URL`에 `/health`,
+`/auth/login` 등을 바로 붙입니다. API에는 쉼표로 구분한 정확한 웹 오리진을 설정합니다.
+
+```text
+CORS_ORIGINS=https://app.example.com,https://staging.example.com
+```
+
+`NODE_ENV=production`인 API는 `CORS_ORIGINS`가 없으면 시작하지 않습니다. API는 SSE와 긴 처리 요청을 사용하므로
+Vercel rewrite로 우회시키지 않고 HTTPS API 도메인을 직접 호출합니다.
 
 > 기술명세 §13은 역할별로 앱 3개(`web-user` `web-merchant` `web-admin`)를 두는
 > 구조였습니다. 시연자가 URL 하나만 넘기면 되도록 통합 앱(`apps/web`) 하나로
@@ -116,8 +189,8 @@ forge script script/Seed.s.sol:Seed --rpc-url $RPC_URL --broadcast --slow
 ## 검증
 
 ```bash
-pnpm contracts:test              # 61 tests (unit·fuzz·invariant·policy)
-pnpm e2e                         # 60 checks — 충전·결제·정산·출금·취소 4분기 전 플로우
+pnpm contracts:test              # 65 tests (unit·fuzz·invariant·policy)
+pnpm e2e                         # 66 checks — 충전·결제·정산·출금·취소 4분기·경합
 pnpm contracts:verify-policy     # 11 checks — 배포된 컨트랙트에 정책 차단 시나리오 실행
 pnpm demo:reset                  # 시연 반복용 초기화 (I1 → 0 == 0)
 ```
@@ -138,7 +211,7 @@ pnpm local:up         # anvil 기동 + 컨트랙트 배포 + 온체인/DB 시딩
 
 ENV_FILE=.env.local pnpm dev    # API + 앱
 
-pnpm local:e2e              # 60 checks
+pnpm local:e2e              # 실행 결과에 실제 check 수 출력
 pnpm local:verify-policy    # 11 checks
 pnpm local:down             # anvil 종료
 ```
@@ -164,7 +237,7 @@ pnpm local:down             # anvil 종료
 | 체인 | OP Stack 데브넷 `toss-0`, chainId **420120181**, 1초 블록 |
 | 컨트랙트 | `KRWMock` `KYCRegistry` `MerchantRegistry` `LocalCurrencyToken` `SubsidyTreasury` `ChakExchange` |
 | 백엔드 | Fastify + Postgres, 상태머신 5종 + 복구 스윕 |
-| 프라이버시 | `PrivacyPort` 인터페이스 + **Mock 어댑터** (실제 Privacy Boost 서버는 추후 연결) |
+| 프라이버시 | `PrivacyPort` + Mock/PB 어댑터. PB는 SDK·풀·릴레이·AuditGateway 실연동 |
 | 프론트 | 단일 PWA (`apps/web`) — `/user` `/merchant` `/admin` |
 
 ### 데모 규모 — 사용자 5인 로테이션 (spec §2.5)
@@ -206,22 +279,79 @@ pnpm local:down             # anvil 종료
 | **I3** | 풀 보유량 == 은닉 잔액 합 | `/admin/metrics` |
 | **I4** | 누적 보조금 == 충전액의 할인율 몫 | Foundry invariant |
 
-**I1이 "대사 업무 소멸" 가설의 온체인 증거물입니다.** 현행은 조폐공사 원장과
-은행 통장 2개를 맞춰야 하지만, 여기서는 이 등호가 항상 성립하며 불일치가 발생할
-수 있는 상태 자체가 없습니다.
+**I1이 "대사 업무 소멸" 가설의 온체인 증거물입니다.** Mock mKRW는 Exchange로의
+임의 직접 입금을 차단하고, charge/cancel 또는 SubsidyTreasury 경로만 허용합니다.
+따라서 일반 ERC-20 donation으로도 이 등호를 깨뜨릴 수 없습니다.
 
 ## Privacy Boost
 
-현재는 **Mock 어댑터**로 동작합니다 (은닉 기장 방식):
+기본값은 빠른 로컬 개발용 **Mock 어댑터**입니다:
 
 - `shield` / `unshield` — 실제 온체인 LCT 이동, 공개
 - `send` (결제·정산 전 취소) — DB 기장만, **온체인에 아무것도 남지 않음**
 
 따라서 결제는 블록 익스플로러에서 조회되지 않고 감사 뷰에서만 평문으로 보입니다.
-실제 PB 서버 연결 시 `packages/privacy/src/mock.ts`를 `PbPrivacyPort`로 교체하며,
-`PrivacyPort` 인터페이스를 만족하면 도메인 코드·프론트는 손대지 않습니다.
+Mock 감사 조회도 감사자 EOA가 결과 digest를 온체인에 기록한 뒤에만 반환됩니다.
+은닉 전송 직전에는 KYC·가맹점 활성·동결·pause 정책을 다시 확인하므로 DB 기장이
+ERC-20 전송 훅을 우회하지 않습니다.
+
+`PRIVACY_ADAPTER=pb`는 `@sunnyside-io/privacy-boost`를 사용합니다. 계정 키는 커스터디
+지갑 서명으로 파생하고 복구 니모닉은 AES-256-GCM으로 DB에 저장합니다. Shield는
+사용자 EIP-2612 승인 → 허용 목록의 PB relayer가 LCT를 인수 → PB가 만든 deposit
+calldata를 같은 relayer가 제출하는 방식이라, 사용자 EOA가 직접 트랜잭션을 보내지
+않습니다. Send/unshield는 PB request ID와 결과를 `pb_operations`에 먼저 기록하고,
+응답이 유실되면 인덱서 이력으로 대조해 중복 제출을 막습니다. 감사 조회는 등록된
+감사자 EOA의 EIP-712 서명과 PB AuditGateway를 사용합니다.
+
+PB 프로파일에 필요한 설정은 다음과 같습니다. PB 풀에 LCT를 토큰으로 등록하고,
+`AUDITOR_ADDR`도 AuditGateway에 등록해야 합니다. LCT는 이 설정으로 다시 배포해
+`privacyPool`과 `privacyRelayer`가 정확히 배선되어 있어야 합니다. 이 PoC의 I3는
+pool 보유량과 은닉 잔액 합의 등호이므로 PB 앱의 shield/transfer/unshield fee는 0으로
+설정합니다. 어댑터는 shield/unshield 완료 뒤 이 등호가 인덱서에 반영될 때까지 기다립니다.
+
+```bash
+PRIVACY_ADAPTER=pb
+PB_SERVER_URL=http://127.0.0.1:8080
+PB_APP_ID=app_...
+PB_ADMIN_KEY=...                 # 감사 API용; secret manager에서 주입
+PB_AUDIT_GATEWAY=0x...           # 지정 시 부팅 때 감사자 등록까지 검증
+PRIVACY_POOL_ADDR=0x...          # PB가 보고하는 실제 pool
+PB_RELAYER_PK=0x...              # shield calldata 제출자
+PB_ALLOW_PLAINTEXT=false         # 암호화 transport를 기본으로 강제
+PB_TIMEOUT_MS=180000
+
+# 선택: PB API-secret의 full-session token exchange
+PB_CLIENT_ID=...
+PB_CLIENT_SECRET=...
+```
+
+`PB_CLIENT_ID`/`PB_CLIENT_SECRET`은 반드시 쌍으로 설정되며 브라우저로 전달되지
+않습니다. rc.6 SDK에서는 Phase-A wallet bootstrap에 별도 app credential을 넣을 수
+없으므로 PB 앱에서 `app_id_only`도 활성 상태여야 합니다. 이후 full-session token은
+API secret을 포함해 PB의 WASM 암호화 transport로 교환됩니다. PB SDK가 bootstrap
+credential 표면을 제공하면 `app_id_only` 요구를 제거할 수 있습니다.
+
+부팅 시 서버 chain ID, server/pool 주소, LCT `privacyPool`, LCT `privacyRelayer`, 그리고
+`PB_AUDIT_GATEWAY`가 주어진 경우 감사자 등록을 교차 검증합니다. 하나라도 다르면
+Mock으로 대체하지 않고 실패합니다. `/health`의 `privacy` 필드에서 현재 어댑터와
+검증된 주소를 확인할 수 있습니다.
+
+## 검증
+
+```bash
+pnpm typecheck
+pnpm test                         # Vitest: 멱등 privacy ledger + crash failpoints
+pnpm contracts:test               # 단위·정책·1000×50 invariant 캠페인
+cd contracts && forge fmt --check
+pnpm --filter @chak/web test:e2e  # Chromium desktop/mobile Playwright
+```
+
+상태머신 recovery drill은 `CHAOS_FAILPOINT=<point>`로 외부 효과 직후 프로세스를
+SIGKILL할 수 있습니다. 지원 지점은
+`apps/api/src/lib/chaos.ts`의 `CHAOS_POINTS`가 단일 진실 원천입니다.
 
 ## 미확정 사항
 
-`docs/implementation-spec.md` §16 참조. Q0(시퀀서 게이팅)은 해소되었고, 남은
-아키텍처 리스크는 Q6(PB SDK 표면) 하나입니다.
+`docs/implementation-spec.md` §16 참조. Q0(시퀀서 게이팅)과 Q6(PB SDK/릴레이
+표면)은 실제 검증으로 해소했습니다. rc.6의 API-secret bootstrap 제약과 운영 TEE/
+프루버 배포 검증은 외부 배포 조건으로 별도 추적합니다.

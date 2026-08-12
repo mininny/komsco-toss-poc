@@ -52,18 +52,14 @@ contract TransferHookTest is BaseTest {
     function test_block_transferToUnregisteredMerchant() public {
         address neverRegistered = makeAddr("neverRegistered");
         vm.prank(uGov);
-        vm.expectRevert(
-            abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, neverRegistered)
-        );
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, neverRegistered));
         lct.transfer(neverRegistered, 1_000);
     }
 
     // 3. 2차 시장·투기 — DEX 등 임의 컨트랙트로 전송 시도
     function test_block_transferToArbitraryContract() public {
         vm.prank(uGov);
-        vm.expectRevert(
-            abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, address(dex))
-        );
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, address(dex)));
         lct.transfer(address(dex), 1_000);
     }
 
@@ -72,9 +68,7 @@ contract TransferHookTest is BaseTest {
         vm.prank(uGov);
         lct.approve(address(this), 1_000);
 
-        vm.expectRevert(
-            abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, address(dex))
-        );
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, address(dex)));
         lct.transferFrom(uGov, address(dex), 1_000);
     }
 
@@ -157,15 +151,11 @@ contract TransferHookTest is BaseTest {
     // 8. I2 — LCT는 개인 지갑으로 이동할 수 없다. 개인 지갑은 스테이블코인 전용
     function test_block_lctToPersonalWallet() public {
         vm.prank(uGov);
-        vm.expectRevert(
-            abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, uPersonal)
-        );
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, uPersonal));
         lct.transfer(uPersonal, 1_000);
 
         vm.prank(uGov);
-        vm.expectRevert(
-            abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, mPersonal)
-        );
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, mPersonal));
         lct.transfer(mPersonal, 1_000);
     }
 
@@ -175,6 +165,18 @@ contract TransferHookTest is BaseTest {
         vm.prank(uGov);
         lct.transfer(mGov, 30_000);
         assertEq(lct.balanceOf(mGov), 30_000);
+    }
+
+    function test_allow_relayerMediatedPrivacyIngress() public {
+        vm.prank(uGov);
+        lct.approve(privacyRelayer, 30_000);
+
+        vm.prank(privacyRelayer);
+        lct.transferFrom(uGov, privacyRelayer, 30_000);
+        vm.prank(privacyRelayer);
+        lct.transfer(pool, 30_000);
+
+        assertEq(lct.balanceOf(pool), 30_000);
     }
 
     function test_allow_pauseHaltsEverythingAndUnpauseRestores() public {
@@ -195,15 +197,23 @@ contract TransferHookTest is BaseTest {
 
     // ---- 강제 회수 (부정 사용 대응) ----
 
-    /// @notice freeze 후 회수라는 순서상 훅 우회가 필수다. 회수 대상이 명부에 없어도 동작해야 한다.
+    /// @notice freeze 후 회수라는 순서상 훅 우회가 필수지만 목적지는 허용 주소다.
     function test_forceTransfer_bypassesHookOnFrozenAccount() public {
         vm.startPrank(operator);
         lct.freeze(uGov);
-        lct.forceTransfer(uGov, outsider, 100_000, "fraud recovery");
+        lct.forceTransfer(uGov, mGov, 100_000, "fraud recovery");
         vm.stopPrank();
 
         assertEq(lct.balanceOf(uGov), 0);
-        assertEq(lct.balanceOf(outsider), 100_000, "recovered to non-registry address");
+        assertEq(lct.balanceOf(mGov), 100_000, "recovered to active merchant wallet");
+    }
+
+    function test_forceTransfer_rejectsPersonalOrUnregisteredDestination() public {
+        vm.startPrank(operator);
+        lct.freeze(uGov);
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.InvalidRecoveryDestination.selector, outsider));
+        lct.forceTransfer(uGov, outsider, 1_000, "must not break I2");
+        vm.stopPrank();
     }
 
     function test_forceTransfer_onlyOperator() public {
@@ -214,13 +224,25 @@ contract TransferHookTest is BaseTest {
 
     /// @notice 우회 플래그가 호출 후 반드시 해제되어야 한다 (플래그 누출 방지)
     function test_forceTransfer_doesNotLeakBypassFlag() public {
-        vm.prank(operator);
-        lct.forceTransfer(uGov, outsider, 1_000, "recovery");
+        vm.startPrank(operator);
+        lct.freeze(uGov);
+        lct.forceTransfer(uGov, mGov, 1_000, "recovery");
+        lct.unfreeze(uGov);
+        vm.stopPrank();
 
         // 이후 일반 전송은 다시 정책이 적용된다
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, outsider));
         lct.transfer(outsider, 1_000);
+    }
+
+    function test_auditReadMustBeSubmittedByConfiguredAuditor() public {
+        vm.prank(outsider);
+        vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.NotConfiguredAuditor.selector, outsider));
+        lct.logAuditRead(uGov, 1, 2, keccak256("result"));
+
+        vm.prank(auditor);
+        lct.logAuditRead(uGov, 1, 2, keccak256("result"));
     }
 
     // ---- canTransfer 사전 조회가 실제 실행과 일치해야 한다 ----

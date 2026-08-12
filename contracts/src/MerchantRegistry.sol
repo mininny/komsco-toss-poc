@@ -40,10 +40,7 @@ contract MerchantRegistry is AccessControl, IMerchantRegistry {
         _grantRole(OPERATOR_ROLE, operator);
     }
 
-    function register(address account, uint16 regionCode, uint16 businessCode)
-        external
-        onlyRole(OPERATOR_ROLE)
-    {
+    function register(address account, uint16 regionCode, uint16 businessCode) external onlyRole(OPERATOR_ROLE) {
         if (account == address(0)) revert ZeroAddress();
         if (merchants[account].status != Status.None) revert AlreadyRegistered(account);
         merchants[account] = Merchant({

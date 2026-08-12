@@ -6,7 +6,6 @@ import {
   api, idem, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts, useChime, useNow,
   won, num, shortAddr, hhmm, ymd, type Persona,
 } from '@chak/ui';
-import { RoleSwitch } from '../RoleSwitch.tsx';
 
 /**
  * 가맹점 앱 — 시안의 화면 스택.
@@ -70,31 +69,14 @@ export function MerchantApp() {
     !!me && !!getToken(),
   );
 
-  const shell = (children: ReactNode, sub?: string) => (
-    <PhoneShell
-      title="지역화폐 디지털화 PoC"
-      sub={sub ?? '가맹점 앱'}
-      toasts={toasts}
-      right={
-        <>
-          <RoleSwitch active="merchant" />
-          {me && (
-            <div className="topbar__actions">
-              <button
-                className="mini-btn"
-                onClick={() => {
-                  clearAuth();
-                  setMe(null);
-                  setScr({ s: 'home' });
-                }}
-              >
-                로그아웃
-              </button>
-            </div>
-          )}
-        </>
-      }
-    >
+  const logout = () => {
+    clearAuth();
+    setMe(null);
+    setScr({ s: 'home' });
+  };
+
+  const shell = (children: ReactNode) => (
+    <PhoneShell toasts={toasts}>
       {children}
     </PhoneShell>
   );
@@ -131,7 +113,16 @@ export function MerchantApp() {
   const body = (() => {
     switch (scr.s) {
       case 'home':
-        return <Home me={me} s={summary.data} pending={list.length} history={history.data} go={go} />;
+        return (
+          <Home
+            me={me}
+            s={summary.data}
+            pending={list.length}
+            history={history.data}
+            go={go}
+            onLogout={logout}
+          />
+        );
       case 'qr-amount':
         return <QrAmount go={go} push={push} />;
       case 'qr-show':
@@ -155,14 +146,14 @@ export function MerchantApp() {
     }
   })();
 
-  return shell(body, me.name);
+  return shell(body);
 }
 
 const isToday = (d: string) => new Date(d).toDateString() === new Date().toDateString();
 
 // ─── 홈 ────────────────────────────────────────────────────────────
 
-function Home({ me, s, pending, history, go }: any) {
+function Home({ me, s, pending, history, go, onLogout }: any) {
   const payments: any[] = history?.payments ?? [];
   const today = payments.filter((p) => isToday(p.createdAt));
   const sales = today.reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n);
@@ -184,6 +175,9 @@ function Home({ me, s, pending, history, go }: any) {
         <span className="hicons">
           <button onClick={() => go({ s: 'refund-list' })} aria-label="알림">
             <Ic n="bell" className={`ic thin bell ${pending ? 'on' : ''}`} />
+          </button>
+          <button onClick={onLogout} aria-label="로그아웃" title="로그아웃">
+            <Ic n="logout" className="ic thin" />
           </button>
         </span>
       </div>

@@ -17,6 +17,7 @@
     "@chak/privacy": "workspace:*",
     "@chak/shared": "workspace:*",
     "@fastify/cors": "^10.0.1",
+    "@sunnyside-io/privacy-boost": "1.1.0-rc.6",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",
     "jsonwebtoken": "^9.0.2",

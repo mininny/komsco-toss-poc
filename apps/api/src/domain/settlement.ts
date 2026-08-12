@@ -2,7 +2,7 @@ import { keccak256, toHex } from 'viem';
 import { ChakExchangeAbi, KRWMockAbi } from '@chak/shared';
 import { q1, q, exec } from '../db/index.ts';
 import { config } from '../config.ts';
-import { submit, toChainRevert, ChainRevert } from '../chain/txQueue.ts';
+import { submit, toChainRevert, ChainPending, ChainRevert } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
 import { transition, fail } from '../lib/machine.ts';
 import { AppError, mapContractError, isAlreadyProcessed } from '../lib/errors.ts';
@@ -11,6 +11,7 @@ import { loadActor } from '../lib/auth.ts';
 import { krw } from '../chain/client.ts';
 import { accountFromEncrypted } from '../chain/keystore.ts';
 import { logger } from '../lib/logger.ts';
+import { crashPoint } from '../lib/chaos.ts';
 
 /**
  * 정산 / 출금 (spec §4.3, §4.4, §10.4)
@@ -66,7 +67,17 @@ export async function merchantSummary(merchantId: string) {
 
 // ─── 정산 ───────────────────────────────────────────────────────────
 
-export async function createRedemption(merchantId: string, amount: bigint) {
+export async function createRedemption(merchantId: string, amount: bigint, requestedId?: string) {
+  if (requestedId) {
+    const existing = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [requestedId]);
+    if (existing) {
+      if (existing.merchant_id !== merchantId || BigInt(existing.amount) !== amount) {
+        throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
+      }
+      await resumeRedemption(existing.id);
+      return presentRedemption((await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [existing.id]))!);
+    }
+  }
   const s = await merchantSummary(merchantId);
   if (BigInt(s.redeemable) < amount) {
     throw new AppError('AMOUNT_HELD_BY_PENDING_CANCEL', 409, {
@@ -76,21 +87,21 @@ export async function createRedemption(merchantId: string, amount: bigint) {
     });
   }
 
+  const id = requestedId ?? crypto.randomUUID();
   const row = await q1<{ id: string }>(
-    `INSERT INTO redemptions (merchant_id, amount, status, onchain_ref)
-     VALUES ($1,$2,'created','pending') RETURNING id`,
-    [merchantId, String(amount)],
+    `INSERT INTO redemptions (id, merchant_id, amount, status, onchain_ref)
+     VALUES ($1,$2,$3,'created',$4) RETURNING id`,
+    [id, merchantId, String(amount), keccak256(toHex(id))],
   );
-  const id = row!.id;
-  await exec(`UPDATE redemptions SET onchain_ref=$2 WHERE id=$1`, [id, keccak256(toHex(id))]);
+  const createdId = row!.id;
 
-  await resumeRedemption(id);
-  const out = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
+  await resumeRedemption(createdId);
+  const out = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [createdId]);
   return presentRedemption(out!);
 }
 
 export async function resumeRedemption(id: string): Promise<void> {
-  const r = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
+  let r = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
   if (!r || ['completed', 'failed'].includes(r.status)) return;
   const m = await loadActor(r.merchant_id);
   const amount = BigInt(r.amount);
@@ -98,17 +109,37 @@ export async function resumeRedemption(id: string): Promise<void> {
 
   // 1) 풀에서 인출 (공개 트랜잭션, 훅 통과)
   if (r.status === 'created') {
-    if (!(await transition('redemptions', id, 'created', 'unshield_submitted'))) return;
+    const openLct = (await (await import('../chain/client.ts')).lct.read.balanceOf([
+      m.gov,
+    ])) as bigint;
+    const toUnshield = amount > openLct ? amount - openLct : 0n;
+    const shielded = await privacy.balanceOf(m.gov);
+    if (shielded < toUnshield) {
+      await fail('redemptions', id, 'created', 'INSUFFICIENT_BALANCE');
+      throw new AppError('INSUFFICIENT_BALANCE', 400);
+    }
+    await transition('redemptions', id, 'created', 'unshield_submitted', {
+      unshield_amount: String(toUnshield),
+    });
+    r = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
+  }
+
+  if (r?.status === 'unshield_submitted') {
     try {
-      const shielded = await privacy.balanceOf(m.gov);
-      const toUnshield = shielded < amount ? shielded : amount; // 이미 공개 잔액이 있을 수 있다
+      const toUnshield = BigInt(r.unshield_amount ?? r.amount);
       if (toUnshield > 0n) {
-        const ref = await privacy.unshield(m.gov, toUnshield);
+        const ref = await privacy.unshield(m.gov, toUnshield, `redemption:${id}:unshield`);
+        crashPoint('redemption.after_unshield');
         await exec(`UPDATE redemptions SET unshield_ref=$2 WHERE id=$1`, [id, ref]);
       }
       await transition('redemptions', id, 'unshield_submitted', 'unshielded');
     } catch (e) {
-      await fail('redemptions', id, 'unshield_submitted', 'INTERNAL');
+      if (e instanceof ChainPending) return;
+      if (e instanceof AppError) {
+        await fail('redemptions', id, 'unshield_submitted', e.code);
+      } else if (e instanceof ChainRevert) {
+        await fail('redemptions', id, 'unshield_submitted', mapContractError(e.errorName));
+      }
       throw e;
     }
   }
@@ -116,26 +147,33 @@ export async function resumeRedemption(id: string): Promise<void> {
   // 2) LCT 소각 → 동액 mKRW 지급
   const r2 = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
   if (r2?.status === 'unshielded') {
-    if (!(await transition('redemptions', id, 'unshielded', 'redeem_submitted'))) return;
+    await transition('redemptions', id, 'unshielded', 'redeem_submitted');
+  }
+
+  const r3 = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
+  if (r3?.status === 'redeem_submitted') {
     try {
       const tx = await submit({
+        operationKey: `redemption:${id}:redeem`,
         relayer: 'relayerA',
         to: config.addr.exchange,
         abi: ChakExchangeAbi,
         functionName: 'redeem',
-        args: [m.gov, amount, r2.onchain_ref],
+        args: [m.gov, amount, r3.onchain_ref],
         label: 'redeem',
       });
+      crashPoint('redemption.after_redeem');
       await transition('redemptions', id, 'redeem_submitted', 'completed', { chain_tx_id: tx.txId });
       await exec(`INSERT INTO latency_samples (kind, ms) VALUES ('redemption',$1)`, [
         Date.now() - started,
       ]);
-      await publishBoth(topics.merchant(r2.merchant_id), {
+      await publishBoth(topics.merchant(r3.merchant_id), {
         type: 'redemption.completed',
         redemptionId: id,
         amount: String(amount),
       });
     } catch (e) {
+      if (e instanceof ChainPending) return;
       const rev = e instanceof ChainRevert ? e : toChainRevert(e);
       if (isAlreadyProcessed(rev.errorName)) {
         await transition('redemptions', id, 'redeem_submitted', 'completed');
@@ -159,7 +197,17 @@ export function presentRedemption(r: any) {
 
 // ─── 출금 (정산지갑 → 개인지갑) ─────────────────────────────────────
 
-export async function createWithdrawal(merchantId: string, amount: bigint) {
+export async function createWithdrawal(merchantId: string, amount: bigint, requestedId?: string) {
+  if (requestedId) {
+    const existing = await q1<any>(`SELECT * FROM withdrawals WHERE id=$1`, [requestedId]);
+    if (existing) {
+      if (existing.merchant_id !== merchantId || BigInt(existing.amount) !== amount) {
+        throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
+      }
+      await resumeWithdrawal(existing.id);
+      return presentWithdrawal((await q1<any>(`SELECT * FROM withdrawals WHERE id=$1`, [existing.id]))!);
+    }
+  }
   const s = await merchantSummary(merchantId);
   if (BigInt(s.withdrawable) < amount) {
     throw new AppError('AMOUNT_HELD_BY_PENDING_CANCEL', 409, {
@@ -170,8 +218,9 @@ export async function createWithdrawal(merchantId: string, amount: bigint) {
   }
 
   const row = await q1<{ id: string }>(
-    `INSERT INTO withdrawals (merchant_id, amount, status) VALUES ($1,$2,'created') RETURNING id`,
-    [merchantId, String(amount)],
+    `INSERT INTO withdrawals (id, merchant_id, amount, status)
+     VALUES (COALESCE($1::uuid,gen_random_uuid()),$2,$3,'created') RETURNING id`,
+    [requestedId ?? null, merchantId, String(amount)],
   );
   const id = row!.id;
   await resumeWithdrawal(id);
@@ -196,25 +245,32 @@ export async function resumeWithdrawal(id: string): Promise<void> {
   const m = await loadActor(w.merchant_id);
 
   if (w.status === 'created') {
-    if (!(await transition('withdrawals', id, 'created', 'submitted'))) return;
+    await transition('withdrawals', id, 'created', 'submitted');
+  }
+
+  const w2 = await q1<any>(`SELECT * FROM withdrawals WHERE id=$1`, [id]);
+  if (w2?.status === 'submitted') {
     try {
       // 정산 지갑 키로 서명하되 제출은 릴레이어가 — permit 방식이 아니라
       // 정산지갑이 Exchange에 이미 무한 승인을 준 상태이므로 transferFrom을 쓴다.
       const tx = await submit({
+        operationKey: `withdrawal:${id}:transfer`,
         relayer: 'relayerA',
         to: config.addr.krw,
         abi: KRWMockAbi,
         functionName: 'transferFrom',
-        args: [m.gov, m.personal, BigInt(w.amount)],
+        args: [m.gov, m.personal, BigInt(w2.amount)],
         label: 'withdraw',
       });
+      crashPoint('withdrawal.after_transfer');
       await transition('withdrawals', id, 'submitted', 'completed', { chain_tx_id: tx.txId });
-      await publishBoth(topics.merchant(w.merchant_id), {
+      await publishBoth(topics.merchant(w2.merchant_id), {
         type: 'withdrawal.completed',
         withdrawalId: id,
-        amount: String(w.amount),
+        amount: String(w2.amount),
       });
     } catch (e) {
+      if (e instanceof ChainPending) return;
       const rev = e instanceof ChainRevert ? e : toChainRevert(e);
       await fail('withdrawals', id, 'submitted', mapContractError(rev.errorName));
       throw new AppError(mapContractError(rev.errorName), 400);

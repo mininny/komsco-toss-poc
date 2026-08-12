@@ -5,7 +5,7 @@ import {
   type Persona, type Provisioning as ProvisioningState,
 } from './api.ts';
 import { Ic, type IconName } from './icons.tsx';
-import { useNow, type Toast } from './hooks.ts';
+import type { Toast } from './hooks.ts';
 
 export const won = (v: string | number | bigint | null | undefined) =>
   v === null || v === undefined ? '-' : `${BigInt(v).toLocaleString('ko-KR')}원`;
@@ -41,91 +41,40 @@ export interface NavItem {
 
 // ═══ 셸 ════════════════════════════════════════════════════════════
 //
-// 시안의 2단 구조를 그대로 쓴다: 바깥은 시연용 페이지 크롬(브랜드 + 역할
-// 전환), 안쪽은 제품 표면(폰 화면 / 콘솔 화면).
-//
-// 프레임은 CSS가 900px 미만에서 스스로 벗는다(styles.css). 데스크톱 시연에서는
-// 시안과 같은 기기 목업으로, 실제 휴대폰에서는 전체화면 앱으로 보인다.
+// 셸은 제품 표면의 크기만 제한한다. 기기·브라우저 목업과 역할 전환 크롬은
+// 렌더하지 않아 각 화면이 독립된 앱처럼 보이게 한다.
 
-function TopBar({
-  mark,
-  title,
-  sub,
-  right,
-}: {
-  mark: string;
-  title: string;
-  sub?: ReactNode;
-  right?: ReactNode;
-}) {
-  return (
-    <div className="topbar">
-      <div className="brand">
-        <div className="brand__mark">{mark}</div>
-        <div className="brand__text" style={{ minWidth: 0 }}>
-          <div className="brand__name">{title}</div>
-          {sub && <div className="brand__sub">{sub}</div>}
-        </div>
-      </div>
-      {right}
-    </div>
-  );
-}
-
-/** 사용자·가맹점 앱 셸 — 상단 바 + 기기 프레임 */
+/** 사용자·가맹점 앱 셸 — 최대 390×780의 제품 화면 */
 export function PhoneShell({
-  title,
-  sub,
-  right,
   toasts,
   children,
 }: {
-  title: string;
-  sub?: ReactNode;
-  right?: ReactNode;
   toasts?: Toast[];
   children: ReactNode;
 }) {
-  const now = useNow(30_000);
   return (
-    <div className="site">
-      <TopBar mark="지" title={title} sub={sub} right={right} />
-      <div className="stage">
-        <div className="device">
-          <div className="phone">
-            <div className="phone__screen">
-              <div className="phone__notch" />
-              <div className="statusbar">
-                <span>{hhmm(now)}</span>
-                <span className="dots">
-                  <b />
-                  <b />
-                  <b /> 5G
-                </span>
-              </div>
-              {toasts && <Toasts toasts={toasts} />}
-              {children}
-            </div>
-          </div>
-        </div>
-      </div>
+    <div className="app-shell app-shell--phone">
+      <main className="phone-viewport">
+        {toasts && <Toasts toasts={toasts} />}
+        {children}
+      </main>
     </div>
   );
 }
 
-/** 운영자 콘솔 셸 — 상단 바 + 브라우저 프레임 + 사이드 내비 */
+/** 운영자 콘솔 셸 — 최대 1200px의 제품 화면 + 제품 내부 내비 */
 export function ConsoleShell({
   nav,
   active,
   onNav,
-  right,
+  onExit,
   toasts,
   children,
 }: {
   nav: NavItem[];
   active: string;
   onNav: (id: string) => void;
-  right?: ReactNode;
+  onExit?: () => void;
   toasts?: Toast[];
   children: ReactNode;
 }) {
@@ -136,51 +85,45 @@ export function ConsoleShell({
       {n.badge ? <span className="cbadge-n">{n.badge}</span> : null}
     </button>
   ));
+  const exitButton = () => onExit && (
+    <button className="console-exit" onClick={onExit}>
+      <Ic n="logout" className="ic sm" />
+      로그아웃
+    </button>
+  );
 
   return (
-    <div className="site">
-      <TopBar mark="지" title="지역화폐 디지털화 PoC" sub="운영자 콘솔" right={right} />
-      <div className="stage">
-        <div className="wrap">
-          <div className="browser">
-            <div className="browser__bar">
-              <div className="browser__dots">
-                <b style={{ background: '#ff5f57' }} />
-                <b style={{ background: '#febc2e' }} />
-                <b style={{ background: '#28c840' }} />
+    <div className="app-shell app-shell--console">
+      <main className="console-viewport">
+        <div className="console-app">
+          <aside className="console-side">
+            <div className="cbrand">
+              <div className="brand__mark" style={{ width: 28, height: 28, fontSize: 13 }}>
+                지
               </div>
-              <div className="browser__url">
-                <Ic n="lock" className="ic sm" style={{ width: 13, height: 13 }} />
-                console.local / ledger
+              <div>
+                <b>운영 콘솔</b>
+                <span>지자체 중앙원장</span>
               </div>
             </div>
-            <div className="console-app">
-              <aside className="console-side">
-                <div className="cbrand">
-                  <div className="brand__mark" style={{ width: 28, height: 28, fontSize: 13 }}>
-                    지
-                  </div>
-                  <div>
-                    <b>운영 콘솔</b>
-                    <span>지자체 중앙원장</span>
-                  </div>
-                </div>
-                <nav className="cnav">{items}</nav>
-              </aside>
-              <div style={{ minWidth: 0 }}>
-                <nav className="cnav cnav--top">{items}</nav>
-                <main className="console-main">{children}</main>
-              </div>
-              {toasts && <Toasts toasts={toasts} />}
-            </div>
+            <nav className="cnav">{items}</nav>
+            {exitButton()}
+          </aside>
+          <div style={{ minWidth: 0 }}>
+            <nav className="cnav cnav--top">
+              {items}
+              {exitButton()}
+            </nav>
+            <div className="console-main">{children}</div>
           </div>
+          {toasts && <Toasts toasts={toasts} />}
         </div>
-      </div>
+      </main>
     </div>
   );
 }
 
-/** 화면 하나 — 폰 프레임 안에서 전환된다 */
+/** 화면 하나 — 폰 뷰포트 안에서 전환된다 */
 export function Screen({ children }: { children: ReactNode }) {
   return <section className="screen">{children}</section>;
 }

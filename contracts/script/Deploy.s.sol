@@ -23,6 +23,8 @@ contract Deploy is Script {
         address relayerA = vm.envAddress("RELAYER_A_ADDR");
         address relayerB = vm.envAddress("RELAYER_B_ADDR");
         address privacyPool = vm.envAddress("PRIVACY_POOL_ADDR");
+        address privacyRelayer = vm.addr(vm.envUint("PB_RELAYER_PK"));
+        address auditor = vm.envAddress("AUDITOR_ADDR");
         uint16 discountBps = uint16(vm.envUint("DISCOUNT_RATE_BPS"));
 
         address admin = vm.addr(deployerPk);
@@ -32,9 +34,8 @@ contract Deploy is Script {
         KRWMock krw = new KRWMock(admin, operator);
         KYCRegistry kyc = new KYCRegistry(admin, operator);
         MerchantRegistry merchants = new MerchantRegistry(admin, operator);
-        LocalCurrencyToken lct = new LocalCurrencyToken(
-            admin, operator, IKYCRegistry(address(kyc)), IMerchantRegistry(address(merchants))
-        );
+        LocalCurrencyToken lct =
+            new LocalCurrencyToken(admin, operator, IKYCRegistry(address(kyc)), IMerchantRegistry(address(merchants)));
         SubsidyTreasury treasury = new SubsidyTreasury(admin, operator, IERC20(address(krw)));
         ChakExchange exchange = new ChakExchange(
             admin,
@@ -50,7 +51,10 @@ contract Deploy is Script {
         // 배선
         lct.setExchange(address(exchange)); // EXCHANGE_ROLE도 함께 부여됨
         lct.setPrivacyPool(privacyPool);
+        lct.setPrivacyRelayer(privacyRelayer);
+        lct.setAuditor(auditor);
         treasury.setExchange(address(exchange));
+        krw.setCollateralPolicy(address(exchange), address(treasury));
         exchange.grantRole(exchange.RELAYER_ROLE(), relayerA);
         exchange.grantRole(exchange.RELAYER_ROLE(), relayerB);
 

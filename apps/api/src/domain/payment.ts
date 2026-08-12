@@ -7,6 +7,7 @@ import { loadActor } from '../lib/auth.ts';
 import { verifyQr } from '../qr.ts';
 import { logger } from '../lib/logger.ts';
 import { lct, merchantRegistry } from '../chain/client.ts';
+import { crashPoint } from '../lib/chaos.ts';
 
 /**
  * QR 결제 (spec §6, §10.3)
@@ -20,7 +21,21 @@ export async function createPayment(
   userId: string,
   qrPayload: string,
   userAmount: bigint | undefined,
+  requestedId?: string,
 ) {
+  if (requestedId) {
+    const existing = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [requestedId]);
+    if (existing) {
+      if (existing.user_id !== userId) throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
+      await resumePayment(existing.id, 'preconfirmed');
+      const out = await q1<any>(
+        `SELECT p.*, m.display_name AS merchant_name FROM payments p
+         JOIN actors m ON m.id=p.merchant_id WHERE p.id=$1`,
+        [existing.id],
+      );
+      return { ...present(out!), merchantName: out!.merchant_name };
+    }
+  }
   const user = await loadActor(userId);
 
   // 1. 검증: HMAC / 만료 / nonce 미사용
@@ -47,9 +62,9 @@ export async function createPayment(
   let id: string;
   try {
     const row = await q1<{ id: string }>(
-      `INSERT INTO payments (user_id, merchant_id, amount, status, qr_nonce)
-       VALUES ($1,$2,$3,'created',$4) RETURNING id`,
-      [userId, merchant.id, String(amount), qr.nonce],
+      `INSERT INTO payments (id, user_id, merchant_id, amount, status, qr_nonce)
+       VALUES (COALESCE($1::uuid,gen_random_uuid()),$2,$3,$4,'created',$5) RETURNING id`,
+      [requestedId ?? null, userId, merchant.id, String(amount), qr.nonce],
     );
     id = row!.id;
   } catch (e: any) {
@@ -58,57 +73,10 @@ export async function createPayment(
   }
   if (qr.nonce) await exec(`UPDATE qr_codes SET used_at=now() WHERE nonce=$1`, [qr.nonce]);
 
-  const startedAt = Date.now();
-
-  // 3. 풀 은닉 전송 제출
-  await transition('payments', id, 'created', 'pb_submitted');
-  let pbRef: string;
-  try {
-    pbRef = await privacy.send(user.gov, merchant.gov, amount, { paymentId: id });
-  } catch (e) {
-    await fail('payments', id, 'pb_submitted', 'INTERNAL');
-    throw e;
-  }
-  await exec(`UPDATE payments SET pb_ref=$2 WHERE id=$1`, [id, pbRef]);
-
-  // 4. preconfirmed (< 1초) → 사용자 응답 + 가맹점 SSE 알림
-  await waitFor(pbRef, 'preconfirmed');
-  await transition('payments', id, 'pb_submitted', 'preconfirmed', {
-    preconfirmed_at: new Date(),
-  });
-  await exec(`INSERT INTO latency_samples (kind, ms) VALUES ('payment_preconfirm',$1)`, [
-    Date.now() - startedAt,
-  ]);
-
-  await publishBoth(topics.merchant(merchant.id), {
-    type: 'payment.preconfirmed',
-    paymentId: id,
-    amount: String(amount),
-    merchantName: merchant.displayName,
-    userName: user.displayName,
-  });
-  await publish(topics.user(userId), {
-    type: 'payment.preconfirmed',
-    paymentId: id,
-    amount: String(amount),
-    merchantName: merchant.displayName,
-    userName: user.displayName,
-  });
-
-  // 5. completed (3~4초) → 확정. 사용자를 기다리게 하지 않는다.
-  void (async () => {
-    try {
-      await waitFor(pbRef, 'completed');
-      await transition('payments', id, 'preconfirmed', 'completed', { completed_at: new Date() });
-      await exec(`INSERT INTO latency_samples (kind, ms) VALUES ('payment_complete',$1)`, [
-        Date.now() - startedAt,
-      ]);
-      await publishBoth(topics.merchant(merchant.id), { type: 'payment.completed', paymentId: id });
-      await publish(topics.user(userId), { type: 'payment.completed', paymentId: id });
-    } catch (e) {
-      logger.error({ err: e, id }, 'payment completion failed');
-    }
-  })();
+  // 3~4. 동일한 재개 함수를 정상 경로와 recovery sweep이 공유한다. 응답은
+  // preconfirmed까지만 기다리고, completed는 백그라운드에서 이어 간다.
+  await resumePayment(id, 'preconfirmed');
+  void resumePayment(id).catch((e) => logger.error({ err: e, id }, 'payment completion failed'));
 
   const out = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [id]);
   return { ...present(out!), merchantName: merchant.displayName };
@@ -117,7 +85,7 @@ export async function createPayment(
 function waitFor(ref: string, target: 'preconfirmed' | 'completed'): Promise<void> {
   return new Promise((resolve, reject) => {
     const h = privacy.watch(ref, (status) => {
-      if (status === target) {
+      if (status === target || (target === 'preconfirmed' && status === 'completed')) {
         h.unsubscribe();
         resolve();
       } else if (status === 'failed') {
@@ -129,22 +97,77 @@ function waitFor(ref: string, target: 'preconfirmed' | 'completed'): Promise<voi
 }
 
 /** 복구 스윕용 */
-export async function resumePayment(id: string): Promise<void> {
-  const p = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [id]);
-  if (!p) return;
-  // pb_submitted 이상이면 전송은 이미 기장되었다. 상태만 전진시킨다.
-  if (p.status === 'pb_submitted' && p.pb_ref) {
-    await transition('payments', id, 'pb_submitted', 'preconfirmed', {
+export async function resumePayment(
+  id: string,
+  stopAfter?: 'preconfirmed',
+): Promise<void> {
+  let p = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [id]);
+  if (!p || ['completed', 'failed'].includes(p.status)) return;
+  const [user, merchant] = await Promise.all([loadActor(p.user_id), loadActor(p.merchant_id)]);
+  const startedAt = new Date(p.created_at).getTime();
+
+  if (p.status === 'created') {
+    await transition('payments', id, 'created', 'pb_submitted');
+    p = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [id]);
+  }
+
+  if (p?.status === 'pb_submitted') {
+    // send와 ledger write는 operation id 기준 멱등이다. pb_ref 저장 직전 크래시도
+    // 같은 ref를 되찾아 오므로 잔액을 두 번 차감하지 않는다.
+    let pbRef: string;
+    try {
+      pbRef = await privacy.send(
+        user.gov,
+        merchant.gov,
+        BigInt(p.amount),
+        { paymentId: id },
+        `payment:${id}:send`,
+      );
+      crashPoint('payment.after_send');
+      await exec(`UPDATE payments SET pb_ref=COALESCE(pb_ref,$2), updated_at=now() WHERE id=$1`, [
+        id,
+        pbRef,
+      ]);
+      await waitFor(pbRef, 'preconfirmed');
+    } catch (e) {
+      if (e instanceof AppError) await fail('payments', id, 'pb_submitted', e.code);
+      throw e;
+    }
+    const moved = await transition('payments', id, 'pb_submitted', 'preconfirmed', {
       preconfirmed_at: new Date(),
     });
+    if (moved) {
+      await exec(`INSERT INTO latency_samples (kind, ms) VALUES ('payment_preconfirm',$1)`, [
+        Date.now() - startedAt,
+      ]);
+      const event = {
+        type: 'payment.preconfirmed' as const,
+        paymentId: id,
+        amount: String(p.amount),
+        merchantName: merchant.displayName,
+        userName: user.displayName,
+      };
+      await publishBoth(topics.merchant(merchant.id), event);
+      await publish(topics.user(user.id), event);
+    }
   }
-  if (p.status === 'preconfirmed' || p.status === 'pb_submitted') {
-    await transition('payments', id, ['preconfirmed', 'pb_submitted'], 'completed', {
+
+  if (stopAfter === 'preconfirmed') return;
+
+  p = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [id]);
+  if (p?.status === 'preconfirmed') {
+    if (!p.pb_ref) throw new Error(`payment ${id} has no privacy reference`);
+    await waitFor(p.pb_ref, 'completed');
+    const moved = await transition('payments', id, 'preconfirmed', 'completed', {
       completed_at: new Date(),
     });
-  }
-  if (p.status === 'created') {
-    await fail('payments', id, 'created', 'INTERNAL');
+    if (moved) {
+      await exec(`INSERT INTO latency_samples (kind, ms) VALUES ('payment_complete',$1)`, [
+        Date.now() - startedAt,
+      ]);
+      await publishBoth(topics.merchant(merchant.id), { type: 'payment.completed', paymentId: id });
+      await publish(topics.user(user.id), { type: 'payment.completed', paymentId: id });
+    }
   }
 }
 

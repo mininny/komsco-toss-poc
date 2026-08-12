@@ -22,9 +22,9 @@ export interface MockDeps {
   /** 풀 역할 주소. 허용 목록 내 EOA이며 백엔드가 키를 보유한다. */
   poolAddress: Address;
   /** lct.transferFrom(owner, pool, amount) 를 풀 키로 제출 */
-  pullIntoPool(owner: Address, amount: bigint): Promise<string>;
+  pullIntoPool(owner: Address, amount: bigint, operationId: string): Promise<string>;
   /** lct.transfer(to, amount) 를 풀 키로 제출 */
-  pushOutOfPool(to: Address, amount: bigint): Promise<string>;
+  pushOutOfPool(to: Address, amount: bigint, operationId: string): Promise<string>;
   /** 풀 주소의 실제 LCT 잔액 */
   poolLctBalance(): Promise<bigint>;
   store: MockStore;
@@ -36,11 +36,11 @@ export interface MockDeps {
 /** 은닉 잔액·내역 저장소. API가 Postgres 구현을 주입한다. */
 export interface MockStore {
   getBalance(owner: Address): Promise<bigint>;
-  credit(owner: Address, amount: bigint): Promise<void>;
-  debit(owner: Address, amount: bigint): Promise<void>;
-  /** 잔액 이동과 내역 기록을 한 트랜잭션으로 */
-  transfer(from: Address, to: Address, amount: bigint): Promise<void>;
-  record(entry: Omit<PbEntry, 'at'> & { at?: Date }): Promise<void>;
+  /** 잔액 변경과 내역을 원자적으로 적용하며 ref 재실행은 no-op이다. */
+  creditAndRecord(entry: Omit<PbEntry, 'at'>): Promise<void>;
+  transferAndRecord(entry: Omit<PbEntry, 'at'>): Promise<void>;
+  /** owner 행 잠금 중 durable chain effect를 수행한 뒤 debit+내역을 함께 커밋한다. */
+  unshieldAndRecord(entry: Omit<PbEntry, 'at'>, effect: () => Promise<void>): Promise<void>;
   history(owner: Address, limit: number): Promise<PbEntry[]>;
   all(range?: { from?: Date; to?: Date }, target?: Address | null): Promise<PbEntry[]>;
   totalShielded(): Promise<bigint>;
@@ -48,13 +48,12 @@ export interface MockStore {
 
 export class MockPrivacyPort implements PrivacyPort {
   readonly kind = 'mock' as const;
-  private seq = 0;
 
   constructor(private readonly deps: MockDeps) {}
 
-  private nextRef(prefix: string): PbRef {
-    this.seq += 1;
-    return `mock:${prefix}:${Date.now().toString(36)}:${this.seq}`;
+  private ref(kind: string, operationId: string): PbRef {
+    if (!operationId) throw new Error(`privacy ${kind} requires an operationId`);
+    return `mock:${kind}:${operationId}`;
   }
 
   async registerAccount(_govWallet: Address): Promise<void> {
@@ -62,11 +61,10 @@ export class MockPrivacyPort implements PrivacyPort {
   }
 
   /** 예치 — 온체인 공개. 소유자 지갑에서 풀로 실제 LCT가 이동한다. */
-  async shield(owner: Address, amount: bigint): Promise<PbRef> {
-    await this.deps.pullIntoPool(owner, amount);
-    await this.deps.store.credit(owner, amount);
-    const ref = this.nextRef('shield');
-    await this.deps.store.record({ ref, kind: 'shield', from: owner, to: null, amount });
+  async shield(owner: Address, amount: bigint, operationId: string): Promise<PbRef> {
+    const ref = this.ref('shield', operationId);
+    await this.deps.pullIntoPool(owner, amount, `privacy:${ref}`);
+    await this.deps.store.creditAndRecord({ ref, kind: 'shield', from: owner, to: null, amount });
     return ref;
   }
 
@@ -79,24 +77,24 @@ export class MockPrivacyPort implements PrivacyPort {
     to: Address,
     amount: bigint,
     memo?: Record<string, string>,
+    operationId?: string,
   ): Promise<PbRef> {
-    await this.deps.store.transfer(from, to, amount);
-    const ref = this.nextRef('send');
-    await this.deps.store.record({ ref, kind: 'send', from, to, amount, memo: memo ?? null });
+    const ref = this.ref('send', operationId ?? memo?.paymentId ?? memo?.cancelRef ?? '');
+    await this.deps.store.transferAndRecord({
+      ref, kind: 'send', from, to, amount, memo: memo ?? null,
+    });
     return ref;
   }
 
   /** 인출 — 온체인 공개. 풀에서 소유자 지갑으로 실제 LCT가 이동하며 훅을 통과한다. */
-  async unshield(owner: Address, amount: bigint): Promise<PbRef> {
-    await this.deps.store.debit(owner, amount);
-    try {
-      await this.deps.pushOutOfPool(owner, amount);
-    } catch (e) {
-      await this.deps.store.credit(owner, amount); // 온체인 실패 시 기장 롤백
-      throw e;
-    }
-    const ref = this.nextRef('unshield');
-    await this.deps.store.record({ ref, kind: 'unshield', from: null, to: owner, amount });
+  async unshield(owner: Address, amount: bigint, operationId: string): Promise<PbRef> {
+    const ref = this.ref('unshield', operationId);
+    await this.deps.store.unshieldAndRecord(
+      { ref, kind: 'unshield', from: null, to: owner, amount },
+      async () => {
+        await this.deps.pushOutOfPool(owner, amount, `privacy:${ref}`);
+      },
+    );
     return ref;
   }
 

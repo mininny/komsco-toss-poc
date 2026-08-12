@@ -6,6 +6,8 @@ import { resumePayment } from '../domain/payment.ts';
 import { resumeRedemption, resumeWithdrawal } from '../domain/settlement.ts';
 import { resumeCancel, expireStaleCancels } from '../domain/cancel.ts';
 import { resumeProvisioning } from '../domain/provisioning.ts';
+import { forceRecover } from '../domain/admin.ts';
+import type { Address } from '@chak/shared';
 
 /**
  * 복구 스윕 (spec §8.5).
@@ -68,6 +70,34 @@ export async function sweepOnce(): Promise<number> {
       logger.info({ actorId: j.actor_id, from: j.status }, 'provisioning resumed');
     } catch (e) {
       logger.error({ err: e, actorId: j.actor_id }, 'provisioning resume failed');
+    }
+  }
+
+  const recoveries = await q<{
+    operation_key: string;
+    from_addr: Address;
+    to_addr: Address;
+    amount: string;
+    reason: string;
+  }>(
+    `SELECT operation_key, from_addr, to_addr, amount::text, reason FROM recovery_jobs
+     WHERE status <> 'completed'
+       AND updated_at < now() - ($1 || ' milliseconds')::interval
+     ORDER BY updated_at ASC LIMIT 20`,
+    [String(STALE_MS)],
+  );
+  for (const recovery of recoveries) {
+    try {
+      await forceRecover(
+        recovery.from_addr,
+        recovery.to_addr,
+        BigInt(recovery.amount),
+        recovery.reason,
+        recovery.operation_key,
+      );
+      resumed += 1;
+    } catch (e) {
+      logger.error({ err: e, from: recovery.from_addr }, 'force recovery resume failed');
     }
   }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { API_URL, getToken } from './api.ts';
+import { API_URL, getActorId, getToken } from './api.ts';
 
 /** 주기 폴링 훅 */
 export function usePoll<T>(fn: () => Promise<T>, ms = 3000, deps: unknown[] = []) {
@@ -40,14 +40,21 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
     if (!enabled) return;
     const ctrl = new AbortController();
     let stopped = false;
+    const cursorKey = `chak.sse.${getActorId() ?? 'anonymous'}.${path}`;
+    let lastEventId = localStorage.getItem(cursorKey) ?? '';
 
     (async () => {
       while (!stopped) {
         try {
           const r = await fetch(`${API_URL}${path}`, {
-            headers: { authorization: `Bearer ${getToken() ?? ''}`, accept: 'text/event-stream' },
+            headers: {
+              authorization: `Bearer ${getToken() ?? ''}`,
+              accept: 'text/event-stream',
+              ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+            },
             signal: ctrl.signal,
           });
+          if (!r.ok) throw new Error(`SSE request failed: ${r.status}`);
           if (!r.body) throw new Error('no stream');
           const reader = r.body.getReader();
           const dec = new TextDecoder();
@@ -61,13 +68,19 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
             for (const chunk of chunks) {
               let type = 'message';
               let payload = '';
+              let eventId = '';
               for (const line of chunk.split('\n')) {
-                if (line.startsWith('event:')) type = line.slice(6).trim();
+                if (line.startsWith('id:')) eventId = line.slice(3).trim();
+                else if (line.startsWith('event:')) type = line.slice(6).trim();
                 else if (line.startsWith('data:')) payload += line.slice(5).trim();
               }
               if (payload) {
                 try {
                   cbRef.current(type, JSON.parse(payload));
+                  if (eventId) {
+                    lastEventId = eventId;
+                    localStorage.setItem(cursorKey, eventId);
+                  }
                 } catch {
                   /* keepalive 등 무시 */
                 }

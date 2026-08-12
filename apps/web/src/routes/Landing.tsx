@@ -18,6 +18,7 @@ export function Landing() {
     ['/merchant', '🏪', '가맹점 앱', 'QR 발급 · 결제 알림 · 환불 승인 · 정산'],
     ['/admin', '🏛', '운영자 콘솔', '담보 게이지 · 감사 뷰 · 명부 · 리포트'],
   ];
+  const realPb = health?.privacyAdapter === 'pb' && health?.privacy?.adapter === 'pb' && health?.privacy?.ready;
 
   return (
     <div className="site">
@@ -94,9 +95,9 @@ export function Landing() {
                   {health.chainId} · block {health.block}
                 </span>
                 <span className="hk">프라이버시 어댑터</span>
-                <span className="hv">{health.privacyAdapter}</span>
+                <span className="hv">{realPb ? 'Privacy Boost · REAL' : 'Mock · 개발용'}</span>
                 <span className="hk">상태</span>
-                <span className="hv">{health.ok ? 'ok' : 'db down'}</span>
+                <span className="hv">{health.ok && realPb ? 'PB ready' : health.ok ? 'mock mode' : 'db down'}</span>
               </>
             )}
             {!health && !err && <span className="hv">백엔드 확인 중…</span>}

@@ -35,6 +35,7 @@ const P: Record<string, ReactNode> = {
   grid: <><rect x="3" y="3" width="8" height="8" rx="1" /><rect x="13" y="3" width="8" height="5" rx="1" /><rect x="13" y="11" width="8" height="10" rx="1" /><rect x="3" y="14" width="8" height="7" rx="1" /></>,
   members: <><circle cx="9" cy="8" r="3.5" /><path d="M2 21c0-4 3.5-6 7-6s7 2 7 6M17 11l2 2 3-4" /></>,
   lock: <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
+  logout: <><path d="M10 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
   shield: <path d="M12 3l8 3v6c0 5-3.4 8.2-8 9-4.6-.8-8-4-8-9V6l8-3Z" />,
   arrowDown: <path d="M12 5v14M6 13l6 6 6-6" />,
   copy: <><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" /></>,

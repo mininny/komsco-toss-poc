@@ -3,12 +3,21 @@ pragma solidity 0.8.28;
 
 import {BaseTest} from "../Base.t.sol";
 import {ChakExchange} from "../../src/ChakExchange.sol";
+import {KRWMock} from "../../src/KRWMock.sol";
 import {SubsidyTreasury} from "../../src/SubsidyTreasury.sol";
 import {LocalCurrencyToken} from "../../src/LocalCurrencyToken.sol";
 import {MerchantRegistry} from "../../src/MerchantRegistry.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 contract ChakExchangeTest is BaseTest {
+    function test_directMkrwDonationCannotBreakCollateralInvariant() public {
+        vm.prank(uPersonal);
+        vm.expectRevert(abi.encodeWithSelector(KRWMock.UnauthorizedCollateralDeposit.selector, uPersonal));
+        krw.transfer(address(exchange), 1);
+
+        assertEq(krw.balanceOf(address(exchange)), lct.totalSupply());
+    }
+
     // ================= 충전 =================
 
     function test_charge_splits90_10() public {
@@ -56,17 +65,13 @@ contract ChakExchangeTest is BaseTest {
         krw.mint(uPersonal, 200_000_000);
 
         vm.prank(relayer);
-        vm.expectRevert(
-            abi.encodeWithSelector(SubsidyTreasury.InsufficientBudget.selector, 10_000_100, 10_000_000)
-        );
+        vm.expectRevert(abi.encodeWithSelector(SubsidyTreasury.InsufficientBudget.selector, 10_000_100, 10_000_000));
         exchange.charge(uPersonal, uGov, 100_001_000, ref("c-over"));
     }
 
     function test_charge_revertsForUnlinkedPayer() public {
         vm.prank(relayer);
-        vm.expectRevert(
-            abi.encodeWithSelector(ChakExchange.PayerNotLinked.selector, uGov, u2Personal)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ChakExchange.PayerNotLinked.selector, uGov, u2Personal));
         exchange.charge(u2Personal, uGov, 10_000, ref("c-wrongpayer"));
     }
 
@@ -95,9 +100,7 @@ contract ChakExchangeTest is BaseTest {
         doCharge(uPersonal, uGov, 10_000, "shared-ref");
 
         vm.prank(relayer);
-        vm.expectRevert(
-            abi.encodeWithSelector(ChakExchange.RefAlreadyUsed.selector, ref("shared-ref"))
-        );
+        vm.expectRevert(abi.encodeWithSelector(ChakExchange.RefAlreadyUsed.selector, ref("shared-ref")));
         exchange.redeem(mGov, 1, ref("shared-ref"));
     }
 
@@ -201,9 +204,7 @@ contract ChakExchangeTest is BaseTest {
         krw.transfer(mPersonal, 30_000);
 
         vm.prank(relayer);
-        vm.expectRevert(
-            abi.encodeWithSelector(ChakExchange.InsufficientMerchantFunds.selector, mGov, 30_000, 0)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ChakExchange.InsufficientMerchantFunds.selector, mGov, 30_000, 0));
         exchange.cancelAfterRedeem(uGov, mGov, 30_000, ref("x3"));
     }
 
@@ -216,11 +217,7 @@ contract ChakExchangeTest is BaseTest {
         krw.transfer(mPersonal, 20_000); // 10,000만 남김
 
         vm.prank(relayer);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ChakExchange.InsufficientMerchantFunds.selector, mGov, 30_000, 10_000
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(ChakExchange.InsufficientMerchantFunds.selector, mGov, 30_000, 10_000));
         exchange.cancelAfterRedeem(uGov, mGov, 30_000, ref("x4"));
 
         // 부분 충당도 하지 않는다 — 상태 변화 없음

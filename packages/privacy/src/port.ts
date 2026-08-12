@@ -43,7 +43,7 @@ export interface PrivacyPort {
   registerAccount(govWallet: Address): Promise<void>;
 
   /** 예치 — 공개 트랜잭션 */
-  shield(owner: Address, amount: bigint): Promise<PbRef>;
+  shield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
 
   /** 은닉 전송 — 외부 관찰자에게 보이지 않는다 */
   send(
@@ -51,10 +51,11 @@ export interface PrivacyPort {
     to: Address,
     amount: bigint,
     memo?: Record<string, string>,
+    operationId?: string,
   ): Promise<PbRef>;
 
   /** 인출 — 공개 트랜잭션, LCT 전송 훅을 통과해야 한다 */
-  unshield(owner: Address, amount: bigint): Promise<PbRef>;
+  unshield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
 
   /** 은닉 잔액 */
   balanceOf(owner: Address): Promise<bigint>;
