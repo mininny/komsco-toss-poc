@@ -1,5 +1,6 @@
 import {
-  KRWMockAbi, KYCRegistryAbi, LocalCurrencyTokenAbi, MerchantRegistryAbi, SubsidyTreasuryAbi,
+  ChakExchangeAbi, KRWMockAbi, KYCRegistryAbi, LocalCurrencyTokenAbi, MerchantRegistryAbi,
+  SubsidyTreasuryAbi,
 } from '@chak/shared';
 import type { Address } from '@chak/shared';
 import { q, q1, exec } from '../db/index.ts';
@@ -137,6 +138,20 @@ export async function setMerchantStatus(address: Address, status: number) {
   return submit({
     relayer: 'operator', to: config.addr.merchant, abi: MerchantRegistryAbi,
     functionName: 'setStatus', args: [address, status], label: 'setMerchantStatus',
+  });
+}
+
+/**
+ * 지자체지갑 ↔ 개인지갑 연결 (spec §4.1).
+ *
+ * 충전은 개인지갑의 mKRW를 끌어와 지자체지갑으로 LCT를 발행하므로, 두 지갑이
+ * 같은 사람의 것임을 컨트랙트가 알아야 한다. 연결이 없으면 charge가
+ * PayerNotLinked로 되돌아간다.
+ */
+export async function setLinkedPayer(govWallet: Address, payer: Address) {
+  return submit({
+    relayer: 'operator', to: config.addr.exchange, abi: ChakExchangeAbi,
+    functionName: 'setLinkedPayer', args: [govWallet, payer], label: 'setLinkedPayer',
   });
 }
 

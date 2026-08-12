@@ -65,7 +65,14 @@ export interface VerifiedQr {
   nonce: string | null;
 }
 
-export async function verifyQr(encoded: string, userAmount?: bigint): Promise<VerifiedQr> {
+/**
+ * QR 검증 — 서명·만료·nonce 미사용까지 본다. nonce를 소비하지는 않는다.
+ *
+ * 금액은 여기서 강제하지 않는다. 정적 QR은 금액이 비어 있는 것이 정상이고,
+ * 결제 확인 화면은 금액을 받기 전에도 가맹점 이름을 보여줘야 하기 때문이다.
+ * ("가맹점명 반드시 확인" — 오결제·사칭 QR을 사용자가 걸러내는 지점)
+ */
+export async function decodeQr(encoded: string): Promise<VerifiedQr> {
   const d = encoded.startsWith('chak://pay?d=') ? encoded.slice('chak://pay?d='.length) : encoded;
 
   let parsed: QrPayload;
@@ -99,9 +106,17 @@ export async function verifyQr(encoded: string, userAmount?: bigint): Promise<Ve
     if (row.used_at) throw new AppError('QR_ALREADY_USED', 409);
   }
 
-  // 정적 QR은 사용자가 금액을 입력한다
-  const amount = parsed.amount !== undefined ? BigInt(parsed.amount) : (userAmount ?? null);
-  if (amount === null || amount <= 0n) throw new AppError('QR_INVALID', 400);
+  return {
+    merchantId: parsed.merchantId,
+    amount: parsed.amount !== undefined ? BigInt(parsed.amount) : null,
+    nonce: parsed.nonce ?? null,
+  };
+}
 
-  return { merchantId: parsed.merchantId, amount, nonce: parsed.nonce ?? null };
+/** 결제용 검증 — 정적 QR이면 사용자가 입력한 금액이 있어야 한다 */
+export async function verifyQr(encoded: string, userAmount?: bigint): Promise<VerifiedQr> {
+  const qr = await decodeQr(encoded);
+  const amount = qr.amount ?? userAmount ?? null;
+  if (amount === null || amount <= 0n) throw new AppError('QR_INVALID', 400);
+  return { ...qr, amount };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { InstallPrompt, setActiveRole, type Role } from '@chak/ui';
+import { InstallPrompt, pinnedRole, setActiveRole, type Role } from '@chak/ui';
 import { Landing } from './routes/Landing.tsx';
 import { UserApp } from './routes/User.tsx';
 import { MerchantApp } from './routes/Merchant.tsx';
@@ -39,7 +39,10 @@ export function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const role = ROUTES[path];
+  // 오리진이 한 역할에 고정된 배포에서는 경로와 무관하게 그 앱만 띄운다.
+  // (역할 선택 화면·역할 전환도 사라진다 — packages/ui/src/api.ts)
+  const pinned = pinnedRole();
+  const role = pinned ?? ROUTES[path];
 
   // api()가 어느 역할의 토큰을 쓸지 렌더 전에 확정해야 한다.
   // (effect로 미루면 첫 요청이 이전 역할의 토큰으로 나간다)

@@ -1,17 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
-  AppShell, Card, Stat, PersonaPicker, Toasts, Field, ExplorerLink,
+  ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
   api, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts,
-  won, num, shortAddr, type Persona,
+  won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
 import { RoleSwitch } from '../RoleSwitch.tsx';
 
-type Tab = 'overview' | 'audit' | 'registry' | 'policy' | 'report';
+/**
+ * 운영자 콘솔 — 시안의 브라우저 프레임 + 사이드 내비 구조.
+ *
+ * 화면 하나에 "발행과 담보가 맞는가(I1·I3)", "은닉된 거래를 감사자는 어떻게
+ * 보는가", "명부·예산을 어떻게 통제하는가", "현행 대비 비용이 얼마인가"를
+ * 차례로 놓았다. 설계 문서의 12개 화면 밖에 있는 운영 도구다.
+ */
+
+type Tab = 'dash' | 'audit' | 'members' | 'policy' | 'report';
 
 export function AdminApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>('dash');
   const { toasts, push } = useToasts();
 
   useEffect(() => {
@@ -33,179 +41,242 @@ export function AdminApp() {
     !!me && !!getToken(),
   );
 
-  if (booting) {
-    return (
-      <AppShell title="운영자 콘솔" wide right={<RoleSwitch active="admin" />}>
-        <div className="muted">불러오는 중…</div>
-      </AppShell>
-    );
-  }
-
-  if (!me) {
-    return (
-      <AppShell title="운영자 콘솔" wide right={<RoleSwitch active="admin" />}>
-        <div style={{ maxWidth: 460, margin: '0 auto' }}>
-          <Card>
-            <PersonaPicker role="admin" title="운영자 콘솔" onPicked={setMe} />
-          </Card>
-        </div>
-      </AppShell>
-    );
-  }
-
   const m = metrics.data;
+  const nav: NavItem[] = [
+    { id: 'dash', label: '대시보드', icon: 'grid' },
+    { id: 'audit', label: '감사 로그', icon: 'eye' },
+    { id: 'members', label: '회원 · 가맹점', icon: 'members' },
+    { id: 'policy', label: '정책 차단', icon: 'ban' },
+    { id: 'report', label: '비용 리포트', icon: 'chart' },
+  ];
 
-  return (
+  const shell = (children: ReactNode) => (
+    <ConsoleShell
+      nav={nav}
+      active={tab}
+      onNav={(t) => setTab(t as Tab)}
+      toasts={toasts}
+      right={
+        <>
+          <RoleSwitch active="admin" />
+          {me && (
+            <div className="topbar__actions">
+              <button
+                className="mini-btn"
+                onClick={() => {
+                  clearAuth();
+                  setMe(null);
+                }}
+              >
+                로그아웃
+              </button>
+            </div>
+          )}
+        </>
+      }
+    >
+      {children}
+    </ConsoleShell>
+  );
+
+  if (booting) return shell(<div className="cnote">불러오는 중…</div>);
+  if (!me) {
+    return shell(
+      <div style={{ maxWidth: 420 }}>
+        <PersonaPicker
+          role="admin"
+          title="운영자 콘솔"
+          lead="감사자 권한으로 중앙원장을 엽니다"
+          onPicked={setMe}
+        />
+      </div>,
+    );
+  }
+
+  return shell(
     <>
-      <Toasts toasts={toasts} />
-      <AppShell
-        title="조폐공사 운영자 콘솔"
-        subtitle="지역사랑상품권 토큰화 PoC"
-        wide
-        nav={[
-          { id: 'overview', label: '개요' },
-          { id: 'audit', label: '감사 뷰' },
-          { id: 'registry', label: '명부·예산' },
-          { id: 'policy', label: '정책 차단' },
-          { id: 'report', label: '리포트' },
-        ]}
-        active={tab}
-        onNav={(t) => setTab(t as Tab)}
-        right={<RoleSwitch active="admin" />}
-        onExit={() => {
-          clearAuth();
-          setMe(null);
-        }}
-        exitLabel="로그아웃"
-      >
-        {tab === 'overview' && <Overview m={m} snapshot={snapshot.data ?? []} events={events} />}
-        {tab === 'audit' && <Audit push={push} />}
-        {tab === 'registry' && (
-          <Registry
-            snapshot={snapshot.data ?? []}
-            metrics={m}
-            push={push}
-            onDone={() => {
-              void snapshot.refresh();
-              void metrics.refresh();
-            }}
-          />
-        )}
-        {tab === 'policy' && <Policy />}
-        {tab === 'report' && <Report />}
-      </AppShell>
-    </>
+      {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} events={events} />}
+      {tab === 'audit' && <Audit push={push} />}
+      {tab === 'members' && (
+        <Members
+          snapshot={snapshot.data ?? []}
+          metrics={m}
+          push={push}
+          onDone={() => {
+            void snapshot.refresh();
+            void metrics.refresh();
+          }}
+        />
+      )}
+      {tab === 'policy' && <Policy />}
+      {tab === 'report' && <Report />}
+    </>,
   );
 }
 
-// ─── 개요 · 담보 불변식 게이지 ──────────────────────────────────────
+// ─── 게이지 ────────────────────────────────────────────────────────
 
-function Overview({ m, snapshot, events }: any) {
-  if (!m) return <div className="muted">불러오는 중…</div>;
-  const ok = m.collateral.ok;
-
+/** 마운트 직후 한 번 차오르게 한다 — 두 막대가 같은 길이로 멈추는 게 핵심 장면이다 */
+function Gauge({ label, color, value, max }: { label: string; color: string; value: bigint; max: bigint }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const r = requestAnimationFrame(() => setShown(true));
+    return () => cancelAnimationFrame(r);
+  }, []);
+  const pct = max > 0n ? Number((value * 1000n) / max) / 10 : 0;
   return (
-    <div className="col" style={{ gap: 14 }}>
-      {/* I1 — 대사 업무 소멸 가설의 온체인 증거물 */}
-      <div className={`gauge ${ok ? 'ok' : 'bad'}`}>
-        <div className="row">
-          <div>
-            <div className="stat-label">담보 불변식 I1 — 금고 스테이블코인 == 지역화폐 발행량</div>
-            <div style={{ fontSize: 30, fontWeight: 800, marginTop: 6 }}>
-              {won(m.collateral.exchangeMkrw)}{' '}
-              <span className="muted" style={{ fontSize: 20 }}>==</span>{' '}
-              {won(m.collateral.lctTotalSupply)}
-            </div>
-            <div className="stat-sub">
-              차이 {num(m.collateral.delta)} — 장부가 하나뿐이라 불일치가 발생할 수 있는 상태 자체가
-              없습니다
-            </div>
-          </div>
-          <span className={`badge ${ok ? 'ok' : 'err'}`} style={{ fontSize: 14, padding: '8px 14px' }}>
-            {ok ? '정상' : '불일치'}
-          </span>
+    <div className="gauge__row">
+      <div className="gauge__lbl">
+        <span className="sw" style={{ background: color }} />
+        {label}
+      </div>
+      <div className="gauge__track">
+        <div
+          className="gauge__fill"
+          style={{
+            right: shown ? `${Math.max(0, 100 - pct)}%` : '100%',
+            background: `linear-gradient(90deg, ${color}, ${color}cc)`,
+          }}
+        >
+          <b>{won(value)}</b>
         </div>
       </div>
+    </div>
+  );
+}
 
-      <div className="grid c4">
+// ─── 대시보드 ──────────────────────────────────────────────────────
+
+function Dash({ m, snapshot, events }: any) {
+  if (!m) return <div className="cnote">불러오는 중…</div>;
+
+  const col = m.collateral;
+  const max = BigInt(col.exchangeMkrw) > BigInt(col.lctTotalSupply)
+    ? BigInt(col.exchangeMkrw)
+    : BigInt(col.lctTotalSupply);
+  const pool = m.pool;
+  const pay = m.latency?.payment_preconfirm;
+
+  return (
+    <section className="cpage">
+      <div className="cpage__head">
+        <h3>대시보드</h3>
+        <p>실시간 · 3초 폴링</p>
+      </div>
+
+      <div className="stat-row">
         <Stat
-          label="I3 · 풀 보유 == 은닉 잔액 합"
-          value={m.pool.ok ? '정상' : '불일치'}
-          tone={m.pool.ok ? 'ok' : 'err'}
-          sub={`${num(m.pool.holdings)} / ${num(m.pool.totalShielded)}`}
+          label="결제"
+          value={`${num(m.volume.payments)}건`}
+          sub={pay ? `승인 p50 ${pay.p50}ms · 목표 <1000ms` : '표본 없음'}
+          subTone={pay && pay.p50 < 1000 ? 'good' : undefined}
+        />
+        <Stat label="충전" value={`${num(m.volume.charges)}건`} sub={`누적 할인 ${won(m.subsidy.pulledTotal)}`} />
+        <Stat
+          label="환불 승인 대기"
+          value={`${num(m.volume.cancels_pending)}건`}
+          sub="가맹점 승인 시 즉시 정산"
+          tone={m.volume.cancels_pending ? 'bad' : undefined}
         />
         <Stat
           label="할인 예산 잔액"
           value={won(m.subsidy.available)}
-          sub={`누적 사용 ${won(m.subsidy.pulledTotal)}`}
-          tone={BigInt(m.subsidy.available) === 0n ? 'err' : undefined}
-        />
-        <Stat
-          label="결제 승인 지연 (p50)"
-          value={m.latency?.payment_preconfirm ? `${m.latency.payment_preconfirm.p50}ms` : '-'}
-          sub={
-            m.latency?.payment_preconfirm
-              ? `p95 ${m.latency.payment_preconfirm.p95}ms · 목표 <1000ms`
-              : '표본 없음'
-          }
-          tone={m.latency?.payment_preconfirm?.p50 < 1000 ? 'ok' : undefined}
-        />
-        <Stat
-          label="정산 지연 (p50)"
-          value={m.latency?.redemption ? `${(m.latency.redemption.p50 / 1000).toFixed(1)}s` : '-'}
-          sub="현행 D+1~2 (연휴 4~5영업일)"
-          tone="ok"
+          sub="소진 시 충전 자동 중단"
+          tone={BigInt(m.subsidy.available) === 0n ? 'bad' : undefined}
         />
       </div>
 
-      <div className="grid c2">
-        <Card title="거래량">
-          <div className="grid c3" style={{ gap: 8 }}>
-            {Object.entries(m.volume).map(([k, v]) => (
-              <div key={k} className="item">
-                <div className="tiny muted">{k}</div>
-                <div style={{ fontSize: 18, fontWeight: 700 }}>{String(v)}</div>
-              </div>
-            ))}
-          </div>
-        </Card>
+      <Panel
+        title="담보 일치 (중앙원장) · I1"
+        right={<span className={`badge ${col.ok ? 'locked' : 'bad'}`}>{col.ok ? '1 : 1 LOCKED' : '불일치'}</span>}
+      >
+        <Gauge label="예치 담보" color="#1E84E5" value={BigInt(col.exchangeMkrw)} max={max} />
+        <Gauge label="발행 지역화폐" color="#12A150" value={BigInt(col.lctTotalSupply)} max={max} />
+        <div className={`gauge__eq ${col.ok ? '' : 'bad'}`}>
+          발행량과 예치 담보가 <b>{col.ok ? '항상 일치' : `${num(col.delta)} 불일치`}</b>합니다. 장부가
+          하나뿐이라 대사 업무가 사라집니다. (차이 {num(col.delta)})
+        </div>
+      </Panel>
 
-        <Card title="가스 사용량 (측정값)">
-          <div className="scroll-x">
-            <table>
+      <Panel
+        title="프라이버시 풀 · I3"
+        right={<span className={`badge ${pool.ok ? 'good' : 'bad'}`}>{pool.ok ? '정상' : '불일치'}</span>}
+      >
+        <div className="cgrid">
+          <div className="stat">
+            <div className="k">풀 보유량 (온체인)</div>
+            <div className="v tnum">{won(pool.holdings)}</div>
+          </div>
+          <div className="stat">
+            <div className="k">은닉 잔액 합 (기장)</div>
+            <div className="v tnum">{won(pool.totalShielded)}</div>
+          </div>
+          <div className="stat">
+            <div className="k">차이</div>
+            <div className={`v tnum ${pool.ok ? 'good' : 'bad'}`}>{num(pool.delta)}</div>
+          </div>
+        </div>
+      </Panel>
+
+      <div className="audit-split">
+        <Panel title="거래량">
+          <div className="tablescroll">
+            <table className="ctable">
+              <tbody>
+                {Object.entries(m.volume).map(([k, v]) => (
+                  <tr key={k}>
+                    <td>{VOLUME_LABEL[k] ?? k}</td>
+                    <td className="tnum">{num(v as number)}건</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+
+        <Panel title="가스 사용량 (측정값)">
+          <div className="tablescroll">
+            <table className="ctable">
               <thead>
                 <tr>
                   <th>연산</th>
-                  <th>건수</th>
-                  <th>평균 gas</th>
+                  <th className="tnum">건수</th>
+                  <th className="tnum">평균 gas</th>
                 </tr>
               </thead>
               <tbody>
                 {m.gas.map((g: any) => (
                   <tr key={g.label}>
                     <td>{g.label}</td>
-                    <td>{g.n}</td>
-                    <td className="mono">{num(g.avgGasUsed)}</td>
+                    <td className="tnum">{g.n}</td>
+                    <td className="tnum mono">{num(g.avgGasUsed)}</td>
                   </tr>
                 ))}
+                {!m.gas.length && (
+                  <tr>
+                    <td colSpan={3} className="cnote">
+                      아직 측정된 트랜잭션이 없습니다
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
-        </Card>
+        </Panel>
       </div>
 
-      <Card title="계정 현황">
-        <div className="scroll-x">
-          <table>
+      <Panel title="계정 현황" flush>
+        <div className="tablescroll">
+          <table className="ctable">
             <thead>
               <tr>
                 <th>역할</th>
                 <th>이름</th>
                 <th>지자체/정산 지갑</th>
-                <th className="right">은닉 LCT</th>
-                <th className="right">공개 LCT</th>
-                <th className="right">정산 mKRW</th>
-                <th className="right">개인 mKRW</th>
+                <th className="tnum">은닉 LCT</th>
+                <th className="tnum">공개 LCT</th>
+                <th className="tnum">정산 mKRW</th>
+                <th className="tnum">개인 mKRW</th>
               </tr>
             </thead>
             <tbody>
@@ -215,39 +286,51 @@ function Overview({ m, snapshot, events }: any) {
                     <span className="badge">{s.role}</span>
                   </td>
                   <td>{s.name}</td>
-                  <td className="mono tiny">
+                  <td className="mono">
                     <ExplorerLink href={s.explorerGov}>{shortAddr(s.gov)}</ExplorerLink>
                   </td>
-                  <td className="right">{num(s.shieldedLct)}</td>
-                  <td className="right">{num(s.openLct)}</td>
-                  <td className="right">{num(s.mkrwGov)}</td>
-                  <td className="right">{num(s.mkrwPersonal)}</td>
+                  <td className="tnum">{num(s.shieldedLct)}</td>
+                  <td className="tnum">{num(s.openLct)}</td>
+                  <td className="tnum">{num(s.mkrwGov)}</td>
+                  <td className="tnum">{num(s.mkrwPersonal)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      </Card>
+      </Panel>
 
-      <Card title="실시간 이벤트">
-        <div className="list" style={{ maxHeight: 260, overflowY: 'auto' }}>
+      <Panel title="실시간 이벤트" right={<span className="badge good">SSE 연결</span>}>
+        <div className="event-log">
           {events.map((e: any, i: number) => (
-            <div key={i} className="item">
-              <div className="row">
+            <div key={i} className={`arow ${i === 0 ? 'fresh' : ''}`}>
+              <div className="t">
                 <span className="badge brand">{e.type}</span>
-                <span className="tiny muted">{e.at.toLocaleTimeString('ko-KR')}</span>
+                {hhmm(e.at)}
               </div>
-              <div className="tiny mono muted mt">{JSON.stringify(e.d)}</div>
+              <div className="mono cnote" style={{ marginTop: 4, wordBreak: 'break-all' }}>
+                {JSON.stringify(e.d)}
+              </div>
             </div>
           ))}
-          {!events.length && <div className="muted small">이벤트 대기 중…</div>}
+          {!events.length && <div className="arow empty">이벤트 대기 중…</div>}
         </div>
-      </Card>
-    </div>
+      </Panel>
+    </section>
   );
 }
 
-// ─── 감사 뷰 ────────────────────────────────────────────────────────
+const VOLUME_LABEL: Record<string, string> = {
+  charges: '충전 완료',
+  payments: '결제',
+  redemptions: '정산',
+  withdrawals: '출금',
+  cancels_completed: '취소 완료',
+  cancels_failed: '취소 실패·거절',
+  cancels_pending: '취소 승인 대기',
+};
+
+// ─── 감사 로그 ─────────────────────────────────────────────────────
 
 function Audit({ push }: any) {
   const [target, setTarget] = useState('');
@@ -257,23 +340,25 @@ function Audit({ push }: any) {
     [target],
   );
   const reads = usePoll<any[]>(() => api('/admin/audit/reads'), 0, []);
+  const all = entries.data ?? [];
+  // 온체인에 흔적이 남는 것은 예치·인출뿐이다. 결제(send)는 풀 안에서 끝난다.
+  const onchain = all.filter((e) => e.kind !== 'send');
 
   return (
-    <div className="col" style={{ gap: 14 }}>
-      <Card title="감사 뷰 — 은닉 거래를 평문으로 열람">
-        <div className="small muted mb">
-          결제는 프라이버시 풀 내부에서 처리되어 블록 익스플로러에 나타나지 않습니다. 등록된 감사자만
-          아래와 같이 평문 수준으로 열람할 수 있으며, 모든 열람이 기록됩니다.
-        </div>
-        <div className="row" style={{ gap: 8 }}>
+    <section className="cpage">
+      <div className="cpage__head">
+        <h3>감사 로그</h3>
+        <p>같은 거래를 운영자와 외부 관찰자가 각각 어떻게 보는지</p>
+        <div className="head-actions">
           <input
-            className="input mono"
+            className="cinput mono"
+            style={{ width: 240 }}
             placeholder="대상 주소 (비우면 전체)"
             value={target}
             onChange={(e) => setTarget(e.target.value)}
           />
           <button
-            className="btn sm"
+            className="mini-btn primary"
             onClick={() => {
               void entries.refresh();
               void reads.refresh();
@@ -283,79 +368,101 @@ function Audit({ push }: any) {
             조회
           </button>
         </div>
-        <div className="scroll-x mt">
-          <table>
-            <thead>
-              <tr>
-                <th>종류</th>
-                <th>보낸 쪽</th>
-                <th>받는 쪽</th>
-                <th className="right">금액</th>
-                <th>시각</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(entries.data ?? []).map((e: any) => (
-                <tr key={e.ref}>
-                  <td>
-                    <span className={`badge ${e.kind === 'send' ? 'brand' : ''}`}>
-                      {e.kind === 'send' ? '은닉 전송' : e.kind === 'shield' ? '예치' : '인출'}
-                    </span>
-                  </td>
-                  <td>{e.fromName ?? <span className="mono tiny muted">{shortAddr(e.from)}</span>}</td>
-                  <td>{e.toName ?? <span className="mono tiny muted">{shortAddr(e.to)}</span>}</td>
-                  <td className="right">{won(e.amount)}</td>
-                  <td className="tiny muted">{new Date(e.at).toLocaleString('ko-KR')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!(entries.data ?? []).length && <div className="muted small mt">기록이 없습니다</div>}
-        </div>
-      </Card>
+      </div>
 
-      <Card title="열람 이력 — 감사 자체도 감사됩니다">
-        <div className="small muted mb">
-          현재 PoC에서는 열람 기록이 백엔드 DB에만 남습니다. 온체인 AuditGateway 기록은 실제 Privacy
-          Boost 연동 시 추가됩니다 (spec §7.5).
+      <div className="audit-split">
+        <div className="audit-pane op">
+          <div className="audit-pane__head">
+            <Ic n="eye" className="ic sm" />
+            운영자 열람 · 중앙원장 평문
+          </div>
+          {all.slice(0, 40).map((e) => (
+            <div key={e.ref} className="arow">
+              <span className="amt">{won(e.amount)}</span>
+              <div className="t">{new Date(e.at).toLocaleString('ko-KR')}</div>
+              <div className="flow">
+                <span className="pill info">
+                  {e.kind === 'send' ? '은닉 전송' : e.kind === 'shield' ? '예치' : '인출'}
+                </span>
+                <span>{e.fromName ?? shortAddr(e.from)}</span>
+                <Ic n="chevron" className="ic sm" />
+                <span>{e.toName ?? shortAddr(e.to)}</span>
+              </div>
+            </div>
+          ))}
+          {!all.length && <div className="arow empty">기록이 없습니다</div>}
         </div>
-        <div className="scroll-x">
-          <table>
-            <thead>
-              <tr>
-                <th>감사자</th>
-                <th>대상</th>
-                <th>시각</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(reads.data ?? []).slice(0, 15).map((r: any) => (
-                <tr key={r.id}>
-                  <td className="mono tiny">{shortAddr(r.auditor)}</td>
-                  <td className="mono tiny">{r.target ? shortAddr(r.target) : '전체'}</td>
-                  <td className="tiny muted">{new Date(r.created_at).toLocaleString('ko-KR')}</td>
+
+        <div className="audit-pane explorer">
+          <div className="audit-pane__head">
+            <Ic n="blocks" className="ic sm" />
+            블록 익스플로러 · 외부 관찰자
+          </div>
+          {onchain.slice(0, 40).map((e) => (
+            <div key={e.ref} className="xrow">
+              <div className="xt">{new Date(e.at).toLocaleString('ko-KR')}</div>
+              <div className="xhash">{e.ref}</div>
+              <div className="xmeta">
+                <span>{e.kind === 'shield' ? 'pool ← 예치' : 'pool → 인출'}</span>
+                <span>{won(e.amount)}</span>
+              </div>
+            </div>
+          ))}
+          <div className="xrow">
+            <div className="xshield">
+              <Ic n="shield" className="ic sm" />
+              결제 {all.length - onchain.length}건은 조회되지 않음
+            </div>
+            <div className="xmeta">
+              <span>풀 내부 전송이라 온체인 트랜잭션이 발생하지 않습니다</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <Panel
+          title="열람 이력 — 감사 자체도 감사됩니다"
+          note="현재 PoC에서는 열람 기록이 백엔드 DB에만 남습니다. 온체인 AuditGateway 기록은 실제 Privacy Boost 연동 시 추가됩니다 (spec §7.5)."
+        >
+          <div className="tablescroll">
+            <table className="ctable">
+              <thead>
+                <tr>
+                  <th>감사자</th>
+                  <th>대상</th>
+                  <th>시각</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-    </div>
+              </thead>
+              <tbody>
+                {(reads.data ?? []).slice(0, 15).map((r: any) => (
+                  <tr key={r.id}>
+                    <td className="mono">{shortAddr(r.auditor)}</td>
+                    <td className="mono">{r.target ? shortAddr(r.target) : '전체'}</td>
+                    <td className="cnote">{new Date(r.created_at).toLocaleString('ko-KR')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      </div>
+    </section>
   );
 }
 
-// ─── 명부 · 동결 · 예산 · 온램프 (spec §13.3) ───────────────────────
+// ─── 회원 · 가맹점 ─────────────────────────────────────────────────
 
 const MERCHANT_STATUS = ['None', 'Active', 'Suspended', 'Terminated'];
 
-function Registry({ snapshot, metrics, push, onDone }: any) {
+function Members({ snapshot, metrics, push, onDone }: any) {
   const [busy, setBusy] = useState('');
 
   const call = async (label: string, path: string, body: unknown, method = 'POST') => {
     setBusy(label);
     try {
       const r: any = await api(path, { method, body });
-      push(`완료 · ${String(r.hash).slice(0, 12)}…`, 'ok');
+      push('처리 완료', 'ok', 3600, String(r.hash).slice(0, 14) + '…');
       onDone();
     } catch (e: any) {
       push(e.message, 'err', 6000);
@@ -368,39 +475,46 @@ function Registry({ snapshot, metrics, push, onDone }: any) {
   const merchants = snapshot.filter((s: any) => s.role === 'merchant');
 
   return (
-    <div className="col" style={{ gap: 14 }}>
-      <SubsidyCard metrics={metrics} busy={busy} call={call} />
+    <section className="cpage">
+      <div className="cpage__head">
+        <h3>회원 · 가맹점</h3>
+        <p>지자체 컨트랙트가 명부와 계정을 직접 통제합니다</p>
+      </div>
 
-      <Card title="사용자 명부 — 실명확인(KYC)">
-        <div className="small muted mb">
-          KYC가 해제되면 해당 지갑은 지역화폐를 받을 수도, 쓸 수도 없게 됩니다 (전송 훅이 차단).
-        </div>
-        <div className="scroll-x">
-          <table>
+      <Subsidy metrics={metrics} busy={busy} call={call} />
+
+      <Panel
+        title="사용자 명부 — 실명확인(KYC)"
+        note="KYC가 해제되면 해당 지갑은 지역화폐를 받을 수도, 쓸 수도 없게 됩니다 (전송 훅이 차단)."
+      >
+        <div className="tablescroll">
+          <table className="ctable">
             <thead>
               <tr>
                 <th>이름</th>
                 <th>지자체 지갑</th>
-                <th className="right">동작</th>
+                <th className="tnum">은닉 LCT</th>
+                <th style={{ textAlign: 'right' }}>관리</th>
               </tr>
             </thead>
             <tbody>
               {users.map((s: any) => (
                 <tr key={s.id}>
                   <td>{s.name}</td>
-                  <td className="mono tiny">{shortAddr(s.gov)}</td>
-                  <td className="right" style={{ whiteSpace: 'nowrap' }}>
+                  <td className="mono">{shortAddr(s.gov)}</td>
+                  <td className="tnum">{num(s.shieldedLct)}</td>
+                  <td className="acts">
                     <button
-                      className="btn sec sm"
+                      className="mini-btn"
                       disabled={!!busy}
                       onClick={() => call(s.id, '/admin/kyc', { address: s.gov })}
                     >
                       KYC 1년 등록
-                    </button>{' '}
+                    </button>
                     <button
-                      className="btn err sm"
+                      className="mini-btn danger"
                       disabled={!!busy}
-                      onClick={() => call(s.id, '/admin/kyc', { address: s.gov, revoke: true })}
+                      onClick={() => call(s.id + 'r', '/admin/kyc', { address: s.gov, revoke: true })}
                     >
                       해제
                     </button>
@@ -410,33 +524,33 @@ function Registry({ snapshot, metrics, push, onDone }: any) {
             </tbody>
           </table>
         </div>
-      </Card>
+      </Panel>
 
-      <Card title="가맹점 명부">
-        <div className="small muted mb">
-          Suspended·Terminated 가맹점은 결제를 받을 수 없고 정산도 막힙니다. 지역·업종 코드는 PoC에서
-          기록만 하고 훅에서 강제하지 않습니다 (spec §4.4).
-        </div>
-        <div className="scroll-x">
-          <table>
+      <Panel
+        title="가맹점 명부"
+        note="Suspended·Terminated 가맹점은 결제를 받을 수 없고 정산도 막힙니다. 지역·업종 코드는 PoC에서 기록만 하고 훅에서 강제하지 않습니다 (spec §4.4)."
+      >
+        <div className="tablescroll">
+          <table className="ctable">
             <thead>
               <tr>
                 <th>이름</th>
                 <th>정산 지갑</th>
-                <th className="right">상태 변경</th>
+                <th className="tnum">미정산 LCT</th>
+                <th style={{ textAlign: 'right' }}>상태 변경</th>
               </tr>
             </thead>
             <tbody>
               {merchants.map((s: any) => (
                 <tr key={s.id}>
                   <td>{s.name}</td>
-                  <td className="mono tiny">{shortAddr(s.gov)}</td>
-                  <td className="right" style={{ whiteSpace: 'nowrap' }}>
+                  <td className="mono">{shortAddr(s.gov)}</td>
+                  <td className="tnum">{num(BigInt(s.shieldedLct) + BigInt(s.openLct))}</td>
+                  <td className="acts">
                     {[1, 2, 3].map((st) => (
                       <button
                         key={st}
-                        className={`btn ${st === 1 ? 'ok' : st === 2 ? 'sec' : 'err'} sm`}
-                        style={{ marginLeft: 4 }}
+                        className={`mini-btn ${st === 1 ? 'primary' : st === 3 ? 'danger' : ''}`}
                         disabled={!!busy}
                         onClick={() =>
                           call(s.id + st, '/admin/merchants', { address: s.gov, status: st }, 'PATCH')
@@ -452,21 +566,20 @@ function Registry({ snapshot, metrics, push, onDone }: any) {
           </table>
         </div>
         <RegisterMerchant busy={busy} call={call} />
-      </Card>
+      </Panel>
 
-      <Card title="계정 동결 / 강제 회수">
-        <div className="small muted mb">
-          동결하면 결제·풀 출금·정산을 포함한 전 경로가 즉시 차단됩니다 (도난·분실 대응). 강제 회수는
-          동결 후 훅을 우회해 잔액을 회수하며, 모든 호출이 ForcedTransfer 이벤트로 남습니다.
-        </div>
-        <div className="scroll-x">
-          <table>
+      <Panel
+        title="계정 동결 / 강제 회수"
+        note="동결하면 결제·풀 출금·정산을 포함한 전 경로가 즉시 차단됩니다 (도난·분실 대응). 강제 회수는 동결 후 훅을 우회해 잔액을 회수하며, 모든 호출이 ForcedTransfer 이벤트로 남습니다."
+      >
+        <div className="tablescroll">
+          <table className="ctable">
             <thead>
               <tr>
                 <th>역할</th>
                 <th>이름</th>
                 <th>지갑</th>
-                <th className="right">동작</th>
+                <th style={{ textAlign: 'right' }}>동작</th>
               </tr>
             </thead>
             <tbody>
@@ -478,19 +591,19 @@ function Registry({ snapshot, metrics, push, onDone }: any) {
                       <span className="badge">{s.role}</span>
                     </td>
                     <td>{s.name}</td>
-                    <td className="mono tiny">{shortAddr(s.gov)}</td>
-                    <td className="right" style={{ whiteSpace: 'nowrap' }}>
+                    <td className="mono">{shortAddr(s.gov)}</td>
+                    <td className="acts">
                       <button
-                        className="btn err sm"
+                        className="mini-btn danger"
                         disabled={!!busy}
-                        onClick={() => call(s.id, '/admin/freeze', { address: s.gov, on: true })}
+                        onClick={() => call(s.id + 'f', '/admin/freeze', { address: s.gov, on: true })}
                       >
                         동결
-                      </button>{' '}
+                      </button>
                       <button
-                        className="btn sec sm"
+                        className="mini-btn"
                         disabled={!!busy}
-                        onClick={() => call(s.id, '/admin/freeze', { address: s.gov, on: false })}
+                        onClick={() => call(s.id + 'u', '/admin/freeze', { address: s.gov, on: false })}
                       >
                         해제
                       </button>
@@ -501,44 +614,52 @@ function Registry({ snapshot, metrics, push, onDone }: any) {
           </table>
         </div>
         <ForceRecover snapshot={snapshot} busy={busy} call={call} />
-      </Card>
+      </Panel>
 
       <Onramp snapshot={snapshot} busy={busy} call={call} />
-    </div>
+    </section>
   );
 }
 
-function SubsidyCard({ metrics, busy, call }: any) {
+function Subsidy({ metrics, busy, call }: any) {
   const [amount, setAmount] = useState('10000000');
   const available = metrics?.subsidy?.available;
+  const empty = available !== undefined && BigInt(available) === 0n;
   return (
-    <Card title="할인 예산">
-      <div className="small muted mb">
-        예산이 소진되면 충전이 <code>SUBSIDY_EXHAUSTED</code>로 실패하고 사용자에게 “금일 판매가
-        마감되었습니다”가 표시됩니다 — 현행의 판매 중단과 동일한 동작입니다.
-      </div>
-      <div className="row">
-        <span className="small muted">잔액</span>
-        <strong style={{ color: available && BigInt(available) === 0n ? 'var(--err)' : undefined }}>
-          {won(available)}
-        </strong>
-      </div>
-      <div className="row mt" style={{ gap: 8 }}>
-        <input
-          className="input"
-          type="number"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-        />
+    <Panel
+      title="할인 예산"
+      right={<span className={`badge ${empty ? 'bad' : 'good'}`}>{empty ? '소진' : '집행 가능'}</span>}
+      note={
+        <>
+          예산이 소진되면 충전이 <code>SUBSIDY_EXHAUSTED</code>로 실패하고 사용자에게 “금일 판매가
+          마감되었습니다”가 표시됩니다 — 현행의 판매 중단과 동일한 동작입니다.
+        </>
+      }
+    >
+      <div className="crow">
+        <div className="stat" style={{ flex: '1 1 200px' }}>
+          <div className="k">잔액</div>
+          <div className={`v tnum ${empty ? 'bad' : ''}`}>{won(available)}</div>
+          <div className="d">누적 사용 {won(metrics?.subsidy?.pulledTotal)}</div>
+        </div>
+        <div className="cfield" style={{ flex: '1 1 200px' }}>
+          <span className="k">편성 금액</span>
+          <input
+            className="cinput mono"
+            type="number"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+        </div>
         <button
-          className="btn sm"
+          className="mini-btn primary"
           disabled={!!busy || !amount}
           onClick={() => call('fund', '/admin/subsidy/fund', { amount })}
         >
-          {busy === 'fund' ? <span className="spin" /> : '예산 편성'}
+          {busy === 'fund' ? <span className="spin dark" /> : '예산 편성'}
         </button>
       </div>
-    </Card>
+    </Panel>
   );
 }
 
@@ -547,30 +668,31 @@ function RegisterMerchant({ busy, call }: any) {
   const [region, setRegion] = useState(11110);
   const [biz, setBiz] = useState(5100);
   return (
-    <div className="mt">
+    <>
       <hr className="hr" />
-      <div className="small muted mb">신규 가맹점 등록 (시연 1번 — 실명확인 목업)</div>
-      <div className="grid c3" style={{ gap: 10 }}>
+      <div className="cnote mb">신규 가맹점 등록 (시연 1번 — 실명확인 목업)</div>
+      <div className="cgrid">
         <Field label="정산 지갑 주소">
-          <input className="input mono" placeholder="0x…" value={addr} onChange={(e) => setAddr(e.target.value)} />
+          <input className="cinput mono" placeholder="0x…" value={addr} onChange={(e) => setAddr(e.target.value)} />
         </Field>
         <Field label="지역 코드">
-          <input className="input" type="number" value={region} onChange={(e) => setRegion(+e.target.value)} />
+          <input className="cinput" type="number" value={region} onChange={(e) => setRegion(+e.target.value)} />
         </Field>
         <Field label="업종 코드">
-          <input className="input" type="number" value={biz} onChange={(e) => setBiz(+e.target.value)} />
+          <input className="cinput" type="number" value={biz} onChange={(e) => setBiz(+e.target.value)} />
         </Field>
       </div>
       <button
-        className="btn mt"
+        className="mini-btn primary"
+        style={{ marginTop: 12 }}
         disabled={!!busy || !addr.startsWith('0x')}
         onClick={() =>
           call('register', '/admin/merchants', { address: addr, regionCode: region, businessCode: biz })
         }
       >
-        {busy === 'register' ? <span className="spin" /> : '가맹점 등록'}
+        {busy === 'register' ? <span className="spin dark" /> : '가맹점 등록'}
       </button>
-    </div>
+    </>
   );
 }
 
@@ -580,12 +702,12 @@ function ForceRecover({ snapshot, busy, call }: any) {
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('부정사용 회수');
   return (
-    <div className="mt">
+    <>
       <hr className="hr" />
-      <div className="small muted mb">강제 회수 — 동결 후 forceTransfer</div>
-      <div className="grid c2" style={{ gap: 10 }}>
+      <div className="cnote mb">강제 회수 — 동결 후 forceTransfer</div>
+      <div className="cgrid">
         <Field label="회수 대상">
-          <select className="input" value={from} onChange={(e) => setFrom(e.target.value)}>
+          <select className="cinput" value={from} onChange={(e) => setFrom(e.target.value)}>
             <option value="">선택</option>
             {snapshot.map((s: any) => (
               <option key={s.id} value={s.gov}>
@@ -595,7 +717,7 @@ function ForceRecover({ snapshot, busy, call }: any) {
           </select>
         </Field>
         <Field label="회수처">
-          <select className="input" value={to} onChange={(e) => setTo(e.target.value)}>
+          <select className="cinput" value={to} onChange={(e) => setTo(e.target.value)}>
             <option value="">선택</option>
             {snapshot
               .filter((s: any) => s.role === 'merchant')
@@ -607,20 +729,21 @@ function ForceRecover({ snapshot, busy, call }: any) {
           </select>
         </Field>
         <Field label="금액">
-          <input className="input" type="number" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <input className="cinput" type="number" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <Field label="사유 (이벤트에 기록)">
-          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <input className="cinput" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
       </div>
       <button
-        className="btn err mt"
+        className="mini-btn danger"
+        style={{ marginTop: 12 }}
         disabled={!!busy || !from || !to || !amount}
         onClick={() => call('recover', '/admin/force-recover', { from, to, amount, reason })}
       >
-        {busy === 'recover' ? <span className="spin" /> : '동결 후 강제 회수'}
+        {busy === 'recover' ? <span className="spin dark" /> : '동결 후 강제 회수'}
       </button>
-    </div>
+    </>
   );
 }
 
@@ -628,10 +751,10 @@ function Onramp({ snapshot, busy, call }: any) {
   const [addr, setAddr] = useState('');
   const [amt, setAmt] = useState('1000000');
   return (
-    <Card title="온램프 목업 — 은행 입금 대체">
-      <div className="grid c2" style={{ gap: 10 }}>
+    <Panel title="온램프 목업 — 은행 입금 대체" note="개인 지갑에 원화 스테이블코인을 발행합니다.">
+      <div className="cgrid">
         <Field label="대상 개인 지갑">
-          <select className="input" value={addr} onChange={(e) => setAddr(e.target.value)}>
+          <select className="cinput" value={addr} onChange={(e) => setAddr(e.target.value)}>
             <option value="">선택</option>
             {snapshot.map((s: any) => (
               <option key={s.id} value={s.personal}>
@@ -641,69 +764,83 @@ function Onramp({ snapshot, busy, call }: any) {
           </select>
         </Field>
         <Field label="금액">
-          <input className="input" type="number" value={amt} onChange={(e) => setAmt(e.target.value)} />
+          <input className="cinput" type="number" value={amt} onChange={(e) => setAmt(e.target.value)} />
         </Field>
       </div>
       <button
-        className="btn mt"
+        className="mini-btn primary"
+        style={{ marginTop: 12 }}
         disabled={!!busy || !addr}
         onClick={() => call('onramp', '/admin/onramp', { address: addr, amount: amt })}
       >
-        {busy === 'onramp' ? <span className="spin" /> : 'mKRW 발행'}
+        {busy === 'onramp' ? <span className="spin dark" /> : 'mKRW 발행'}
       </button>
-    </Card>
+    </Panel>
   );
 }
 
-// ─── 정책 차단 데모 ─────────────────────────────────────────────────
+// ─── 정책 차단 ─────────────────────────────────────────────────────
 
 function Policy() {
   const demo = usePoll<any>(() => api('/admin/policy-demo'), 0, []);
   const d = demo.data;
 
   return (
-    <Card
-      title="정책 차단 데모 — 기획서 §5.1 위반 시나리오"
-      right={
-        <button className="btn sm" onClick={() => void demo.refresh()}>
-          다시 실행
-        </button>
-      }
-    >
-      <div className="small muted mb">
-        퍼블릭 체인에서 지역화폐 정책을 무력화하는 시나리오들을 실제 체인에 시뮬레이션합니다. 전송
-        훅이 이를 컨트랙트 레벨에서 차단하므로, 백엔드를 우회해 직접 트랜잭션을 제출해도 막힙니다.
+    <section className="cpage">
+      <div className="cpage__head">
+        <h3>정책 차단</h3>
+        <p>기획서 §5.1 위반 시나리오를 실제 체인에 시뮬레이션합니다</p>
+        <div className="head-actions">
+          <button className="mini-btn" onClick={() => void demo.refresh()}>
+            다시 실행
+          </button>
+        </div>
       </div>
-      {!d && <div className="muted">실행 중…</div>}
-      {d && (
-        <>
-          <div className={`badge ${d.allPass ? 'ok' : 'err'} mb`} style={{ fontSize: 13 }}>
-            {d.allPass ? '전건 통과' : '실패 항목 있음'}
+
+      <Panel
+        title="시나리오 결과"
+        right={d && <span className={`badge ${d.allPass ? 'good' : 'bad'}`}>{d.allPass ? '전건 통과' : '실패 항목 있음'}</span>}
+        note="퍼블릭 체인에서 지역화폐 정책을 무력화하는 시나리오들입니다. 전송 훅이 컨트랙트 레벨에서 막으므로, 백엔드를 우회해 직접 트랜잭션을 제출해도 차단됩니다."
+        flush
+      >
+        {!d && <div className="arow empty">실행 중…</div>}
+        {d && (
+          <div className="tablescroll">
+            <table className="ctable">
+              <thead>
+                <tr>
+                  <th>시나리오</th>
+                  <th>결과</th>
+                  <th>리버트 사유</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.results.map((r: any) => (
+                  <tr key={r.id}>
+                    <td>{r.label}</td>
+                    <td>
+                      <Pill tone={r.pass ? 'on' : 'off'}>
+                        {r.blocked ? '차단됨' : '허용됨'} {r.pass ? '✓' : '✗'}
+                      </Pill>
+                    </td>
+                    <td className="mono cnote">{r.reason ?? '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <div className="list">
-            {d.results.map((r: any) => (
-              <div key={r.id} className="item">
-                <div className="row">
-                  <span>{r.label}</span>
-                  <span className={`badge ${r.pass ? 'ok' : 'err'}`}>
-                    {r.blocked ? '차단됨' : '허용됨'} {r.pass ? '✓' : '✗'}
-                  </span>
-                </div>
-                {r.reason && <div className="tiny muted mono mt">{r.reason}</div>}
-              </div>
-            ))}
-          </div>
-          <div className="tiny muted mt">
-            나머지 시나리오(동결 계정·미가맹 업소·깡 경로)는 Foundry 정책 테스트 18건으로
-            검증됩니다 — <code>pnpm contracts:test</code>
-          </div>
-        </>
-      )}
-    </Card>
+        )}
+      </Panel>
+
+      <div className="cnote">
+        나머지 시나리오(동결 계정·미가맹 업소·깡 경로)는 Foundry 정책 테스트 18건으로 검증됩니다 —{' '}
+        <code>pnpm contracts:test</code>
+      </div>
+    </section>
   );
 }
 
-// ─── 비용 리포트 ────────────────────────────────────────────────────
+// ─── 비용 리포트 ───────────────────────────────────────────────────
 
 function Report() {
   const [merchants, setMerchants] = useState(5000);
@@ -720,66 +857,102 @@ function Report() {
   const d = r.data;
 
   return (
-    <div className="col" style={{ gap: 14 }}>
-      <Card title="입력값 — 조폐공사 실제 숫자를 넣으면 즉시 반영됩니다">
-        <div className="grid c3" style={{ gap: 10 }}>
-          <Field label={`가맹점 수: ${merchants.toLocaleString()}`}>
-            <input type="range" min={100} max={50000} step={100} value={merchants}
-              onChange={(e) => setMerchants(+e.target.value)} />
-          </Field>
-          <Field label={`연간 정산일: ${days}`}>
-            <input type="range" min={12} max={365} value={days}
-              onChange={(e) => setDays(+e.target.value)} />
-          </Field>
-          <Field label={`연간 충전 건수: ${charges.toLocaleString()}`}>
-            <input type="range" min={10000} max={10_000_000} step={10000} value={charges}
-              onChange={(e) => setCharges(+e.target.value)} />
-          </Field>
-        </div>
-      </Card>
+    <section className="cpage">
+      <div className="cpage__head">
+        <h3>비용 리포트</h3>
+        <p>현행 대비 온체인 비용 · 측정 가스 기반</p>
+      </div>
 
       {d && (
-        <>
-          <div className="grid c3">
-            <Stat label="현행 연간 비용" value={won(d.annualModel.current.totalKrw)}
-              sub={`충전 ${won(d.annualModel.current.chargeFeeKrw)} · 정산 ${won(d.annualModel.current.settlementFeeKrw)}`} />
-            <Stat label="토큰화 연간 비용" value={won(d.annualModel.tokenized.totalKrw)} tone="ok"
-              sub={`충전 ${won(d.annualModel.tokenized.chargeFeeKrw)} · 정산 ${won(d.annualModel.tokenized.settlementFeeKrw)}`} />
-            <Stat label="절감" value={`${d.annualModel.savingPct}%`} tone="ok"
-              sub={won(d.annualModel.savingKrw)} />
+        <div className="compare">
+          <div className="col2 cur">
+            <h5>현행 시스템 (연간)</h5>
+            <div className="cost tnum">
+              {num(d.annualModel.current.totalKrw)}
+              <small>원</small>
+            </div>
+            <ul>
+              <li>
+                <span>충전 이체 (오픈뱅킹)</span>
+                <span>{d.perTxKrw.current_openbanking}원/건</span>
+              </li>
+              <li>
+                <span>정산 이체 (펌뱅킹)</span>
+                <span>{d.perTxKrw.current_firmbanking}원/건</span>
+              </li>
+              <li>
+                <span>정산 주기</span>
+                <span>D+1~2</span>
+              </li>
+              <li>
+                <span>대사 업무</span>
+                <span>수작업</span>
+              </li>
+            </ul>
           </div>
-
-          <Card title="건당 비용">
-            <div className="scroll-x">
-              <table>
-                <thead>
-                  <tr><th>구분</th><th className="right">건당 비용</th><th>비고</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td>충전 (온체인)</td><td className="right">{d.perTxKrw.charge}원</td>
-                    <td className="tiny muted">gas {num(d.measured.charge?.avgGasUsed ?? 0)}</td></tr>
-                  <tr><td>정산 (온체인)</td><td className="right">{d.perTxKrw.redeem}원</td>
-                    <td className="tiny muted">gas {num(d.measured.redeem?.avgGasUsed ?? 0)}</td></tr>
-                  <tr><td>현행 오픈뱅킹</td><td className="right">{d.perTxKrw.current_openbanking}원</td>
-                    <td className="tiny muted">30~50원</td></tr>
-                  <tr><td>현행 펌뱅킹</td><td className="right">{d.perTxKrw.current_firmbanking}원</td>
-                    <td className="tiny muted">200~500원, D+1~2</td></tr>
-                </tbody>
-              </table>
+          <div className="col2 new">
+            <h5>토큰화 시스템 (연간)</h5>
+            <div className="cost tnum">
+              {num(d.annualModel.tokenized.totalKrw)}
+              <small>원</small>
             </div>
-          </Card>
-
-          <Card title="가정값">
-            <div className="tiny muted">{d.assumptions.note}</div>
-            <div className="grid c4 mt" style={{ gap: 8 }}>
-              <div className="item"><div className="tiny muted">가스 가격</div><div>{d.assumptions.gasPriceGwei} gwei</div></div>
-              <div className="item"><div className="tiny muted">ETH/KRW</div><div>{d.assumptions.ethKrw.toLocaleString()}</div></div>
-              <div className="item"><div className="tiny muted">오픈뱅킹</div><div>{d.assumptions.openBankingFeeKrw}원</div></div>
-              <div className="item"><div className="tiny muted">펌뱅킹</div><div>{d.assumptions.firmBankingFeeKrw}원</div></div>
-            </div>
-          </Card>
-        </>
+            <ul>
+              <li>
+                <span>충전 (온체인)</span>
+                <span>{d.perTxKrw.charge}원/건</span>
+              </li>
+              <li>
+                <span>정산 (온체인)</span>
+                <span>{d.perTxKrw.redeem}원/건</span>
+              </li>
+              <li>
+                <span>정산 주기</span>
+                <span>D+0</span>
+              </li>
+              <li>
+                <span>대사 업무</span>
+                <span>소멸 (I1)</span>
+              </li>
+            </ul>
+          </div>
+        </div>
       )}
-    </div>
+
+      <div className="assume">
+        <label>
+          가맹점 수: {merchants.toLocaleString()}
+          <input type="range" min={100} max={50000} step={100} value={merchants}
+            onChange={(e) => setMerchants(+e.target.value)} />
+        </label>
+        <label>
+          연간 정산일: {days}
+          <input type="range" min={12} max={365} value={days} onChange={(e) => setDays(+e.target.value)} />
+        </label>
+        <label>
+          연간 충전 건수: {charges.toLocaleString()}
+          <input type="range" min={10000} max={10_000_000} step={10000} value={charges}
+            onChange={(e) => setCharges(+e.target.value)} />
+        </label>
+        {d && (
+          <div className="savings">
+            <span className="s">연간 절감액 ({d.annualModel.savingPct}%)</span>
+            <b className="tnum">{won(d.annualModel.savingKrw)}</b>
+          </div>
+        )}
+      </div>
+
+      {d && (
+        <div style={{ marginTop: 16 }}>
+          <Panel title="가정값" note={d.assumptions.note}>
+            <div className="stat-row" style={{ marginBottom: 0 }}>
+              <Stat label="가스 가격" value={`${d.assumptions.gasPriceGwei} gwei`} />
+              <Stat label="ETH/KRW" value={num(d.assumptions.ethKrw)} />
+              <Stat label="오픈뱅킹" value={`${d.assumptions.openBankingFeeKrw}원`} />
+              <Stat label="펌뱅킹" value={`${d.assumptions.firmBankingFeeKrw}원`} />
+            </div>
+          </Panel>
+        </div>
+      )}
+    </section>
   );
 }

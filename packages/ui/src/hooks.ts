@@ -92,16 +92,31 @@ export interface Toast {
   id: number;
   text: string;
   tone?: 'ok' | 'err' | 'warn';
+  /** 두 번째 줄 — 금액·가맹점처럼 굵은 문구를 보조하는 설명 */
+  sub?: string;
 }
 
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const push = useCallback((text: string, tone?: Toast['tone'], ms = 3600) => {
+  const push = useCallback((text: string, tone?: Toast['tone'], ms = 3600, sub?: string) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, text, tone }]);
+    setToasts((t) => [...t, { id, text, tone, sub }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
   }, []);
   return { toasts, push };
+}
+
+/**
+ * 현재 시각 — 상태바 시계·QR 만료 카운트다운처럼 흐르는 시간을 쓰는 화면용.
+ * 갱신 주기를 호출부가 정한다 (시계는 30초, 카운트다운은 1초).
+ */
+export function useNow(ms = 1000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
 }
 
 /**

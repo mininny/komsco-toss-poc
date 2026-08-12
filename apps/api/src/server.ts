@@ -16,12 +16,13 @@ import { resyncNonces } from './chain/txQueue.ts';
 import { startSweeper } from './recovery/sweep.ts';
 import { krw, lct, exchange, explorerAddress, explorerTx } from './chain/client.ts';
 import { privacy } from './privacy/index.ts';
-import { issueQr } from './qr.ts';
+import { issueQr, decodeQr } from './qr.ts';
 import * as Charge from './domain/charge.ts';
 import * as Payment from './domain/payment.ts';
 import * as Settle from './domain/settlement.ts';
 import * as Cancel from './domain/cancel.ts';
 import * as Admin from './domain/admin.ts';
+import * as Provisioning from './domain/provisioning.ts';
 
 const app = Fastify({ logger: false });
 await app.register(cors, { origin: true, credentials: true });
@@ -60,6 +61,44 @@ app.get('/personas', async () => {
     id: r.id, slug: r.slug, role: r.role, name: r.display_name,
     businessCode: r.business_code, personal: r.personal, gov: r.gov,
   }));
+});
+
+/**
+ * 계정 신규 생성 (로그인 화면의 '새로 만들기').
+ *
+ * 지갑 파생·명부 등록·permit까지 끝나야 쓸 수 있는데 온체인 트랜잭션이 3~5건이라
+ * 몇 초 걸린다. 요청을 붙잡아 두지 않고 202로 토큰을 먼저 주고, 진행 상황은
+ * /personas/:id/provisioning으로 폴링하게 한다.
+ *
+ * 데모용이라 인증을 걸지 않는다 — 기존 /auth/login이 이미 무인증 페르소나
+ * 스위처이므로 여기만 잠가 봐야 의미가 없다. 공개 배포 시 둘 다 막아야 한다.
+ */
+app.post('/personas', async (req, reply) => {
+  const b = body(
+    z.object({
+      role: z.enum(['user', 'merchant']),
+      name: z.string().min(1).max(40),
+      businessCode: z.number().int().min(0).max(65535).optional(),
+    }),
+    req.body,
+  );
+
+  const created = await Provisioning.createActor(b);
+  // 백그라운드로 진행 — 실패해도 provisioning_jobs에 남고 복구 스윕이 재개한다
+  void Provisioning.provision(created.id).catch(() => {});
+
+  const session = { actorId: created.id, role: b.role, displayName: b.name };
+  return reply.status(202).send({
+    token: signToken(session),
+    actor: session,
+    persona: { id: created.id, slug: created.slug, role: b.role, name: b.name },
+    provisioning: await Provisioning.jobStatus(created.id),
+  });
+});
+
+app.get('/personas/:id/provisioning', async (req) => {
+  const { id } = req.params as { id: string };
+  return Provisioning.jobStatus(id);
 });
 
 app.post('/auth/login', async (req) => {
@@ -147,6 +186,26 @@ app.get('/merchant/qr', async (req) => {
   const s = requireRole(req, 'merchant');
   const { amount } = body(z.object({ amount: z.coerce.bigint().positive().optional() }), req.query);
   return issueQr(s.actorId, amount);
+});
+
+/**
+ * 결제 확인 화면용 조회 — QR을 검증만 하고 가맹점 이름·금액을 돌려준다.
+ *
+ * QR에는 가맹점 UUID만 들어 있어서 클라이언트 혼자서는 이름을 알 수 없다.
+ * 사용자가 서명 전에 "누구에게 얼마를" 보내는지 확인하는 화면이 필요하므로
+ * 여기서 이름을 해석해 준다. nonce는 소비하지 않는다(결제 시 소비).
+ */
+app.get('/payments/preview', async (req) => {
+  requireRole(req, 'user');
+  const { qrPayload } = body(z.object({ qrPayload: z.string().min(1) }), req.query);
+  const qr = await decodeQr(qrPayload);
+  const merchant = await loadActor(qr.merchantId);
+  return {
+    merchantId: merchant.id,
+    merchantName: merchant.displayName,
+    amount: qr.amount === null ? null : String(qr.amount),
+    dynamic: qr.nonce !== null,
+  };
 });
 
 app.post('/payments', async (req, reply) => {

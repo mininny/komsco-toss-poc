@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
+import { Ic, type IconName } from './icons.tsx';
 
 /**
  * QR 스캐너 (spec §13.1 "카메라 or QR 이미지 붙여넣기/선택").
@@ -183,33 +184,55 @@ export function QrScanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
-  const MODES: [Mode, string, boolean][] = [
-    ['camera', '카메라', canUseCamera],
-    ['image', '사진', true],
-    ['paste', '직접 입력', true],
+  const MODES: [Mode, string, IconName, boolean][] = [
+    ['camera', '카메라', 'camera', canUseCamera],
+    ['image', '사진', 'image', true],
+    ['paste', '직접 입력', 'keyboard', true],
   ];
 
   return (
     <div className="col" style={{ gap: 12 }}>
-      <div className="seg">
-        {MODES.filter(([, , ok]) => ok).map(([m, label]) => (
-          <button key={m} data-on={mode === m} onClick={() => { setErr(null); setMode(m); }}>
+      <div className="qtabs">
+        {MODES.filter(([, , , ok]) => ok).map(([m, label, icon]) => (
+          <button
+            key={m}
+            className={`qtab ${mode === m ? 'on' : ''}`}
+            onClick={() => {
+              setErr(null);
+              setMode(m);
+            }}
+          >
+            <Ic n={icon} className="ic sm" style={{ verticalAlign: -3, marginRight: 5 }} />
             {label}
           </button>
         ))}
       </div>
 
       {!canUseCamera && mode !== 'paste' && (
-        <div className="tiny muted">
-          카메라는 HTTPS(또는 localhost)에서만 열립니다. 휴대폰 시연은 터널 URL로 접속하세요.
+        <div className="banner info">
+          <Ic n="info" className="ic sm" />
+          <p>카메라는 HTTPS(또는 localhost)에서만 열립니다. 휴대폰 시연은 터널 URL로 접속하세요.</p>
         </div>
       )}
-      {err && <div className="badge err" style={{ whiteSpace: 'normal', lineHeight: 1.5 }}>{err}</div>}
+      {err && (
+        <div className="banner bad">
+          <Ic n="warn" className="ic sm" />
+          <p>{err}</p>
+        </div>
+      )}
 
       {mode === 'camera' && (
         <div className="scanner">
           <video ref={videoRef} playsInline muted autoPlay />
-          <div className="scanner-frame" />
+          <div className="warn-tag">가맹점명 반드시 확인</div>
+          <div className="frame">
+            <span />
+            <span />
+            <span />
+            <span />
+            <div className="laser" />
+          </div>
+          <div className="cap">{hint ?? '가맹점 결제 QR을 화면 안에 맞춰주세요'}</div>
           <canvas ref={canvasRef} style={{ display: 'none' }} />
         </div>
       )}
@@ -223,23 +246,23 @@ export function QrScanner({
             style={{ display: 'none' }}
             onChange={(e) => void onFile(e.target.files?.[0])}
           />
-          <div style={{ fontSize: 30 }}>🖼</div>
-          <div className="small">QR 사진을 찍거나 이미지를 선택하세요</div>
-          <div className="tiny muted">클립보드 이미지는 붙여넣기(⌘V)도 됩니다</div>
+          <Ic n="image" className="ic" style={{ width: 30, height: 30 }} />
+          <div style={{ fontWeight: 600, color: 'var(--p-text)' }}>QR 사진을 찍거나 선택하세요</div>
+          <div>클립보드 이미지는 붙여넣기(⌘V)도 됩니다</div>
         </label>
       )}
 
       {mode === 'paste' && (
-        <div className="col" style={{ gap: 8 }}>
+        <div className="col" style={{ gap: 10 }}>
           <textarea
-            className="input mono"
+            className="cinput mono"
             rows={4}
             placeholder="chak://pay?d=..."
             value={paste}
             onChange={(e) => setPaste(e.target.value)}
           />
           <button
-            className="btn sec"
+            className="btn-ghost"
             disabled={!paste.trim()}
             onClick={() => {
               firedRef.current = false;
@@ -251,7 +274,7 @@ export function QrScanner({
         </div>
       )}
 
-      {hint && <div className="tiny muted">{hint}</div>}
+      {mode !== 'camera' && hint && <div className="cnote">{hint}</div>}
     </div>
   );
 }

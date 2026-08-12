@@ -25,10 +25,10 @@
     "local:e2e": "ENV_FILE=.env.local pnpm --filter @chak/api e2e",
     "local:verify-policy": "ENV_FILE=.env.local node scripts/verify-policy.mjs",
     "dev": "pnpm --parallel --filter @chak/api --filter @chak/web dev",
-    "dev:legacy": "pnpm --parallel --filter \"./apps/web-*\" dev",
     "icons": "node scripts/gen-icons.mjs",
     "demo:build": "pnpm --filter @chak/web build",
     "demo:serve": "node scripts/serve.mjs",
+    "demo:serve:split": "node scripts/serve.mjs --split",
     "demo:tunnel": "cloudflared tunnel --url http://localhost:8080",
     "e2e": "pnpm --filter @chak/api e2e"
   },

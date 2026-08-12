@@ -11,7 +11,9 @@
     <meta name="description" content="지역사랑상품권 QR Pay 토큰화 PoC" />
 
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#0f1115" />
+    <!-- 앱 안쪽은 항상 라이트, 바깥 크롬만 시스템 테마를 따른다 (packages/ui/src/styles.css) -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#E7ECF2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B111B" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 

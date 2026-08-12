@@ -123,8 +123,9 @@ function inWonMark(px, py, scale, stroke) {
 
 // ─── 렌더링 ──────────────────────────────────────────────────────────
 
-const BRAND_TOP = [0x54, 0x92, 0xff];
-const BRAND_BOTTOM = [0x1d, 0x4e, 0xd8];
+// 상품권 카드(.cur-card)와 같은 그라디언트 — 홈 화면 아이콘과 앱 안이 같은 파랑이어야 한다
+const BRAND_TOP = [0x2e, 0x8b, 0xee];
+const BRAND_BOTTOM = [0x14, 0x57, 0xbe];
 const SS = 4; // 슈퍼샘플링 배수
 
 /**

@@ -63,6 +63,8 @@ export const config = {
     initialMkrw: BigInt(process.env.DEMO_USER_INITIAL_MKRW ?? '1000000'),
     subsidyBudget: BigInt(process.env.DEMO_SUBSIDY_BUDGET ?? '10000000'),
     regionCode: num('DEMO_REGION_CODE', 11110),
+    // 로그인 화면에서 '새로 만들기'로 늘어날 수 있는 계정 총량 상한
+    maxActors: num('DEMO_MAX_ACTORS', 60),
   },
 
   app: {

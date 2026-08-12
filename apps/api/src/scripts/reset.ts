@@ -140,7 +140,16 @@ export async function reset(): Promise<void> {
     }
   }
 
-  // ── 6. 재시딩 + 검증 ────────────────────────────────────────────
+  // ── 6. 런타임 생성 계정 정리 ────────────────────────────────────
+  //
+  // 로그인 화면에서 만든 계정(slug: user-xxxxxx / merchant-xxxxxx)은 시연이
+  // 반복될수록 쌓인다. 잔액은 위에서 이미 회수됐으므로 여기서 명부만 지우면
+  // 로그인 목록이 페르소나 9인으로 되돌아간다. 시드 계정은 slug에 하이픈이
+  // 없으므로 패턴만으로 안전하게 구분된다.
+  const removed = await exec(`DELETE FROM actors WHERE slug LIKE 'user-%' OR slug LIKE 'merchant-%'`);
+  if (removed > 0) logger.info({ removed }, 'runtime-created actors removed');
+
+  // ── 7. 재시딩 + 검증 ────────────────────────────────────────────
   await seed();
 
   const [collateral, issued] = await Promise.all([

@@ -13,9 +13,20 @@ export type Role = 'user' | 'merchant' | 'admin';
  */
 declare global {
   interface Window {
-    __CHAK__?: { apiUrl?: string };
+    __CHAK__?: { apiUrl?: string; role?: Role };
   }
 }
+
+/**
+ * 이 오리진이 한 역할에 고정되어 있는지 (scripts/serve.mjs --split).
+ *
+ * 고정되면 그 오리진은 그 앱 하나만 띄운다 — 역할 선택 화면도, 상단바의 역할
+ * 전환도 없다. 시연자가 기기마다 다른 URL을 주고, 운영자 콘솔은 아예 다른
+ * 포트(기본 localhost 전용)에 두기 위한 장치다. 값은 빌드가 아니라 서버가
+ * /config.js로 주입하므로 같은 빌드를 세 오리진이 공유한다.
+ */
+export const pinnedRole = (): Role | null =>
+  (typeof window !== 'undefined' && window.__CHAK__?.role) || null;
 
 export const API_URL: string =
   (typeof window !== 'undefined' && window.__CHAK__?.apiUrl) ||
@@ -106,6 +117,41 @@ export async function login(personaId: string) {
   setAuth(r.token, r.actor.actorId);
   return r.actor;
 }
+
+export interface Provisioning {
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  step: string;
+  label: string | null;
+  done: number;
+  total: number;
+  error: string | null;
+  steps: { key: string; label: string }[];
+}
+
+/**
+ * 계정 신규 생성.
+ *
+ * 서버는 지갑을 만들고 토큰을 먼저 준 뒤(202) 명부 등록·permit을 백그라운드로
+ * 진행한다. 토큰은 즉시 저장하되, 화면은 provisioning이 completed가 될 때까지
+ * 진행 상황을 보여 줘야 한다 — 준비가 끝나기 전에 충전하면 실패한다.
+ */
+export async function createPersona(input: {
+  role: 'user' | 'merchant';
+  name: string;
+  businessCode?: number;
+}): Promise<{ persona: Persona; provisioning: Provisioning }> {
+  const r = await api<{
+    token: string;
+    actor: { actorId: string };
+    persona: Persona;
+    provisioning: Provisioning;
+  }>('/personas', { method: 'POST', body: input });
+  setAuth(r.token, r.actor.actorId);
+  return { persona: r.persona, provisioning: r.provisioning };
+}
+
+export const provisioningStatus = (actorId: string) =>
+  api<Provisioning>(`/personas/${actorId}/provisioning`);
 
 /** 이미 로그인된 세션 복원 — 새로고침·홈화면 실행 시 로그인 화면을 건너뛴다 */
 export async function restoreSession(): Promise<Persona | null> {
