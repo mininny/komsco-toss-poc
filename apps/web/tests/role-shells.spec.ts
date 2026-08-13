@@ -153,13 +153,13 @@ test('every route stays behind the demo gate until an account is registered', as
 
 test('landing offers the three roles without operational chrome', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: /장부 하나/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /가맹점 앱/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /운영자 콘솔/ })).toBeVisible();
 
-  // 시연자에게 필요 없는 내부 정보는 랜딩에서 내렸다 — 체인·어댑터 상태, 특징 칩,
-  // 카드 아이콘, 브랜드 서브타이틀
+  // 랜딩은 "어느 앱을 열 것인가"만 묻는다 — 홍보 문구도, 내부 상태도 두지 않는다
+  await expect(page.locator('.landing__hero')).toHaveCount(0);
+  await expect(page.getByText(/장부 하나/)).toHaveCount(0);
   await expect(page.getByText(/420120181/)).toHaveCount(0);
   await expect(page.getByText('프라이버시 어댑터')).toHaveCount(0);
   await expect(page.getByText('즉시 정산 (D+0)')).toHaveCount(0);
@@ -178,12 +178,12 @@ test('each role app offers a way back to the role picker', async ({ page }) => {
     await page.goto(route);
     await expect(page.getByRole('heading', { name: heading })).toBeVisible();
     await page.getByRole('button', { name: '앱 선택으로' }).click();
-    await expect(page.getByRole('heading', { name: /장부 하나/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
   }
 
   await page.goto('/admin');
   await page.getByRole('button', { name: '앱 선택으로' }).first().click();
-  await expect(page.getByRole('heading', { name: /장부 하나/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
 });
 
 test('user, merchant, and admin routes render their correct persona boundary', async ({ page }) => {

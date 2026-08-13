@@ -34,18 +34,6 @@ export function Landing() {
 
       <div className="stage">
         <div className="landing">
-          <div className="landing__hero">
-            <h1>
-              충전부터 결제·정산·취소까지
-              <br />
-              <span className="hl">장부 하나</span>로 끝냅니다
-            </h1>
-            <p>
-              발행량과 담보가 항상 일치하므로 대사 업무가 사라지고, 결제는 풀 안에서 은닉되어
-              블록 익스플로러에 남지 않습니다. 아래에서 시연할 화면을 고르세요.
-            </p>
-          </div>
-
           <div className="role-list">
             {roles.map(([href, title, sub]) => (
               <a
