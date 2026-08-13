@@ -3,9 +3,14 @@ import {
   PhoneShell, Screen, AppBar, Scroll, Foot, FieldCard, FRow, Banner, Keypad, applyKey,
   Success, RR, Li, Won, Ic, Qr, PersonaPicker, ExplorerLink, StatusBadge, BRANCH_LABEL,
   statusLabel,
-  api, idem, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts, useChime, useNow,
+  api, idem, clearAuth, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
+  useChime, useNow,
   won, num, shortAddr, hhmm, ymd, type Persona,
 } from '@chak/ui';
+import { navigate } from '../App.tsx';
+
+/** 역할 선택 화면으로 나가기. 오리진이 한 역할에 고정되면 돌아갈 곳이 없다 */
+const leaveApp = () => (pinnedRole() ? undefined : () => navigate('/'));
 
 /**
  * 가맹점 앱 — 시안의 화면 스택.
@@ -95,7 +100,7 @@ export function MerchantApp() {
     return shell(
       <Screen>
         <Scroll>
-          <PersonaPicker role="merchant" title="가맹점 로그인" onPicked={setMe} />
+          <PersonaPicker role="merchant" title="가맹점 로그인" onPicked={setMe} onExit={leaveApp()} />
         </Scroll>
       </Screen>,
     );
@@ -179,6 +184,11 @@ function Home({ me, s, pending, history, go, onLogout }: any) {
           <button onClick={onLogout} aria-label="로그아웃" title="로그아웃">
             <Ic n="logout" className="ic thin" />
           </button>
+          {leaveApp() && (
+            <button onClick={leaveApp()} aria-label="앱 선택으로" title="앱 선택으로">
+              <Ic n="back" className="ic thin" />
+            </button>
+          )}
         </span>
       </div>
 

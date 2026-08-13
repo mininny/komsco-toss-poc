@@ -329,8 +329,10 @@ function iam(accountId) {
     return r.Role.Arn;
   };
 
-  // App Runner가 ECR에서 이미지를 당겨올 때 쓰는 역할
-  const ecrRole = ensureRole(NAMES.ecrAccessRole, 'build.apprunner.amazonaws.com', 'Chak PoC: App Runner → ECR');
+  // App Runner가 ECR에서 이미지를 당겨올 때 쓰는 역할.
+  // IAM description은 ASCII/Latin-1만 받는다 — 화살표·한글을 넣으면 ValidationError가 난다.
+  const ecrRole = ensureRole(NAMES.ecrAccessRole, 'build.apprunner.amazonaws.com',
+    'Chak PoC: App Runner pulls container images from ECR');
   aws(['iam', 'attach-role-policy', '--role-name', NAMES.ecrAccessRole,
     '--policy-arn', 'arn:aws:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess',
   ]);
@@ -571,13 +573,24 @@ if (wants('secrets')) secrets(env);
 const roles = wants('iam') || wants('app') ? iam(accountId) : null;
 
 let imageUri = null;
-if (wants('image')) imageUri = image(accountId);
-else if (wants('app')) {
+if (wants('image')) {
+  imageUri = image(accountId);
+} else if (wants('app')) {
+  // 이미지를 다시 만들지 않는 실행(--only=app)에서는 지금 배포된 것을 그대로 쓰고,
+  // 서비스가 아직 없으면 ECR에 올라와 있는 최신 이미지를 집는다.
   const svc = findService();
-  imageUri = svc
-    ? aws(['apprunner', 'describe-service', '--service-arn', svc.ServiceArn])
-        .Service.SourceConfiguration.ImageRepository.ImageIdentifier
-    : die('배포된 이미지가 없습니다 — --only에 image를 포함하세요');
+  if (svc) {
+    imageUri = aws(['apprunner', 'describe-service', '--service-arn', svc.ServiceArn])
+      .Service.SourceConfiguration.ImageRepository.ImageIdentifier;
+  } else {
+    const repo = `${accountId}.dkr.ecr.${REGION}.amazonaws.com/${NAMES.ecr}`;
+    const found = aws(['ecr', 'describe-images', '--repository-name', NAMES.ecr,
+      '--image-ids', 'imageTag=latest',
+    ], { soft: true });
+    if (!found) die(`ECR에 이미지가 없습니다 — 먼저 --only=image 로 올리세요`);
+    imageUri = `${repo}:latest`;
+    info(`ECR의 latest 이미지를 사용합니다`);
+  }
 }
 
 let url = null;

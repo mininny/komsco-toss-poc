@@ -523,6 +523,10 @@ svg.ic.thin { stroke-width: 1.6; }
 .console-exit { display: flex; align-items: center; gap: 11px; margin-top: auto; padding: 10px 12px;
   border-radius: 10px; color: var(--p-sub); font-size: 13.5px; font-weight: 600; }
 .console-exit:hover { background: var(--p-bg2); color: var(--p-danger); }
+/* 앱 선택으로 나가기는 파괴적 동작이 아니다 — 로그아웃과 달리 빨갛게 물들이지 않는다 */
+.console-exit.leave { margin-top: auto; }
+.console-exit.leave + .console-exit { margin-top: 0; }
+.console-exit.leave:hover { color: var(--p-primary-d); }
 
 .cnav--top { display: none; }
 @media (max-width: 899px) {
@@ -727,26 +731,23 @@ svg.ic.thin { stroke-width: 1.6; }
 
 .login { padding: 8px 4px; }
 .login h2 { font-size: 24px; letter-spacing: -.02em; }
+/* 앱에 들어온 뒤 역할 선택으로 돌아가는 길 — 로그인 화면 맨 위 */
+.exit-link { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 14px;
+  padding: 6px 10px 6px 6px; margin-left: -6px; border-radius: 9px;
+  font-size: 13px; font-weight: 600; color: var(--p-sub); }
+.exit-link:hover { background: var(--p-bg2); color: var(--p-text); }
 .login p.lead { font-size: 13.5px; color: var(--p-sub); margin: 6px 0 18px; }
 
 .landing { width: 100%; max-width: 1000px; margin: 0 auto; padding: clamp(28px, 6vw, 60px) clamp(16px, 4vw, 32px) 60px; }
 .landing__hero h1 { font-size: clamp(28px, 5.4vw, 46px); letter-spacing: -.03em; line-height: 1.14; }
 .landing__hero h1 .hl { color: var(--accent); }
 .landing__hero p { font-size: clamp(15px, 2vw, 18px); color: var(--ink-sub); margin-top: 16px; max-width: 620px; }
-.landing__tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
-.tag { font-size: 12.5px; font-weight: 600; padding: 7px 13px; border-radius: 999px; background: var(--panel);
-  border: 1px solid var(--line); color: var(--ink-sub); display: inline-flex; align-items: center; gap: 7px; }
-.tag .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.tag .dot.bad { background: var(--crit); }
 .role-list { display: grid; gap: 14px; grid-template-columns: 1fr; margin-top: 32px; }
 @media (min-width: 760px) { .role-list { grid-template-columns: repeat(3, 1fr); } }
 .role-card { display: flex; align-items: center; gap: 14px; padding: 20px; border-radius: 18px;
   background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-card);
   color: inherit; text-decoration: none; text-align: left; position: relative; overflow: hidden; }
-.role-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
-  background: var(--accent); opacity: .85; }
 .role-card:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
-.role-card .role-emoji { font-size: 26px; flex: none; }
 .role-card h4 { font-size: 16px; letter-spacing: -.01em; }
 .role-card p { font-size: 12.5px; color: var(--ink-sub); margin-top: 4px; }
 .role-card .chev { margin-left: auto; color: var(--ink-faint); }
@@ -754,11 +755,6 @@ svg.ic.thin { stroke-width: 1.6; }
   .role-card { flex-direction: column; align-items: flex-start; gap: 10px; }
   .role-card .chev { display: none; }
 }
-.health { margin-top: 26px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
-  padding: 16px 20px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
-.health .hk { font-size: 12px; color: var(--ink-faint); font-weight: 600; }
-.health .hv { font-size: 12.5px; font-family: var(--font-mono); color: var(--ink-sub); }
-
 .foot { text-align: center; padding: 28px 20px calc(28px + env(safe-area-inset-bottom));
   color: var(--ink-faint); font-size: 12px; }
 

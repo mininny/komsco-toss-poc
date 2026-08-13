@@ -151,13 +151,39 @@ test('every route stays behind the demo gate until an account is registered', as
   await expect(page.getByRole('heading', { name: '운영자 콘솔' })).toBeVisible();
 });
 
-test('landing exposes all three application roles and chain readiness', async ({ page }) => {
+test('landing offers the three roles without operational chrome', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: /장부 하나/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /가맹점 앱/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /운영자 콘솔/ })).toBeVisible();
-  await expect(page.getByText(/420120181 · block 42/)).toBeVisible();
+
+  // 시연자에게 필요 없는 내부 정보는 랜딩에서 내렸다 — 체인·어댑터 상태, 특징 칩,
+  // 카드 아이콘, 브랜드 서브타이틀
+  await expect(page.getByText(/420120181/)).toHaveCount(0);
+  await expect(page.getByText('프라이버시 어댑터')).toHaveCount(0);
+  await expect(page.getByText('즉시 정산 (D+0)')).toHaveCount(0);
+  await expect(page.locator('.role-emoji')).toHaveCount(0);
+  // 상단바는 제품명 한 줄만 남는다 (마크·서브타이틀 제거)
+  await expect(page.locator('.topbar .brand__name')).toHaveText('지역화폐 디지털화 PoC');
+  await expect(page.locator('.topbar .brand__mark')).toHaveCount(0);
+  await expect(page.locator('.brand__sub')).toHaveCount(0);
+});
+
+test('each role app offers a way back to the role picker', async ({ page }) => {
+  for (const [route, heading] of [
+    ['/user', '로그인'],
+    ['/merchant', '가맹점 로그인'],
+  ] as const) {
+    await page.goto(route);
+    await expect(page.getByRole('heading', { name: heading })).toBeVisible();
+    await page.getByRole('button', { name: '앱 선택으로' }).click();
+    await expect(page.getByRole('heading', { name: /장부 하나/ })).toBeVisible();
+  }
+
+  await page.goto('/admin');
+  await page.getByRole('button', { name: '앱 선택으로' }).first().click();
+  await expect(page.getByRole('heading', { name: /장부 하나/ })).toBeVisible();
 });
 
 test('user, merchant, and admin routes render their correct persona boundary', async ({ page }) => {

@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AuditLock, ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
-  AUDIT_EXPIRED_EVENT, api, clearAudit, idem, clearAuth, getToken, hasAudit, restoreSession,
-  usePoll, useSSE, useToasts,
+  AUDIT_EXPIRED_EVENT, api, clearAudit, idem, clearAuth, getToken, hasAudit, pinnedRole,
+  restoreSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
+import { navigate } from '../App.tsx';
+
+/** 역할 선택 화면으로 나가기. 오리진이 한 역할에 고정되면 돌아갈 곳이 없다 */
+const leaveApp = () => (pinnedRole() ? undefined : () => navigate('/'));
 
 /**
  * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.
@@ -61,6 +65,7 @@ export function AdminApp() {
         clearAuth();
         setMe(null);
       } : undefined}
+      onLeave={leaveApp()}
     >
       {children}
     </ConsoleShell>

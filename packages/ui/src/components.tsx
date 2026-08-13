@@ -68,13 +68,17 @@ export function ConsoleShell({
   active,
   onNav,
   onExit,
+  onLeave,
   toasts,
   children,
 }: {
   nav: NavItem[];
   active: string;
   onNav: (id: string) => void;
+  /** 페르소나 로그아웃 — 콘솔 안에 머문다 */
   onExit?: () => void;
+  /** 콘솔에서 나가 역할 선택 화면으로. 고정 오리진 배포에서는 넘기지 않는다 */
+  onLeave?: () => void;
   toasts?: Toast[];
   children: ReactNode;
 }) {
@@ -85,11 +89,21 @@ export function ConsoleShell({
       {n.badge ? <span className="cbadge-n">{n.badge}</span> : null}
     </button>
   ));
-  const exitButton = () => onExit && (
-    <button className="console-exit" onClick={onExit}>
-      <Ic n="logout" className="ic sm" />
-      로그아웃
-    </button>
+  const exitButton = () => (
+    <>
+      {onLeave && (
+        <button className="console-exit leave" onClick={onLeave}>
+          <Ic n="back" className="ic sm" />
+          앱 선택으로
+        </button>
+      )}
+      {onExit && (
+        <button className="console-exit" onClick={onExit}>
+          <Ic n="logout" className="ic sm" />
+          로그아웃
+        </button>
+      )}
+    </>
   );
 
   return (
@@ -467,11 +481,14 @@ export function PersonaPicker({
   onPicked,
   title,
   lead,
+  onExit,
 }: {
   role: 'user' | 'merchant' | 'admin';
   onPicked: (p: Persona) => void;
   title: string;
   lead?: string;
+  /** 역할 선택 화면으로 돌아가기. 오리진이 한 역할에 고정된 배포에서는 넘기지 않는다 */
+  onExit?: () => void;
 }) {
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [err, setErr] = useState('');
@@ -490,6 +507,12 @@ export function PersonaPicker({
 
   return (
     <div className="login">
+      {onExit && (
+        <button className="exit-link" onClick={onExit}>
+          <Ic n="back" className="ic sm" />
+          앱 선택으로
+        </button>
+      )}
       <h2>{title}</h2>
       <p className="lead">{lead ?? '데모 페르소나를 선택하세요'}</p>
       {err && <div className="banner bad mb">{err}</div>}
