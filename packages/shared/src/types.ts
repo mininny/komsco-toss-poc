@@ -81,6 +81,14 @@ export const ErrorCode = {
   NOT_FOUND: '대상을 찾을 수 없습니다',
   FORBIDDEN: '권한이 없습니다',
   INTERNAL: '일시적인 오류가 발생했습니다',
+
+  // 데모 접근 통제 (§접근 통제)
+  AUTH_REQUIRED: '데모 계정으로 로그인해 주세요',
+  AUTH_INVALID: '아이디 또는 비밀번호가 올바르지 않습니다',
+  USERNAME_TAKEN: '이미 사용 중인 아이디입니다',
+  INVALID_CREDENTIALS_FORMAT: '아이디·비밀번호 형식을 확인해 주세요',
+  AUDIT_LOCKED: '감사 로그는 감사자 인증이 필요합니다',
+  TOO_MANY_ATTEMPTS: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요',
 } as const;
 export type ErrorCode = keyof typeof ErrorCode;
 

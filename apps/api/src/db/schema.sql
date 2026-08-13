@@ -44,6 +44,23 @@ CREATE TABLE IF NOT EXISTS provisioning_jobs (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- ─── 데모 접근 통제 ─────────────────────────────────────────────────
+-- 시연 URL을 아는 사람이면 누구나 들어오던 것을 계정 뒤로 옮긴다. 여기의 계정은
+-- 체인 위의 주체(actors)와는 다른 층이다 — 페르소나 선택·역할 전환은 그대로
+-- 두고, 그 앞에 "이 데모를 열 수 있는 사람인가"만 판정한다.
+--
+-- 비밀번호는 scrypt 해시로만 저장한다 (lib/gate.ts). 평문·가역 암호화는 두지 않는다.
+CREATE TABLE IF NOT EXISTS app_users (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  username      text NOT NULL,
+  password_hash text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  last_login_at timestamptz
+);
+-- 대소문자만 다른 아이디는 같은 계정으로 본다 (Kim == kim)
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_lower
+  ON app_users (lower(username));
+
 -- ─── 온체인 트랜잭션 ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS chain_txs (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),

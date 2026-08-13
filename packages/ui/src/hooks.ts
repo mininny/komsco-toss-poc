@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { API_URL, getActorId, getToken } from './api.ts';
+import { API_URL, authHeaders, getActorId } from './api.ts';
 
 /** 주기 폴링 훅 */
 export function usePoll<T>(fn: () => Promise<T>, ms = 3000, deps: unknown[] = []) {
@@ -48,7 +48,7 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
         try {
           const r = await fetch(`${API_URL}${path}`, {
             headers: {
-              authorization: `Bearer ${getToken() ?? ''}`,
+              ...authHeaders(path),
               accept: 'text/event-stream',
               ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
             },

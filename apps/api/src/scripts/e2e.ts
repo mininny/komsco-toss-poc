@@ -26,15 +26,26 @@ function check(label: string, cond: boolean, detail = '') {
 
 const key = () => `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+/**
+ * 데모 게이트·감사자 토큰 (server.ts).
+ *
+ * E2E도 사람과 같은 문으로 들어온다 — 게이트를 우회하는 뒷문을 만들면 그 문이
+ * 실제로 잠겨 있는지 검증할 수 없다.
+ */
+let gateToken = '';
+let auditToken = '';
+
 async function api(
   path: string,
-  opts: { method?: string; token?: string; body?: unknown } = {},
+  opts: { method?: string; token?: string; body?: unknown; audit?: boolean } = {},
 ): Promise<any> {
   const r = await fetch(`${API}${path}`, {
     method: opts.method ?? 'GET',
     headers: {
       'content-type': 'application/json',
       ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+      ...(gateToken ? { 'x-chak-gate': gateToken } : {}),
+      ...(opts.audit && auditToken ? { 'x-chak-audit': auditToken } : {}),
     },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
@@ -93,8 +104,26 @@ async function waitPayment(id: string, want: string[], timeoutMs = 30_000) {
   return last;
 }
 
+/** 데모 게이트 통과 — 계정이 이미 있으면(재실행) 로그인으로 넘어간다 */
+async function openGate(): Promise<void> {
+  const creds = {
+    username: process.env.E2E_DEMO_USER ?? 'e2e-runner',
+    password: process.env.E2E_DEMO_PASSWORD ?? 'e2e-runner-password',
+  };
+  const locked = (await api('/personas')).status;
+  check('게이트: 계정 없이 API 접근 차단', locked === 401, `status=${locked}`);
+
+  let r = await api('/auth/register', { method: 'POST', body: creds });
+  if (r.status === 409) r = await api('/auth/signin', { method: 'POST', body: creds });
+  if (!r.body?.token) throw new Error(`gate auth failed: ${JSON.stringify(r.body)}`);
+  gateToken = r.body.token;
+  check('게이트: 데모 계정으로 통과', (await api('/personas')).status === 200);
+}
+
 async function main() {
   console.log('\n=== chak PoC E2E (devnet) ===\n');
+
+  await openGate();
 
   const admin = await login('admin');
   const u1 = await login('user1');
@@ -338,12 +367,25 @@ async function main() {
 
   // ── 10. 감사 뷰 ─────────────────────────────────────────────────
   console.log('\n[10] 감사 뷰 — 은닉 거래를 평문으로 열람');
-  const audit = (await api('/admin/audit', { token: admin })).body;
+  const lockedAudit = (await api('/admin/audit', { token: admin })).status;
+  check('운영자 세션만으로는 감사 뷰 차단', lockedAudit === 401, `status=${lockedAudit}`);
+
+  const unlock = await api('/auth/audit', {
+    method: 'POST',
+    body: {
+      username: process.env.AUDIT_USERNAME ?? 'auditor',
+      password: process.env.AUDIT_PASSWORD ?? 'chak-audit-2026',
+    },
+  });
+  check('감사자 계정으로 잠금 해제', unlock.status === 200, JSON.stringify(unlock.body));
+  auditToken = unlock.body?.token ?? '';
+
+  const audit = (await api('/admin/audit', { token: admin, audit: true })).body;
   const sends = audit.filter((a: any) => a.kind === 'send');
   check('감사 뷰에서 은닉 전송 조회 가능', sends.length > 0, `${audit.length} entries`);
   check('상대방 이름 해석', sends.some((a: any) => a.fromName && a.toName),
     JSON.stringify(sends[0] ?? {}));
-  const reads = (await api('/admin/audit/reads', { token: admin })).body;
+  const reads = (await api('/admin/audit/reads', { token: admin, audit: true })).body;
   check('열람 이력 기록됨', reads.length > 0, `${reads.length} reads`);
 
   // ── 11. 비용 리포트 ─────────────────────────────────────────────

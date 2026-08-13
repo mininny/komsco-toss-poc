@@ -26,6 +26,55 @@ pnpm dev                   # API(:3001) + 통합 앱(:5180) 동시 실행
 프론트는 항상 같은 오리진의 `/api`를 호출하고 개발 서버가 백엔드로 프록시합니다.
 따라서 **휴대폰에서 열어도 기기별 설정이 필요 없습니다**.
 
+## 접근 통제
+
+문이 두 개입니다. 하나는 데모 전체, 하나는 감사 로그.
+
+### 1. 데모 게이트 — 아이디·비밀번호
+
+첫 방문자는 역할 선택 화면도 보지 못하고 가입/로그인 화면을 만납니다. 아이디
+(영문·숫자·`. _ -` 3~24자)와 비밀번호(8자 이상)를 등록하면 바로 데모가 열립니다.
+
+판정은 서버가 합니다. `/health`와 가입·로그인 두 경로를 뺀 **모든 API가
+`x-chak-gate` 토큰을 요구**하므로, 프런트를 우회해 `curl`로 두드려도 401입니다.
+
+```bash
+curl localhost:3001/personas
+# {"error":{"code":"AUTH_REQUIRED", ...}}   HTTP 401
+```
+
+| 항목 | 값 |
+|---|---|
+| 계정 저장 | `app_users` 테이블 · 비밀번호는 scrypt 해시(N=16384) |
+| 토큰 | JWT 7일 · `x-chak-gate` 헤더 |
+| 시도 제한 | 같은 IP·아이디 조합으로 15분 10회 실패 시 429 |
+
+가입은 누구에게나 열려 있습니다. 아는 사람만 들이려면 웹 오리진 앞에 접근
+제한을 두거나 가입 경로를 잠그는 편이 낫습니다 — 이 게이트의 목적은 "들어온
+사람이 누구인지 남기고, 주소만 아는 사람을 막는 것"입니다.
+
+### 2. 감사 로그 — 감사자 계정
+
+운영자 콘솔의 **감사 로그** 탭은 운영자로 로그인해도 잠겨 있습니다. 결제 평문을
+보는 권한을 운영 권한과 분리했기 때문입니다. 탭을 열면 감사자 인증 화면이 뜨고,
+`.env`에 고정된 계정으로만 열립니다.
+
+```text
+AUDIT_USERNAME=auditor
+AUDIT_PASSWORD=chak-audit-2026     # 시연 전에 반드시 바꾸세요
+```
+
+가입으로 얻을 수 없는 값입니다 — 감사 권한을 스스로 부여하는 경로를 만들지
+않았습니다. 인증하면 `x-chak-audit` 토큰이 **1시간** 발급되고, `/admin/audit`와
+`/admin/audit/reads`에만 통합니다. 만료되거나 화면의 **잠그기**를 누르면 평문이
+즉시 사라집니다. 열람은 기존대로 `audit_reads`와 온체인에 증적이 남습니다.
+
+`NODE_ENV=production`인 API는 `AUDIT_PASSWORD`가 없으면 시작하지 않습니다.
+
+> 세 토큰(데모 게이트·페르소나 세션·감사자)은 같은 `JWT_SECRET`으로 서명하되
+> `kind` 클레임이 다릅니다. 게이트 토큰을 `Authorization` 헤더에 넣어 운영자인
+> 척하는 식의 교차 사용은 거부됩니다.
+
 ## 실제 Privacy Boost 로컬 시연
 
 `pnpm dev`의 기본 프로파일은 빠른 UI 개발용 Mock입니다. 실제 PB 서버·인덱서·
@@ -151,7 +200,81 @@ UI는 디자인 시안(`tmp-toss/index.html`)의 토큰·컴포넌트를 그대�
 결제·충전은 한 번에 하나씩 끝내는 흐름이라 중간에 다른 탭으로 새는 길을 두지
 않았고, 시안도 그렇게 잡혀 있습니다.
 
-### Vercel 배포
+### 배포 — API는 AWS, 프런트는 Vercel
+
+```text
+  브라우저 ──HTTPS──> Vercel (정적 프런트)
+       │
+       └────HTTPS────> App Runner (Chak API, 1대 고정)
+                            ├── RDS Postgres 16 (퍼블릭 + TLS 검증)
+                            ├── toss-0 데브넷 RPC
+                            └── Privacy Boost 스테이징
+```
+
+프런트가 HTTPS이므로 **API도 HTTPS여야 합니다** — 아니면 브라우저가 모든 요청을
+혼합 콘텐츠로 막습니다. App Runner를 고른 이유가 이것입니다: 도메인·인증서·ALB
+없이 `https://<id>.<region>.awsapprunner.com`을 그냥 줍니다.
+
+**인스턴스는 1대로 고정합니다.** SSE 구독자 목록·실시간 로그 버퍼·로그인 시도
+제한이 프로세스 메모리에 있어서, 2대가 되면 접속한 인스턴스에 따라 피드가
+갈라집니다. (릴레이어 논스만은 Postgres advisory lock으로 이미 직렬화됩니다.)
+
+#### 1. API → AWS
+
+```bash
+aws configure sso                        # 또는 aws configure
+node scripts/deploy-aws.mjs --only=network,db,secrets,iam,image
+```
+
+RDS·SSM·IAM·ECR을 만들고 이미지를 올립니다(5~10분). 모든 단계가 멱등이라
+중간에 실패하면 같은 명령을 다시 실행하면 됩니다.
+
+```bash
+node scripts/deploy-db.mjs               # 로컬 chak_devnet2 → RDS 복제
+node scripts/deploy-aws.mjs --web-origin=https://<프로젝트>.vercel.app
+```
+
+`deploy-db.mjs`가 **새로 시딩하지 않고 복제하는** 이유는 PB 계정의 복구 시크릿이
+`pb_accounts`에 있기 때문입니다. 빈 DB에 시딩하면 같은 주소로 새 PB 계정이 생기고,
+풀에 이미 들어간 은닉 잔액이 옛 계정에 묶여 I3(풀 보유량 == 은닉 잔액 합)가
+깨집니다. 온체인이 완전히 새것일 때만 `--fresh`를 씁니다.
+
+| 명령 | 용도 |
+|---|---|
+| `node scripts/deploy-aws.mjs --only=image,app` | 코드만 다시 배포 |
+| `node scripts/deploy-aws.mjs --web-origin=…` | CORS 허용 오리진 변경 |
+| `node scripts/deploy-aws.mjs --status` | 서비스·DB 상태 |
+| `node scripts/deploy-aws.mjs --destroy --confirm` | RDS·App Runner 삭제 |
+
+비밀(개인키·니모닉·`KEYSTORE_MASTER_KEY`·`JWT_SECRET`·`AUDIT_PASSWORD`·DB URL)은
+SSM SecureString(`/chak/prod/*`)에 들어가고 컨테이너가 실행 시 읽습니다. 이미지에는
+`.env`가 들어가지 않습니다(`.dockerignore`).
+
+#### 2. 프런트 → Vercel
+
+Vercel 환경변수에 API 주소를 넣고 배포합니다. 끝에 `/api`를 붙이지 않습니다.
+
+```text
+VITE_API_URL=https://<id>.<region>.awsapprunner.com
+```
+
+배포 후 나온 Vercel 주소로 `--web-origin`을 한 번 더 실행해 CORS를 맞춥니다.
+
+#### 알아 둘 것
+
+- **RDS가 퍼블릭입니다.** App Runner는 송신 IP가 고정되지 않아 보안 그룹으로
+  좁힐 수 없습니다(VPC 커넥터를 붙이면 가능하지만, 그 순간 RPC·PB로 나가는
+  트래픽에 NAT 게이트웨이가 필요해집니다). 대신 32바이트 난수 비밀번호와
+  `rds.force_ssl=1`, 그리고 클라이언트 쪽 `sslmode=verify-full`로 막았습니다.
+  운영으로 갈 때 가장 먼저 바꿀 지점입니다.
+- **비용**: 유휴 시 RDS db.t4g.micro(~$13/월) + App Runner 메모리 2GB(~$10/월).
+  App Runner는 요청을 처리하는 동안만 vCPU를 과금하는데, **SSE 연결이 열려 있으면
+  그동안 계속 활성으로 봅니다** — 운영자 콘솔을 하루 종일 띄워 두면 vCPU 요금이
+  붙습니다. 시연이 없을 때는 `--destroy`로 내리거나 콘솔 탭을 닫아 두세요.
+- 헬스체크는 TCP입니다. `/health`로 잡으면 RPC나 PB가 잠깐 흔들릴 때 컨테이너가
+  재시작됩니다.
+
+### Vercel 배포 (설정 상세)
 
 루트의 `vercel.json`은 pnpm 워크스페이스에서 `@chak/web`만 빌드하고
 `apps/web/dist`를 공개합니다. Vercel 프로젝트의 Root Directory는 저장소 루트(`.`)로
@@ -166,9 +289,11 @@ VITE_API_URL=https://api.example.com
 
 ```text
 CORS_ORIGINS=https://app.example.com,https://staging.example.com
+AUDIT_USERNAME=auditor
+AUDIT_PASSWORD=<감사 로그 열람용 비밀번호>
 ```
 
-`NODE_ENV=production`인 API는 `CORS_ORIGINS`가 없으면 시작하지 않습니다. API는 SSE와 긴 처리 요청을 사용하므로
+`NODE_ENV=production`인 API는 `CORS_ORIGINS`·`AUDIT_PASSWORD`가 없으면 시작하지 않습니다. API는 SSE와 긴 처리 요청을 사용하므로
 Vercel rewrite로 우회시키지 않고 HTTPS API 도메인을 직접 호출합니다.
 
 > 기술명세 §13은 역할별로 앱 3개(`web-user` `web-merchant` `web-admin`)를 두는
@@ -267,8 +392,9 @@ pnpm local:down             # anvil 종료
 - HD 인덱스는 시드 블록(사용자 10~, 가맹점 20~) 뒤부터 자동 할당됩니다
 - 계정 총량 상한은 `DEMO_MAX_ACTORS`(기본 60)
 - `pnpm demo:reset`은 이렇게 만든 계정을 삭제해 로그인 목록을 9인으로 되돌립니다
-- **인증이 없는 경로입니다** — 기존 `/auth/login`과 마찬가지로 데모 전용이며,
-  공개 배포 시 둘 다 막아야 합니다
+- **페르소나 층에는 비밀번호가 없습니다** — `/auth/login`과 마찬가지로 누구든
+  아무 페르소나나 고를 수 있는 데모 스위처입니다. 대신 그 앞에 데모 게이트가
+  있어 계정 없이는 두 경로 모두 401입니다 (아래 [접근 통제](#접근-통제))
 
 ## 핵심 불변식
 

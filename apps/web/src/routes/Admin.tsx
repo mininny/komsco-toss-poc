@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
-  api, idem, clearAuth, getToken, restoreSession, usePoll, useSSE, useToasts,
+  AuditLock, ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
+  AUDIT_EXPIRED_EVENT, api, clearAudit, idem, clearAuth, getToken, hasAudit, restoreSession,
+  usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
 
@@ -151,6 +152,7 @@ const DETAIL_LABEL: Record<string, string> = {
   durationMs: '소요 시간(ms)',
   requestId: '요청 ID',
   actorId: '사용자 ID',
+  demoUser: '데모 계정',
   role: '권한',
   error: '오류',
   err: '오류',
@@ -602,7 +604,39 @@ const VOLUME_LABEL: Record<string, string> = {
 
 // ─── 감사 로그 ─────────────────────────────────────────────────────
 
+/**
+ * 감사 로그 — 운영자 세션 위에 감사자 인증을 한 겹 더 요구한다.
+ *
+ * 운영 권한과 열람 권한을 분리하는 자리다. 결제 평문을 보는 일은 명부 관리나
+ * 예산 집행과 성격이 다르므로, 같은 콘솔 안에서도 다른 계정으로 연다.
+ * 토큰(1시간)이 만료되면 api()가 이벤트를 쏘고 화면은 다시 잠긴다.
+ */
 function Audit({ push }: any) {
+  const [unlocked, setUnlocked] = useState(hasAudit);
+
+  useEffect(() => {
+    const onExpired = () => setUnlocked(false);
+    window.addEventListener(AUDIT_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(AUDIT_EXPIRED_EVENT, onExpired);
+  }, []);
+
+  if (!unlocked) {
+    return (
+      <AuditLock
+        onUnlocked={(auditor) => {
+          setUnlocked(true);
+          push(`감사자 ${auditor} 인증 완료`, 'ok');
+        }}
+      />
+    );
+  }
+  return <AuditView push={push} onLock={() => {
+    clearAudit();
+    setUnlocked(false);
+  }} />;
+}
+
+function AuditView({ push, onLock }: any) {
   const [target, setTarget] = useState('');
   const entries = usePoll<any[]>(
     () => api(`/admin/audit${target ? `?target=${target}` : ''}`),
@@ -636,6 +670,10 @@ function Audit({ push }: any) {
             }}
           >
             조회
+          </button>
+          <button className="mini-btn" onClick={onLock}>
+            <Ic n="lock" className="ic sm" />
+            잠그기
           </button>
         </div>
       </div>

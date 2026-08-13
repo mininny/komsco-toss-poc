@@ -11,6 +11,12 @@ import { logger } from './lib/logger.ts';
 import { AppError } from './lib/errors.ts';
 import { idempotencyEntityId, withIdempotency } from './lib/idempotency.ts';
 import { signToken, readSession, requireRole, loadActor } from './lib/auth.ts';
+import {
+  MIN_PASSWORD, USERNAME_RE,
+  assertNotThrottled, clearFailures, hashPassword, normalizeUsername, readGate,
+  recordFailure, requireAuditor, signAuditToken, signGateToken, throttleKey,
+  verifyAuditor, verifyPassword,
+} from './lib/gate.ts';
 import { subscribe, topics } from './realtime/sse.ts';
 import { recordActivity, subscribeActivity } from './realtime/activity.ts';
 import { resyncNonces } from './chain/txQueue.ts';
@@ -64,6 +70,7 @@ app.addHook('onResponse', async (req, reply) => {
   recordActivity('api', `${req.method} ${path} 응답 ${reply.statusCode}`, {
     requestId: req.id,
     durationMs,
+    ...(req.demoUser ? { demoUser: req.demoUser } : {}),
     ...(actor ?? {}),
   }, level);
 });
@@ -88,6 +95,118 @@ app.setErrorHandler((err, _req, reply) => {
 
 const body = <T extends z.ZodTypeAny>(s: T, raw: unknown): z.infer<T> => s.parse(raw);
 
+// ─── 데모 게이트 ────────────────────────────────────────────────────
+//
+// 아래 세 경로만 계정 없이 열려 있다. 나머지 전부(페르소나 목록·로그인 포함)는
+// 데모 계정 토큰을 요구한다 — 프런트를 우회해 API를 직접 두드려도 같은 문이다.
+
+const PUBLIC_PATHS = new Set(['/health', '/auth/register', '/auth/signin']);
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    demoUser?: string;
+  }
+}
+
+app.addHook('onRequest', async (req) => {
+  if (req.method === 'OPTIONS') return; // CORS 프리플라이트에는 헤더를 붙일 수 없다
+  const path = req.url.split('?')[0] ?? req.url;
+  if (PUBLIC_PATHS.has(path)) return;
+  req.demoUser = readGate(req).username;
+});
+
+const Credentials = z.object({
+  username: z.string().min(1).max(64),
+  password: z.string().min(1).max(200),
+});
+
+/** 데모 계정 가입 — 아이디·비밀번호만 받고 바로 게이트 토큰을 준다 */
+app.post('/auth/register', async (req, reply) => {
+  const b = body(Credentials, req.body);
+  const username = normalizeUsername(b.username);
+  if (!USERNAME_RE.test(username) || b.password.length < MIN_PASSWORD) {
+    throw new AppError('INVALID_CREDENTIALS_FORMAT', 400, {
+      username: '영문·숫자·. _ - 조합 3~24자',
+      password: `${MIN_PASSWORD}자 이상`,
+    });
+  }
+
+  const hash = await hashPassword(b.password);
+  // 경합은 유니크 인덱스가 판정한다 — SELECT 후 INSERT 하면 동시 가입에서 갈라진다
+  const row = await q1<{ id: string; username: string }>(
+    `INSERT INTO app_users (username, password_hash) VALUES ($1,$2)
+     ON CONFLICT (lower(username)) DO NOTHING
+     RETURNING id::text, username`,
+    [username, hash],
+  );
+  if (!row) throw new AppError('USERNAME_TAKEN', 409);
+
+  recordActivity('backend', '데모 계정 가입', { username: row.username });
+  return reply.status(201).send({
+    token: signGateToken({ userId: row.id, username: row.username }),
+    user: { username: row.username },
+  });
+});
+
+app.post('/auth/signin', async (req) => {
+  const b = body(Credentials, req.body);
+  const username = normalizeUsername(b.username);
+  const key = throttleKey(req, username);
+  assertNotThrottled(key);
+
+  const row = await q1<{ id: string; username: string; password_hash: string }>(
+    `SELECT id::text, username, password_hash FROM app_users WHERE lower(username)=lower($1)`,
+    [username],
+  );
+  // 아이디가 없어도 해시를 한 번 계산해, 존재 여부가 응답 시간으로 새지 않게 한다
+  const ok = await verifyPassword(
+    b.password,
+    row?.password_hash ?? (await hashPassword('placeholder-not-a-real-password')),
+  );
+  if (!row || !ok) {
+    recordFailure(key);
+    throw new AppError('AUTH_INVALID', 401);
+  }
+
+  clearFailures(key);
+  await q(`UPDATE app_users SET last_login_at=now() WHERE id=$1`, [row.id]);
+  return {
+    token: signGateToken({ userId: row.id, username: row.username }),
+    user: { username: row.username },
+  };
+});
+
+/** 토큰 유효성 확인 — 새로고침·홈화면 실행 시 게이트를 다시 띄울지 판단한다 */
+app.get('/auth/session', async (req) => {
+  const gate = readGate(req);
+  return { username: gate.username };
+});
+
+/**
+ * 감사자 인증 — 운영자 콘솔의 '감사 로그' 탭을 여는 두 번째 문.
+ *
+ * 데모 계정으로 들어온 뒤에도 여기서 .env의 감사자 계정을 다시 대야 한다.
+ * 발급된 토큰은 /admin/audit* 에만 통하고 1시간 뒤 만료된다.
+ */
+app.post('/auth/audit', async (req) => {
+  const b = body(Credentials, req.body);
+  const key = throttleKey(req, `audit:${b.username}`);
+  assertNotThrottled(key);
+
+  if (!verifyAuditor(b.username, b.password)) {
+    recordFailure(key);
+    recordActivity('backend', '감사자 인증 실패', { username: b.username, demoUser: req.demoUser }, 'warn');
+    throw new AppError('AUTH_INVALID', 401);
+  }
+
+  clearFailures(key);
+  recordActivity('backend', '감사자 인증 성공 · 감사 로그 열람 허용', {
+    username: config.audit.username,
+    demoUser: req.demoUser,
+  });
+  return { token: signAuditToken(config.audit.username), auditor: config.audit.username };
+});
+
 // ─── auth ───────────────────────────────────────────────────────────
 
 app.get('/personas', async () => {
@@ -111,8 +230,8 @@ app.get('/personas', async () => {
  * 몇 초 걸린다. 요청을 붙잡아 두지 않고 202로 토큰을 먼저 주고, 진행 상황은
  * /personas/:id/provisioning으로 폴링하게 한다.
  *
- * 데모용이라 인증을 걸지 않는다 — 기존 /auth/login이 이미 무인증 페르소나
- * 스위처이므로 여기만 잠가 봐야 의미가 없다. 공개 배포 시 둘 다 막아야 한다.
+ * 페르소나 층에는 비밀번호가 없다 — /auth/login이 이미 무인증 스위처이므로
+ * 여기만 잠가 봐야 의미가 없다. 대신 두 경로 모두 데모 게이트 뒤에 있다(위 훅).
  */
 app.post('/personas', async (req, reply) => {
   const b = body(
@@ -370,12 +489,17 @@ app.get('/admin/snapshot', async (req) => {
   return Admin.onchainSnapshot();
 });
 
+// 감사 로그는 운영자 세션만으로 열리지 않는다 — 감사자 인증(/auth/audit)이 더 필요하다
 app.get('/admin/audit', async (req) => {
   requireRole(req, 'admin');
+  const auditor = requireAuditor(req);
   const { target, from, to } = body(
     z.object({ target: z.string().optional(), from: z.string().optional(), to: z.string().optional() }),
     req.query,
   );
+  recordActivity('backend', '감사 로그 열람', {
+    auditor, target: target ?? '전체', demoUser: req.demoUser,
+  });
   return Admin.auditView(
     (target as Address) ?? null,
     from ? new Date(from) : undefined,
@@ -385,6 +509,7 @@ app.get('/admin/audit', async (req) => {
 
 app.get('/admin/audit/reads', async (req) => {
   requireRole(req, 'admin');
+  requireAuditor(req);
   return Admin.auditReads();
 });
 

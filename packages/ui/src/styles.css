@@ -352,7 +352,8 @@ svg.ic.thin { stroke-width: 1.6; }
 .foot-row .btn-block { flex: 1.7; }
 
 .mini-btn { font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 8px;
-  background: var(--p-bg2); color: var(--p-text); border: 1px solid var(--p-line); white-space: nowrap; }
+  background: var(--p-bg2); color: var(--p-text); border: 1px solid var(--p-line); white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px; }
 .mini-btn:hover:not([disabled]) { background: var(--p-line); }
 .mini-btn[disabled] { opacity: .5; }
 .mini-btn.danger { color: var(--p-danger); }
@@ -760,6 +761,44 @@ svg.ic.thin { stroke-width: 1.6; }
 
 .foot { text-align: center; padding: 28px 20px calc(28px + env(safe-area-inset-bottom));
   color: var(--ink-faint); font-size: 12px; }
+
+/* ── 접근 통제 ────────────────────────────────────────────────────── */
+
+/* 데모 현관 — 계정 없이는 어떤 화면도 열리지 않는다 */
+.gate { min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+  padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); background: var(--canvas); }
+.gate__card { width: 100%; max-width: 400px; background: var(--p-surface); color: var(--p-text);
+  border: 1px solid var(--line); border-radius: 22px; padding: 28px 24px 24px;
+  box-shadow: var(--shadow-card); }
+.gate__brand { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; }
+.gate__brand b { display: block; font-size: 14px; font-weight: 700; letter-spacing: -.01em; }
+.gate__brand span { display: block; font-size: 11px; color: var(--p-sub); }
+.gate__card h2 { font-size: 23px; letter-spacing: -.02em; }
+.gate__lead { font-size: 13.5px; color: var(--p-sub); margin-top: 8px; line-height: 1.55; }
+.gate__tabs { display: flex; gap: 4px; margin: 20px 0 18px; padding: 4px; border-radius: 12px;
+  background: var(--p-bg2); }
+.gate__tabs button { flex: 1; padding: 9px 0; border-radius: 9px; font-size: 13.5px;
+  font-weight: 700; color: var(--p-sub); }
+.gate__tabs button[aria-selected="true"] { background: var(--p-surface); color: var(--p-text);
+  box-shadow: 0 1px 3px rgba(16,23,38,.12); }
+.gate__note { font-size: 11.5px; color: var(--p-sub); margin-top: 16px; line-height: 1.55;
+  text-align: center; }
+
+/* 감사 로그 잠금 — 콘솔 안쪽의 두 번째 문 */
+.audit-lock { display: flex; flex-direction: column; max-width: 420px; padding: 26px 24px;
+  border-radius: 16px; background: var(--p-surface); border: 1px solid var(--p-line);
+  box-shadow: var(--shadow-card); }
+.audit-lock__icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+  background: var(--p-soft); color: var(--p-primary-d); margin-bottom: 14px; }
+.audit-lock h4 { font-size: 17px; letter-spacing: -.01em; }
+.audit-lock > p { font-size: 12.5px; color: var(--p-sub); line-height: 1.6; margin: 8px 0 18px; }
+
+/* 게이트 계정 표시 — 랜딩 상단바 오른쪽 */
+.gate-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px;
+  color: var(--ink-sub); padding: 6px 8px 6px 12px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line); }
+.gate-chip b { font-weight: 700; color: var(--ink); max-width: 140px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── 설치 안내 ────────────────────────────────────────────────────── */
 

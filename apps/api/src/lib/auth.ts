@@ -24,14 +24,18 @@ export interface ActorWallets {
 }
 
 export function signToken(s: Session): string {
-  return jwt.sign(s, config.app.jwtSecret, { expiresIn: '12h' });
+  // kind는 데모 게이트·감사자 토큰(lib/gate.ts)과 같은 비밀키를 쓰기 때문에 붙인다.
+  // 이것이 없으면 게이트 토큰을 Authorization 헤더에 넣어 세션인 척할 수 있다.
+  return jwt.sign({ ...s, kind: 'session' }, config.app.jwtSecret, { expiresIn: '12h' });
 }
 
 export function readSession(req: FastifyRequest): Session {
   const h = req.headers.authorization;
   if (!h?.startsWith('Bearer ')) throw forbidden();
   try {
-    return jwt.verify(h.slice(7), config.app.jwtSecret) as Session;
+    const p = jwt.verify(h.slice(7), config.app.jwtSecret) as Session & { kind?: string };
+    if (p.kind !== 'session') throw new Error('wrong token kind');
+    return { actorId: p.actorId, role: p.role, displayName: p.displayName };
   } catch {
     throw forbidden();
   }

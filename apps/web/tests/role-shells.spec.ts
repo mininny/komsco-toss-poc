@@ -18,9 +18,75 @@ const personas = [
   },
 ];
 
+const GATE_TOKEN = 'test-gate-token';
+const AUDIT_TOKEN = 'test-audit-token';
+
+const auditEntries = [
+  {
+    ref: '0xsend1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
+    fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
+    amount: '12000', at: '2026-08-12T05:00:00.000Z', memo: null,
+  },
+];
+
+/** 데모 게이트를 이미 통과한 상태로 시작한다 (게이트 자체는 별도 테스트에서 검증) */
+async function passGate(page: Page) {
+  await page.addInitScript(
+    ([token, username]) => {
+      localStorage.setItem('chak.gate.token', token!);
+      localStorage.setItem('chak.gate.user', username!);
+    },
+    [GATE_TOKEN, 'demo-tester'],
+  );
+}
+
 async function mockPublicApi(page: Page) {
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
+    const headers = route.request().headers();
+
+    // 게이트: 토큰 없는 요청은 서버가 401로 되돌린다
+    if (!path.endsWith('/health') && !path.includes('/auth/register') && !path.includes('/auth/signin')
+        && headers['x-chak-gate'] !== GATE_TOKEN) {
+      await route.fulfill({
+        status: 401,
+        json: { error: { code: 'AUTH_REQUIRED', message: '데모 계정으로 로그인해 주세요' } },
+      });
+      return;
+    }
+    if (path.endsWith('/auth/register') || path.endsWith('/auth/signin')) {
+      const sent = route.request().postDataJSON();
+      await route.fulfill({ json: { token: GATE_TOKEN, user: { username: sent.username } } });
+      return;
+    }
+    if (path.endsWith('/auth/session')) {
+      await route.fulfill({ json: { username: 'demo-tester' } });
+      return;
+    }
+    if (path.endsWith('/auth/audit')) {
+      const sent = route.request().postDataJSON();
+      if (sent.username !== 'auditor' || sent.password !== 'chak-audit-2026') {
+        await route.fulfill({
+          status: 401,
+          json: { error: { code: 'AUTH_INVALID', message: '아이디 또는 비밀번호가 올바르지 않습니다' } },
+        });
+        return;
+      }
+      await route.fulfill({ json: { token: AUDIT_TOKEN, auditor: 'auditor' } });
+      return;
+    }
+    // 감사 로그: 운영자 세션 위에 감사자 토큰이 더 필요하다
+    if (path.includes('/admin/audit')) {
+      if (headers['x-chak-audit'] !== AUDIT_TOKEN) {
+        await route.fulfill({
+          status: 401,
+          json: { error: { code: 'AUDIT_LOCKED', message: '감사 로그는 감사자 인증이 필요합니다' } },
+        });
+        return;
+      }
+      await route.fulfill({ json: path.endsWith('/reads') ? [] : auditEntries });
+      return;
+    }
     if (path.endsWith('/health')) {
       await route.fulfill({ json: { ok: true, chainId: 420120181, block: '42', privacyAdapter: 'mock' } });
       return;
@@ -64,6 +130,25 @@ async function mockPublicApi(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await mockPublicApi(page);
+  await passGate(page);
+});
+
+test('every route stays behind the demo gate until an account is registered', async ({ page }) => {
+  // 앞의 beforeEach가 심어 둔 토큰을 지운다 — 처음 방문하는 사람과 같은 상태
+  await page.addInitScript(() => localStorage.clear());
+
+  for (const route of ['/', '/user', '/merchant', '/admin']) {
+    await page.goto(route);
+    await expect(page.getByRole('heading', { name: '데모 계정 만들기' })).toBeVisible();
+    await expect(page.getByRole('link', { name: /사용자 앱/ })).toHaveCount(0);
+    await expect(page.locator('.phone-viewport, .console-viewport')).toHaveCount(0);
+  }
+
+  await page.getByLabel('아이디').fill('demo-tester');
+  await page.getByLabel('비밀번호').fill('demo-password');
+  await page.getByRole('button', { name: '가입하고 시작하기' }).click();
+
+  await expect(page.getByRole('heading', { name: '운영자 콘솔' })).toBeVisible();
 });
 
 test('landing exposes all three application roles and chain readiness', async ({ page }) => {
@@ -113,6 +198,33 @@ test('product viewports keep their device bounds without rendering device chrome
   const consoleViewport = await page.locator('.console-viewport').boundingBox();
   expect(consoleViewport).not.toBeNull();
   expect(consoleViewport!.width).toBeLessThanOrEqual(1200);
+});
+
+test('audit log stays locked behind the auditor credential inside the admin console', async ({ page }) => {
+  await page.goto('/admin');
+  await page.getByRole('button', { name: /운영자/ }).click();
+  await page.getByRole('button', { name: '감사 로그' }).first().click();
+
+  // 운영자로 로그인해도 평문은 보이지 않는다
+  await expect(page.getByRole('heading', { name: '감사자 인증' })).toBeVisible();
+  await expect(page.getByText('동네슈퍼')).toHaveCount(0);
+
+  await page.getByLabel('감사자 아이디').fill('auditor');
+  await page.getByLabel('비밀번호').fill('wrong-password');
+  await page.getByRole('button', { name: '잠금 해제' }).click();
+  await expect(page.getByText('아이디 또는 비밀번호가 올바르지 않습니다')).toBeVisible();
+  await expect(page.getByText('동네슈퍼')).toHaveCount(0);
+
+  await page.getByLabel('비밀번호').fill('chak-audit-2026');
+  await page.getByRole('button', { name: '잠금 해제' }).click();
+
+  await expect(page.getByText('운영자 열람 · 중앙원장 평문')).toBeVisible();
+  await expect(page.getByText('동네슈퍼')).toBeVisible();
+
+  // 다시 잠그면 평문이 즉시 사라진다
+  await page.getByRole('button', { name: '잠그기' }).click();
+  await expect(page.getByRole('heading', { name: '감사자 인증' })).toBeVisible();
+  await expect(page.getByText('동네슈퍼')).toHaveCount(0);
 });
 
 test('admin exposes a dedicated readable Korean live backend log page', async ({ page }) => {
