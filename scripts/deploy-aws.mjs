@@ -547,12 +547,26 @@ async function destroy() {
 const only = arg('only', '');
 const wants = (name) => !only || only.split(',').includes(name);
 
-// 계정 관리 CLI(pnpm users)가 RDS를 가리킬 때 쓴다. 컨테이너용 URL은 이미지 안의
-// CA 번들을 참조하므로(verify-full) 로컬에서는 쓸 수 없다 — require로 바꿔 준다.
+/**
+ * 계정 관리 CLI(pnpm users)가 RDS를 가리킬 때 쓴다.
+ *
+ * 컨테이너용 URL은 이미지 안의 CA 경로를 가리키므로 로컬에서는 쓸 수 없다.
+ * 그렇다고 sslmode=require로 낮출 수도 없다 — node-postgres는 require를
+ * verify-full의 별칭으로 취급해서(pg-connection-string 2.14) 검증에 실패한다.
+ * 그래서 CA 번들을 로컬에 받아 두고 그 경로를 넣어 준다.
+ */
 if (flag('print-db-url')) {
   const url = ssmGet(`${SSM_PREFIX}/DATABASE_URL`);
   if (!url) die('SSM에 DATABASE_URL이 없습니다 — 먼저 --only=db 로 RDS를 만드세요');
-  console.log(url.replace(/\?.*$/, '?sslmode=require'));
+
+  const ca = join(ROOT, '.rds-ca.pem');
+  if (!existsSync(ca)) {
+    const r = spawnSync('curl', [
+      '-fsSL', '-o', ca, 'https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem',
+    ]);
+    if (r.status !== 0) die('RDS CA 번들을 받지 못했습니다 (네트워크 확인)');
+  }
+  console.log(`${url.replace(/\?.*$/, '')}?sslmode=verify-full&sslrootcert=${ca}`);
   process.exit(0);
 }
 

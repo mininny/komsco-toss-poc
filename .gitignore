@@ -22,3 +22,6 @@ contracts/broadcast/
 # Playwright artifacts
 apps/web/test-results/
 apps/web/playwright-report/
+
+# RDS 루트 CA (공개 번들, 필요 시 자동 다운로드)
+.rds-ca.pem

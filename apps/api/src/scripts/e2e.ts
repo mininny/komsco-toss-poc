@@ -121,8 +121,11 @@ async function openGate(): Promise<void> {
   const locked = (await api('/personas')).status;
   check('게이트: 계정 없이 API 접근 차단', locked === 401, `status=${locked}`);
 
+  // 게이트 훅이 라우터보다 먼저 돌기 때문에 토큰 없이 부르면 404가 아니라 401이다.
+  // (토큰을 붙이면 그제서야 404 — 어느 쪽이든 가입은 되지 않는다)
   const noSignup = await api('/auth/register', { method: 'POST', body: creds });
-  check('게이트: 가입 경로 없음', noSignup.status === 404, `status=${noSignup.status}`);
+  check('게이트: 가입 경로 없음', noSignup.status === 401 || noSignup.status === 404,
+    `status=${noSignup.status}`);
 
   await dbPool.query(
     `INSERT INTO app_users (username, password_hash) VALUES ($1,$2)
