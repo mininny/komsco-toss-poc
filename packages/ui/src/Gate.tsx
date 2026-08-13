@@ -39,7 +39,6 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
     <div className="gate">
       <form className="gate__card" onSubmit={submit}>
         <div className="gate__brand">
-          <div className="brand__mark">지</div>
           <div>
             <b>지역화폐 디지털화 PoC</b>
             <span>지역사랑상품권 QR Pay 토큰화</span>
