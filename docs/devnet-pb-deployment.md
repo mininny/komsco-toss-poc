@@ -68,6 +68,50 @@ I1 담보 0 == 발행 0 ✓.
 > 런타임 계정 생성(`POST /personas`)은 idx 28부터 이어서 파생합니다. 이들도
 > 허용 목록이 필요 없습니다.
 
+## PB 스테이징 (toss-0) — 확인 완료
+
+`GET https://toss.sf-stg.privacyboost.io/api/v1/info` 기준. chainId `420120181` 일치.
+
+| | 주소 |
+|---|---|
+| 서버 | `https://toss.sf-stg.privacyboost.io` |
+| pool | `0xCB71956b5953Ce38E35a0Df64f213de5bC853166` |
+| relay | `0xCF6D2925b2022C69B9491B2De6986876DF3064F1` |
+| auditGateway | `0x629e9EE758C0E4BE567Af143FCCC0df383Cd59A8` |
+| tokenRegistry | `0x9845EDeEED85882796662b2606f55C0AEE3Df260` |
+| authRegistry | `0xeb036431068C5B76169EB9E748359F4BdfD761ae` |
+| teePublicKey | `0313724a3dc802f23b5a608acc6aa7cec0321b33e8b0d8df34698c2906301740e2` |
+
+- **우리 LCT = tokenId `2`** (id 1은 WETH `0x4200…0006`) — 등록 확인
+- 감사자 `0x9965…A4dc` 등록 — PB 팀 확인
+- pool·gateway·registry 모두 코드 배포 확인, relay EOA 잔액 ~1 ETH
+
+### 우리 쪽 배선 (완료)
+
+```
+LCT.privacyPool()    0xCB71956b…3166   ← PB 풀로 변경 완료
+LCT.privacyRelayer() 0x15d34AAf…6A65   ← idx4 유지 (예치를 제출하는 우리 키)
+LCT.auditor()        0x9965507D…A4dc
+```
+
+`canTransfer` 3구간 모두 `true` 확인:
+사용자 → idx4 · idx4 → PB풀 · PB풀 → 가맹점.
+
+> `privacyRelayer`를 PB의 relay가 아니라 우리 idx4로 두는 이유: 예치
+> (`requestDeposit`)는 **토큰을 들고 있는 주소가 직접 제출**해야 하는데
+> (LibDeposit이 `msg.sender`에서 pull), 스테이징에서 PB relay 키는 우리에게
+> 없습니다. 우리 키로 제출하므로 훅 우회 대상도 우리 주소여야 합니다.
+
+### 남은 것 — PB 팀에서 발급 필요
+
+`.env.devnet-pb`에 자리만 잡아 두었습니다. 이 둘이 없으면 SDK 인증이
+`app not found or inactive`로 실패합니다.
+
+| 키 | 용도 |
+|---|---|
+| `PB_APP_ID` | SDK 인증 (`PrivacyBoost.create({ appId })`) |
+| `PB_ADMIN_KEY` | 감사 조회의 `X-Admin-Key` 헤더 |
+
 ## PB 서버 쪽에서 해 주셔야 하는 것
 
 1. **TokenRegistry에 LCT 등록**
