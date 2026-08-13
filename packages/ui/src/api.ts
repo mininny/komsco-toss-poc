@@ -165,12 +165,11 @@ function keepGate(r: GateResponse): string {
   return r.user.username;
 }
 
-export async function registerDemoAccount(username: string, password: string): Promise<string> {
-  return keepGate(
-    await api<GateResponse>('/auth/register', { method: 'POST', body: { username, password } }),
-  );
-}
-
+/**
+ * 데모 로그인. 가입 함수는 없다 — 계정은 운영자가 CLI로만 만든다
+ * (apps/api/src/scripts/users.ts). 서버에도 가입 경로가 없으므로 여기만 지운
+ * 것이 아니라 실제로 닫혀 있다.
+ */
 export async function signInDemoAccount(username: string, password: string): Promise<string> {
   return keepGate(
     await api<GateResponse>('/auth/signin', { method: 'POST', body: { username, password } }),

@@ -6,6 +6,7 @@
  * 매 단계마다 I1(담보 == 발행량)을 확인한다.
  */
 import { privacy, pool as dbPool } from '../privacy/index.ts';
+import { hashPassword } from '../lib/gate.ts';
 
 const API = process.env.API_URL ?? 'http://localhost:3001';
 
@@ -104,20 +105,35 @@ async function waitPayment(id: string, want: string[], timeoutMs = 30_000) {
   return last;
 }
 
-/** 데모 게이트 통과 — 계정이 이미 있으면(재실행) 로그인으로 넘어간다 */
+/**
+ * 데모 게이트 통과.
+ *
+ * 가입 API가 없으므로(화이트리스트 운영) 계정을 DB에 직접 넣고 로그인한다.
+ * E2E를 위해 서버에 가입 경로를 열어 두면, 정작 그 문이 닫혀 있는지를
+ * 검증할 수 없게 된다.
+ */
 async function openGate(): Promise<void> {
   const creds = {
     username: process.env.E2E_DEMO_USER ?? 'e2e-runner',
     password: process.env.E2E_DEMO_PASSWORD ?? 'e2e-runner-password',
   };
+
   const locked = (await api('/personas')).status;
   check('게이트: 계정 없이 API 접근 차단', locked === 401, `status=${locked}`);
 
-  let r = await api('/auth/register', { method: 'POST', body: creds });
-  if (r.status === 409) r = await api('/auth/signin', { method: 'POST', body: creds });
+  const noSignup = await api('/auth/register', { method: 'POST', body: creds });
+  check('게이트: 가입 경로 없음', noSignup.status === 404, `status=${noSignup.status}`);
+
+  await dbPool.query(
+    `INSERT INTO app_users (username, password_hash) VALUES ($1,$2)
+     ON CONFLICT (lower(username)) DO UPDATE SET password_hash=EXCLUDED.password_hash`,
+    [creds.username, await hashPassword(creds.password)],
+  );
+
+  const r = await api('/auth/signin', { method: 'POST', body: creds });
   if (!r.body?.token) throw new Error(`gate auth failed: ${JSON.stringify(r.body)}`);
   gateToken = r.body.token;
-  check('게이트: 데모 계정으로 통과', (await api('/personas')).status === 200);
+  check('게이트: 발급된 계정으로 통과', (await api('/personas')).status === 200);
 }
 
 async function main() {

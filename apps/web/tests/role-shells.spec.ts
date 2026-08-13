@@ -46,7 +46,7 @@ async function mockPublicApi(page: Page) {
     const headers = route.request().headers();
 
     // 게이트: 토큰 없는 요청은 서버가 401로 되돌린다
-    if (!path.endsWith('/health') && !path.includes('/auth/register') && !path.includes('/auth/signin')
+    if (!path.endsWith('/health') && !path.includes('/auth/signin')
         && headers['x-chak-gate'] !== GATE_TOKEN) {
       await route.fulfill({
         status: 401,
@@ -54,8 +54,16 @@ async function mockPublicApi(page: Page) {
       });
       return;
     }
-    if (path.endsWith('/auth/register') || path.endsWith('/auth/signin')) {
+    // 미리 발급된 계정만 통과한다 — 가입 경로는 서버에 없다
+    if (path.endsWith('/auth/signin')) {
       const sent = route.request().postDataJSON();
+      if (sent.username !== 'demo-tester' || sent.password !== 'demo-password') {
+        await route.fulfill({
+          status: 401,
+          json: { error: { code: 'AUTH_INVALID', message: '아이디 또는 비밀번호가 올바르지 않습니다' } },
+        });
+        return;
+      }
       await route.fulfill({ json: { token: GATE_TOKEN, user: { username: sent.username } } });
       return;
     }
@@ -133,21 +141,29 @@ test.beforeEach(async ({ page }) => {
   await passGate(page);
 });
 
-test('every route stays behind the demo gate until an account is registered', async ({ page }) => {
+test('every route stays behind the demo gate until a whitelisted account signs in', async ({ page }) => {
   // 앞의 beforeEach가 심어 둔 토큰을 지운다 — 처음 방문하는 사람과 같은 상태
   await page.addInitScript(() => localStorage.clear());
 
   for (const route of ['/', '/user', '/merchant', '/admin']) {
     await page.goto(route);
-    await expect(page.getByRole('heading', { name: '데모 계정 만들기' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '데모 로그인' })).toBeVisible();
     await expect(page.getByRole('link', { name: /사용자 앱/ })).toHaveCount(0);
     await expect(page.locator('.phone-viewport, .console-viewport')).toHaveCount(0);
   }
 
-  await page.getByLabel('아이디').fill('demo-tester');
-  await page.getByLabel('비밀번호').fill('demo-password');
-  await page.getByRole('button', { name: '가입하고 시작하기' }).click();
+  // 스스로 계정을 만들 방법이 화면에 없다 — 발급받은 사람만 들어온다
+  await expect(page.getByRole('button', { name: '회원가입' })).toHaveCount(0);
+  await expect(page.getByText('가입')).toHaveCount(0);
 
+  await page.getByLabel('아이디').fill('demo-tester');
+  await page.getByLabel('비밀번호').fill('nope-not-the-password');
+  await page.getByRole('button', { name: '로그인' }).click();
+  await expect(page.getByText('아이디 또는 비밀번호가 올바르지 않습니다')).toBeVisible();
+  await expect(page.getByRole('link', { name: /사용자 앱/ })).toHaveCount(0);
+
+  await page.getByLabel('비밀번호').fill('demo-password');
+  await page.getByRole('button', { name: '로그인' }).click();
   await expect(page.getByRole('heading', { name: '운영자 콘솔' })).toBeVisible();
 });
 

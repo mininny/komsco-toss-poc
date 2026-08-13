@@ -17,6 +17,7 @@
     "db:down": "docker compose -f infra/docker-compose.yml down",
     "db:migrate": "pnpm --filter @chak/api migrate",
     "demo:seed": "pnpm --filter @chak/api seed",
+    "users": "pnpm --filter @chak/api users",
     "demo:reset": "pnpm --filter @chak/api reset",
     "api": "pnpm --filter @chak/api dev",
     "web": "pnpm --filter @chak/web dev",

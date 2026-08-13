@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { registerDemoAccount, signInDemoAccount, unlockAudit } from './api.ts';
+import { signInDemoAccount, unlockAudit } from './api.ts';
 import { Ic } from './icons.tsx';
 
 /**
  * 접근 통제 화면 두 개.
  *
- *   DemoGate   데모 전체의 현관. 계정을 만들거나 로그인해야 어떤 화면도 열리지 않는다.
+ *   DemoGate   데모 전체의 현관. 미리 발급된 계정으로 로그인해야 어떤 화면도 열리지
+ *              않는다. 가입 화면은 없다 — 계정은 운영자가 CLI로만 만든다
+ *              (apps/api/src/scripts/users.ts).
  *   AuditLock  운영자 콘솔 안쪽의 감사 로그 문. 운영자로 로그인했더라도, 감사자
  *              계정을 다시 대야 열린다 — 결제 평문을 보는 권한은 운영 권한과 다르다.
  *
@@ -14,7 +16,6 @@ import { Ic } from './icons.tsx';
  */
 
 export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => void }) {
-  const [mode, setMode] = useState<'signin' | 'register'>('register');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
@@ -26,14 +27,8 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
     setBusy(true);
     setErr('');
     try {
-      const name =
-        mode === 'register'
-          ? await registerDemoAccount(username.trim(), password)
-          : await signInDemoAccount(username.trim(), password);
-      onUnlocked(name);
+      onUnlocked(await signInDemoAccount(username.trim(), password));
     } catch (e: any) {
-      // 이미 있는 아이디로 가입하려 한 경우엔 로그인 쪽으로 넘겨 준다
-      if (e?.code === 'USERNAME_TAKEN') setMode('signin');
       setErr(e?.message ?? '처리하지 못했습니다');
     } finally {
       setBusy(false);
@@ -51,39 +46,12 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
           </div>
         </div>
 
-        <h2>{mode === 'register' ? '데모 계정 만들기' : '데모 로그인'}</h2>
+        <h2>데모 로그인</h2>
         <p className="gate__lead">
-          {mode === 'register'
-            ? '아이디와 비밀번호를 등록하면 사용자·가맹점·운영자 화면을 모두 시연할 수 있습니다.'
-            : '등록한 계정으로 데모를 이어서 진행합니다.'}
+          전달받은 아이디와 비밀번호로 로그인하세요.
         </p>
 
-        <div className="gate__tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'register'}
-            onClick={() => {
-              setMode('register');
-              setErr('');
-            }}
-          >
-            회원가입
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'signin'}
-            onClick={() => {
-              setMode('signin');
-              setErr('');
-            }}
-          >
-            로그인
-          </button>
-        </div>
-
-        <label className="p-label" htmlFor="gate-username">
+        <label className="p-label" htmlFor="gate-username" style={{ marginTop: 22 }}>
           아이디
         </label>
         <input
@@ -93,7 +61,6 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
           autoCapitalize="none"
           autoCorrect="off"
           autoComplete="username"
-          placeholder="영문·숫자 3~24자"
           onChange={(e) => setUsername(e.target.value)}
         />
 
@@ -105,8 +72,7 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
           className="p-input"
           type="password"
           value={password}
-          autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-          placeholder="8자 이상"
+          autoComplete="current-password"
           onChange={(e) => setPassword(e.target.value)}
         />
 
@@ -123,11 +89,11 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
           style={{ marginTop: 20 }}
           disabled={busy || !username.trim() || !password}
         >
-          {busy ? <span className="spin" /> : mode === 'register' ? '가입하고 시작하기' : '로그인'}
+          {busy ? <span className="spin" /> : '로그인'}
         </button>
 
         <p className="gate__note">
-          데모 접근용 계정입니다. 블록체인 지갑·실명확인은 데모 안에서 따로 만들어집니다.
+          계정은 발급받은 분만 사용할 수 있습니다. 필요하시면 운영자에게 문의하세요.
         </p>
       </form>
     </div>

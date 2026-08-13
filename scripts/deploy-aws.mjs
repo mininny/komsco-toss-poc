@@ -547,6 +547,15 @@ async function destroy() {
 const only = arg('only', '');
 const wants = (name) => !only || only.split(',').includes(name);
 
+// 계정 관리 CLI(pnpm users)가 RDS를 가리킬 때 쓴다. 컨테이너용 URL은 이미지 안의
+// CA 번들을 참조하므로(verify-full) 로컬에서는 쓸 수 없다 — require로 바꿔 준다.
+if (flag('print-db-url')) {
+  const url = ssmGet(`${SSM_PREFIX}/DATABASE_URL`);
+  if (!url) die('SSM에 DATABASE_URL이 없습니다 — 먼저 --only=db 로 RDS를 만드세요');
+  console.log(url.replace(/\?.*$/, '?sslmode=require'));
+  process.exit(0);
+}
+
 const accountId = preflight();
 
 if (flag('status')) {

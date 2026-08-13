@@ -12,7 +12,6 @@ import { AppError } from './lib/errors.ts';
 import { idempotencyEntityId, withIdempotency } from './lib/idempotency.ts';
 import { signToken, readSession, requireRole, loadActor } from './lib/auth.ts';
 import {
-  MIN_PASSWORD, USERNAME_RE,
   assertNotThrottled, clearFailures, hashPassword, normalizeUsername, readGate,
   recordFailure, requireAuditor, signAuditToken, signGateToken, throttleKey,
   verifyAuditor, verifyPassword,
@@ -100,7 +99,7 @@ const body = <T extends z.ZodTypeAny>(s: T, raw: unknown): z.infer<T> => s.parse
 // 아래 세 경로만 계정 없이 열려 있다. 나머지 전부(페르소나 목록·로그인 포함)는
 // 데모 계정 토큰을 요구한다 — 프런트를 우회해 API를 직접 두드려도 같은 문이다.
 
-const PUBLIC_PATHS = new Set(['/health', '/auth/register', '/auth/signin']);
+const PUBLIC_PATHS = new Set(['/health', '/auth/signin']);
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -120,34 +119,12 @@ const Credentials = z.object({
   password: z.string().min(1).max(200),
 });
 
-/** 데모 계정 가입 — 아이디·비밀번호만 받고 바로 게이트 토큰을 준다 */
-app.post('/auth/register', async (req, reply) => {
-  const b = body(Credentials, req.body);
-  const username = normalizeUsername(b.username);
-  if (!USERNAME_RE.test(username) || b.password.length < MIN_PASSWORD) {
-    throw new AppError('INVALID_CREDENTIALS_FORMAT', 400, {
-      username: '영문·숫자·. _ - 조합 3~24자',
-      password: `${MIN_PASSWORD}자 이상`,
-    });
-  }
-
-  const hash = await hashPassword(b.password);
-  // 경합은 유니크 인덱스가 판정한다 — SELECT 후 INSERT 하면 동시 가입에서 갈라진다
-  const row = await q1<{ id: string; username: string }>(
-    `INSERT INTO app_users (username, password_hash) VALUES ($1,$2)
-     ON CONFLICT (lower(username)) DO NOTHING
-     RETURNING id::text, username`,
-    [username, hash],
-  );
-  if (!row) throw new AppError('USERNAME_TAKEN', 409);
-
-  recordActivity('backend', '데모 계정 가입', { username: row.username });
-  return reply.status(201).send({
-    token: signGateToken({ userId: row.id, username: row.username }),
-    user: { username: row.username },
-  });
-});
-
+/**
+ * 데모 로그인.
+ *
+ * 가입 경로는 없다 — 계정은 운영자가 미리 만든 것만 존재한다
+ * (apps/api/src/scripts/users.ts). 공개 주소를 아는 것만으로는 들어올 수 없다.
+ */
 app.post('/auth/signin', async (req) => {
   const b = body(Credentials, req.body);
   const username = normalizeUsername(b.username);
