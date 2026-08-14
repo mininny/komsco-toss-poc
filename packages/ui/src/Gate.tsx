@@ -45,7 +45,7 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
           </div>
         </div>
 
-        <h2>데모 로그인</h2>
+        <h2>로그인</h2>
         <p className="gate__lead">
           전달받은 아이디와 비밀번호로 로그인하세요.
         </p>
@@ -91,9 +91,7 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
           {busy ? <span className="spin" /> : '로그인'}
         </button>
 
-        <p className="gate__note">
-          계정은 발급받은 분만 사용할 수 있습니다. 필요하시면 운영자에게 문의하세요.
-        </p>
+        <p className="gate__note">계정은 발급받은 분만 사용할 수 있습니다.</p>
       </form>
     </div>
   );

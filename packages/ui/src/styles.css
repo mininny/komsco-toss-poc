@@ -111,9 +111,11 @@ svg.ic.thin { stroke-width: 1.6; }
   padding: 20px; background: var(--canvas);
 }
 .app-shell--console { align-items: flex-start; }
+/* 화면(.screen) 아래에 하단 탭바가 형제로 붙을 수 있도록 세로 플렉스로 쌓는다 */
 .phone-viewport {
   position: relative; width: min(390px, 100%); height: min(780px, calc(100dvh - 40px));
   overflow: hidden; background: var(--p-bg); color: var(--p-text);
+  display: flex; flex-direction: column;
 }
 .console-viewport {
   position: relative; width: 100%; max-width: 1200px; min-height: min(800px, calc(100dvh - 40px));
@@ -121,7 +123,7 @@ svg.ic.thin { stroke-width: 1.6; }
 }
 
 .screen {
-  position: absolute; inset: 0; padding: 0;
+  flex: 1; min-height: 0; padding: 0;
   display: flex; flex-direction: column; background: var(--p-bg);
   animation: screenIn .28s cubic-bezier(.22,1,.36,1);
 }
@@ -135,13 +137,16 @@ svg.ic.thin { stroke-width: 1.6; }
 .screen__scroll.grow .scanner { flex: 1; aspect-ratio: auto; min-height: 240px; }
 /* 키패드 화면처럼 스크롤 영역이 없는 화면에서도 버튼은 바닥에 붙는다 */
 .screen__foot { margin-top: auto; padding: 12px 20px calc(20px + env(safe-area-inset-bottom)); }
+/* 본문이 흰 화면에서는 바닥 버튼 띠도 같이 희어야 한 장으로 보인다 */
+.screen:has(> .screen__scroll.white) .screen__foot { background: var(--p-surface); }
 
 /* 작은 기기에서는 제품 뷰포트가 실제 화면을 다 쓴다 */
 @media (max-width: 899px) {
   .app-shell { min-height: 100dvh; padding: 0; align-items: stretch; }
   .phone-viewport { width: 100%; height: 100dvh; }
   .console-viewport { max-width: none; min-height: 100dvh; }
-  .screen > .phead:first-child, .screen > .appbar:first-child {
+  .screen > .phead:first-child, .screen > .appbar:first-child,
+  .screen > .chead:first-child, .screen > .navbar:first-child {
     padding-top: calc(10px + env(safe-area-inset-top));
   }
 }
@@ -154,11 +159,256 @@ svg.ic.thin { stroke-width: 1.6; }
 
 /* ── 제품(앱 내부) 토큰 ───────────────────────────────────────────── */
 
+/* 실제 chak 앱의 팔레트 — 회색 바탕(#F2F4F6) 위의 흰 시트, 파란 강조 */
 .phone-viewport, .console-app, :root {
-  --p-bg:#F0F2F5; --p-surface:#FFFFFF; --p-text:#1A1D21; --p-sub:#8A929E;
-  --p-primary:#1E84E5; --p-primary-d:#1568C2; --p-danger:#EF4452;
-  --p-line:#ECEEF1; --p-soft:#E9F2FC; --p-bg2:#F5F7F9;
+  --p-bg:#F2F4F6; --p-surface:#FFFFFF; --p-text:#191F28; --p-sub:#8B95A1;
+  --p-primary:#3182F6; --p-primary-d:#1B64DA; --p-danger:#F04452;
+  --p-line:#EAEDF0; --p-line-2:#E5E8EB; --p-divider:#F2F4F6;
+  --p-soft:#E8F3FF; --p-bg2:#F9FAFB;
+  --p-body:#4E5968; --p-off:#C4CBD3;
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   chak 앱 셸 (ref-images/)
+
+   실제 앱의 구조: 흰 브랜드 헤더 → 회색 본문(잔액·상품권 카드) → 흰 시트의
+   8칸 퀵메뉴 → 가운데가 솟은 5칸 하단 탭바. 하위 화면은 '뒤로 · 가운데 제목 ·
+   홈' 내비바를 쓴다.
+
+   구현하지 않은 기능의 버튼은 [disabled]로 남긴다 — 실제 앱과 생김새가 같고
+   반응만 하지 않는다. 흐리게 칠하지 않는다(아래 어디에도 [disabled] 색 규칙이
+   없는 이유다). 값이 정해져 생기는 진짜 비활성 상태 — 금액을 아직 안 넣은 다음
+   버튼(.btn-block), 이번 달 너머로 못 가는 월 이동(.monthnav) — 만 흐려진다.
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── 브랜드 헤더 ──────────────────────────────────────────────────── */
+
+.chead { display: flex; align-items: center; gap: 10px; padding: 12px 18px;
+  background: var(--p-surface); flex: none; }
+.chead .chak { font-size: 23px; }
+.chead-icons { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.chead-icons button { position: relative; width: 36px; height: 36px; border-radius: 12px;
+  display: grid; place-items: center; color: var(--p-text); }
+.chead-icons button .ic { width: 23px; height: 23px; }
+.chead-icons button:active:not([disabled]) { background: var(--p-bg2); }
+.chead-icons button.dot::after { content: ""; position: absolute; top: 5px; right: 6px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--p-danger);
+  border: 1.5px solid var(--p-surface); }
+/* 가맹점 헤더의 상호 */
+.chead .store-name { font-size: 15px; font-weight: 700; letter-spacing: -.02em;
+  color: var(--p-body); max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+
+/* ── 내비바 ───────────────────────────────────────────────────────── */
+
+.navbar { position: relative; display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; background: var(--p-surface); flex: none; }
+.navbar h3 { position: absolute; left: 50%; transform: translateX(-50%);
+  font-size: 17px; font-weight: 700; letter-spacing: -.03em; white-space: nowrap; }
+.navbar .nb { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center;
+  color: var(--p-text); }
+.navbar .nb:active:not([disabled]) { background: var(--p-bg2); }
+.navbar .nb-r { margin-left: auto; }
+
+/* ── 하단 탭바 ────────────────────────────────────────────────────── */
+
+.tabbar { display: flex; align-items: flex-end; flex: none; background: var(--p-surface);
+  border-top: 1px solid var(--p-divider); padding-bottom: env(safe-area-inset-bottom); }
+.tabbar .tab { position: relative; flex: 1; display: flex; flex-direction: column;
+  align-items: center; gap: 5px; padding: 9px 0 9px; color: var(--p-sub); }
+.tabbar .tab .ic { width: 25px; height: 25px; stroke-width: 1.7; }
+.tabbar .tab .tl { font-size: 11.5px; font-weight: 600; letter-spacing: -.02em; }
+.tabbar .tab.on { color: var(--p-text); }
+.tabbar .tab.on .ic { color: var(--p-primary); stroke-width: 2; }
+.tabbar .tab:active:not(.on) { color: var(--p-body); }
+/* 가운데 솟은 QR 버튼 — 탭바 위로 올라와 흰 링으로 파낸 것처럼 보인다 */
+.tabbar .tab.center .tab-fab { width: 54px; height: 54px; border-radius: 50%;
+  background: var(--p-soft); color: var(--p-primary); display: grid; place-items: center;
+  margin: -26px 0 -2px; box-shadow: 0 0 0 6px var(--p-surface); }
+.tabbar .tab.center .tab-fab .ic { width: 28px; height: 28px; stroke-width: 2; }
+.tabbar .tab.center.on .tab-fab { background: var(--p-primary); color: #fff; }
+.tabbar .tab-badge { position: absolute; top: 4px; left: 50%; margin-left: 6px;
+  min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--p-danger);
+  color: #fff; font-size: 10.5px; font-weight: 800; font-style: normal;
+  display: grid; place-items: center; }
+
+/* ── 홈 ───────────────────────────────────────────────────────────── */
+
+.screen__scroll.flush { padding: 0; display: flex; flex-direction: column; }
+.screen__scroll.white { background: var(--p-surface); }
+.home-top { padding: 2px 20px 12px; }
+
+.bal-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 2px 16px; }
+.bal-row .lbl { font-size: 15px; font-weight: 600; color: var(--p-sub); }
+.bal-row .amt { margin-left: auto; font-size: 27px; font-weight: 800; letter-spacing: -.035em; }
+.bal-row .amt small { font-size: 20px; font-weight: 800; margin-left: 3px; }
+.bal-row .bal-chev { color: var(--p-off); width: 22px; height: 22px; }
+
+/* 상품권 카드 — 실제 앱의 지자체 카드 이미지 자리 */
+.vcard { position: relative; display: flex; flex-direction: column; width: 100%;
+  text-align: left; color: #fff;
+  border-radius: 16px; overflow: hidden; aspect-ratio: 1.86 / 1;
+  background: linear-gradient(135deg, #6E5CE6 0%, #8071F2 52%, #5B4BD1 100%);
+  box-shadow: 0 8px 20px rgba(84, 68, 200, .26); }
+.vcard.merchant { background: linear-gradient(135deg, #2E8BEE 0%, #3182F6 52%, #1B64DA 100%);
+  box-shadow: 0 8px 20px rgba(49, 130, 246, .26); }
+.vcard::before { content: ""; position: absolute; inset: 0;
+  background: repeating-linear-gradient(118deg, rgba(255,255,255,.075) 0 22px, transparent 22px 58px); }
+.vcard .vc-body { position: relative; flex: 1; min-height: 0; padding: 18px 18px 0; }
+.vcard .vc-name { font-size: 14.5px; font-weight: 800; letter-spacing: -.02em; }
+.vcard .vc-lead { margin-top: 7px; font-size: 19.5px; font-weight: 800; line-height: 1.3;
+  letter-spacing: -.035em; color: rgba(255,255,255,.94); }
+.vcard .vc-emblem { position: absolute; right: 12px; top: 50%; transform: translateY(-62%);
+  font-size: 88px; font-weight: 800; line-height: 1; opacity: .13; }
+.vcard .vc-bar { flex: none; margin: 10px 13px 13px;
+  display: flex; align-items: center; gap: 9px; border-radius: 999px;
+  background: rgba(255,255,255,.18); padding: 9px 14px; }
+.vcard .vc-pill { font-size: 11px; font-weight: 700; background: rgba(255,255,255,.24);
+  border-radius: 999px; padding: 3px 9px; flex: none; }
+.vcard .vc-hint { font-size: 12px; font-weight: 600; }
+.vcard .vc-hint b { font-weight: 800; }
+.vcard:active { transform: scale(.995); }
+
+.vthumb { width: 92px; height: 58px; border-radius: 8px; flex: none; display: grid;
+  place-items: center; color: rgba(255,255,255,.35); font-size: 26px; font-weight: 800;
+  background: linear-gradient(135deg, #6E5CE6 0%, #8071F2 52%, #5B4BD1 100%); }
+.vthumb.merchant { background: linear-gradient(135deg, #2E8BEE 0%, #3182F6 52%, #1B64DA 100%); }
+.vthumb.sm { width: 58px; height: 37px; font-size: 17px; border-radius: 6px; }
+
+/* 흰 시트 + 8칸 퀵메뉴 */
+.sheet { flex: 1; background: var(--p-surface); border-radius: 22px 22px 0 0;
+  padding: 20px 10px 24px; }
+.qgrid { display: grid; grid-template-columns: repeat(4, 1fr); }
+.qtile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 12px 2px 14px; border-radius: 14px; }
+.qtile .qt-ic { width: 30px; height: 30px; stroke-width: 1.5; color: var(--p-body); }
+.qtile span { font-size: 12.5px; font-weight: 600; letter-spacing: -.03em; color: var(--p-text); }
+.qtile:active:not([disabled]) { background: var(--p-bg2); }
+.qtile .qt-badge { position: absolute; top: 8px; left: 50%; margin-left: 8px; min-width: 17px;
+  height: 17px; padding: 0 5px; border-radius: 9px; background: var(--p-danger); color: #fff;
+  font-size: 10.5px; font-weight: 800; font-style: normal; display: grid; place-items: center; }
+
+.pill-btn { width: 100%; margin-top: 12px; padding: 15px; border-radius: 12px;
+  border: 1px solid var(--p-line-2); background: var(--p-surface);
+  font-size: 14px; font-weight: 600; color: var(--p-sub); }
+
+/* ── 묶음 목록 ────────────────────────────────────────────────────── */
+
+.mgroup { background: var(--p-surface); border-radius: 16px; overflow: hidden; margin-bottom: 12px; }
+.mrow { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left;
+  padding: 17px 18px; }
+.mrow + .mrow { border-top: 1px solid var(--p-divider); }
+.mrow .mr-ic { width: 23px; height: 23px; stroke-width: 1.7; color: var(--p-text); }
+.mrow .mr-l { font-size: 15.5px; font-weight: 600; letter-spacing: -.03em; }
+.mrow .mr-note { margin-left: auto; font-size: 13px; font-weight: 600; }
+.mrow .mr-note.warn { color: var(--p-danger); }
+.mrow .mr-note.plain { color: var(--p-sub); }
+.mrow .mr-chev { margin-left: auto; color: var(--p-off); }
+.mrow .mr-note + .mr-chev { margin-left: 6px; }
+.mrow:active:not([disabled]) { background: var(--p-bg2); }
+
+/* 전체메뉴 맨 위의 상품권 선택 줄 — 상품권이 하나뿐이라 누를 수 없다 */
+.menu-card-wrap { flex: none; background: var(--p-surface); padding: 4px 16px 16px; }
+.menu-card { display: flex; align-items: center; gap: 14px; padding: 13px 16px;
+  border: 1px solid var(--p-line-2); border-radius: 14px; background: var(--p-surface); }
+.menu-card b { font-size: 16px; font-weight: 700; letter-spacing: -.03em; }
+.menu-card > .ic { margin-left: auto; color: var(--p-off); }
+
+.trirow { display: flex; border: 1px solid var(--p-line-2); border-radius: 12px;
+  background: var(--p-surface); overflow: hidden; }
+.trirow button { flex: 1; padding: 15px 4px; font-size: 13.5px; font-weight: 600;
+  color: var(--p-body); }
+.trirow button + button { border-left: 1px solid var(--p-line-2); }
+.trirow button:active:not([disabled]) { background: var(--p-bg2); }
+
+/* ── 밑줄 탭 · 월 이동 · 빈 목록 ──────────────────────────────────── */
+
+.utabs { display: flex; flex: none; background: var(--p-surface);
+  border-bottom: 1px solid var(--p-divider); overflow-x: auto; scrollbar-width: none; }
+.utabs::-webkit-scrollbar { display: none; }
+.utabs.fill .utab { flex: 1; }
+.utab { position: relative; flex: none; padding: 15px 18px 13px; font-size: 16px; font-weight: 700;
+  letter-spacing: -.03em; color: var(--p-sub); white-space: nowrap; }
+.utab.on { color: var(--p-primary); }
+.utab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px;
+  background: var(--p-primary); }
+
+.monthnav { display: flex; align-items: center; justify-content: center; gap: 20px;
+  padding: 16px 20px; background: var(--p-surface); flex: none; }
+.monthnav b { font-size: 16px; font-weight: 700; letter-spacing: -.03em; min-width: 104px;
+  text-align: center; }
+.monthnav button { width: 34px; height: 34px; border-radius: 10px; display: grid;
+  place-items: center; color: var(--p-text); }
+.monthnav button[disabled] { color: var(--p-off); }
+
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 20px; padding: 84px 20px; text-align: center; }
+.empty .ic { width: 64px; height: 64px; stroke-width: 1.5; color: var(--p-off); }
+.empty p { font-size: 15px; color: var(--p-sub); }
+
+/* ── 안내 띠 · 라벨줄 · 안내 카드 ─────────────────────────────────── */
+
+.alertbar { display: flex; align-items: center; gap: 9px; flex: none;
+  padding: 15px 20px; background: var(--p-bg2); font-size: 14px; font-weight: 600;
+  color: var(--p-body); }
+.alertbar .ab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alertbar.info > .ic { color: var(--p-primary); }
+.alertbar.warn { color: var(--p-danger); }
+.alertbar.warn > .ic { color: var(--p-danger); }
+.alertbar .ab-act { margin-left: auto; flex: none; font-size: 14px; font-weight: 700;
+  color: var(--p-text); }
+
+.krow { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 3px 0; font-size: 15px; }
+.krow .k { color: var(--p-body); font-weight: 600; }
+.krow .v { font-weight: 700; letter-spacing: -.02em; }
+
+.notecard { border: 1px solid var(--p-line-2); border-radius: 12px; padding: 18px; }
+.notecard.grey { border-color: transparent; background: var(--p-bg2); }
+.notecard h5 { font-size: 15px; font-weight: 800; color: var(--p-primary); margin: 0 0 10px;
+  letter-spacing: -.03em; }
+.notecard p { font-size: 13.5px; line-height: 1.65; color: var(--p-body); }
+.notecard ul { margin: 0; padding-left: 16px; }
+.notecard li { font-size: 13.5px; line-height: 1.6; color: var(--p-body); margin-top: 7px; }
+.notecard li::marker { color: var(--p-off); }
+
+.hello { flex: none; background: var(--p-primary); color: #fff; padding: 24px 20px;
+  font-size: 19px; font-weight: 500; letter-spacing: -.03em; }
+.hello b { font-weight: 800; }
+
+.band { height: 10px; background: var(--p-bg); flex: none; }
+
+/* 금액 입력 (충전 화면) */
+.amt-input { width: 100%; padding: 19px 20px; border-radius: 14px; border: 1px solid var(--p-line-2);
+  background: var(--p-surface); color: var(--p-text); font-size: 19px; font-weight: 700;
+  letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.amt-input:focus { outline: none; border-color: var(--p-primary); }
+.amt-input::placeholder { color: var(--p-off); font-weight: 600; }
+.addrow { display: flex; gap: 10px; margin-top: 10px; }
+.addbtn { flex: 1; padding: 13px 0; border-radius: 8px; background: #7E8894; color: #fff;
+  font-size: 13.5px; font-weight: 700; letter-spacing: -.02em; }
+.addbtn:active { background: #6B7684; }
+.addbtn[disabled] { background: var(--p-line-2); color: var(--p-off); }
+
+/* 지갑 상세 머리 */
+.wdhead { display: flex; align-items: center; gap: 16px; padding: 20px; background: var(--p-surface); }
+.wdhead .wd-r { margin-left: auto; text-align: right; }
+.wdhead .wd-name { font-size: 16px; font-weight: 700; letter-spacing: -.03em; }
+.wdhead .wd-amt { font-size: 26px; font-weight: 800; letter-spacing: -.035em; margin-top: 2px; }
+.wdhead .wd-amt small { font-size: 19px; font-weight: 800; margin-left: 3px; }
+.wdrow { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 18px 20px; background: var(--p-surface); border-top: 1px solid var(--p-divider); }
+.wdrow b { font-size: 16px; font-weight: 700; letter-spacing: -.03em; }
+.wdrow .wd-link { margin-left: auto; display: inline-flex; align-items: center; gap: 2px;
+  font-size: 14px; font-weight: 600; color: var(--p-sub); }
+
+/* 목록을 시트 전체로 펼칠 때 (이용내역) */
+.list.flat { border-radius: 0; box-shadow: none; background: transparent; }
+.list.flat .li + .li { border-top: 1px solid var(--p-divider); }
+
+.btn-outline { width: 100%; padding: 17px; border-radius: 12px; background: var(--p-surface);
+  border: 1px solid var(--p-primary); color: var(--p-text); font-size: 16px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 
 /* ── 앱 헤더 ──────────────────────────────────────────────────────── */
 
@@ -232,7 +482,7 @@ svg.ic.thin { stroke-width: 1.6; }
   padding: 0 5px; border-radius: 9px; background: var(--p-danger); color: #fff; font-size: 11px;
   font-weight: 800; display: grid; place-items: center; }
 
-.manage-link { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 13px;
+.manage-link { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 12px 13px 4px;
   font-size: 13px; color: var(--p-sub); font-weight: 600; width: 100%; }
 
 .promo { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
@@ -272,8 +522,13 @@ svg.ic.thin { stroke-width: 1.6; }
 .li__ico { width: 38px; height: 38px; border-radius: 12px; flex: none; display: grid; place-items: center;
   font-size: 16px; background: var(--p-bg2); color: var(--p-sub); }
 .li__main { flex: 1; min-width: 0; }
-.li__main b { font-size: 14.5px; font-weight: 600; display: block; }
-.li__main span { font-size: 12px; color: var(--p-sub); }
+.li__main b { display: flex; align-items: center; gap: 2px; font-size: 14.5px; font-weight: 600; }
+.li__main b .li__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.li__main b .stag { flex: none; }
+/* 한 줄로 자른다 — 두 줄로 흐르면 금액과 어긋나 목록이 들쭉날쭉해진다.
+   제목 안의 .li__t까지 물들이지 않도록 직계 자식만 고른다 */
+.li__main > span { display: block; font-size: 12px; color: var(--p-sub);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .li__amt { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
 .li__amt.pos { color: var(--p-primary); }
 .li__chev { color: var(--p-sub); flex: none; margin-left: 2px; }
@@ -288,13 +543,6 @@ svg.ic.thin { stroke-width: 1.6; }
 .stag.ok { background: #E9F2FC; color: #1568C2; }
 .stag.no { background: #FDECEE; color: #C42A38; }
 .stag.done { background: #E3F5EA; color: #128149; }
-
-/* 수탁 구분 배지 */
-.cbadge { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
-  display: inline-flex; align-items: center; gap: 5px; }
-.cbadge .d { width: 6px; height: 6px; border-radius: 50%; }
-.cbadge.cust { background: #FBF0DA; color: #A96D0A; } .cbadge.cust .d { background: #E08600; }
-.cbadge.noncust { background: #E3F5EA; color: #128149; } .cbadge.noncust .d { background: #17A55B; }
 
 /* ── 가맹점 요약 카드 ─────────────────────────────────────────────── */
 

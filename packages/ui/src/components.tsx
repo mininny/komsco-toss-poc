@@ -32,6 +32,12 @@ export const hhmm = (d: Date | string | number) =>
 export const ymd = (d: Date | string | number) =>
   new Date(d).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' });
 
+/** 목록 한 줄용 짧은 일시 — 이미 월로 걸러진 화면에서는 연도가 자리만 차지한다 */
+export const mdhm = (d: Date | string | number) => {
+  const t = new Date(d);
+  return `${t.getMonth() + 1}.${t.getDate()} ${hhmm(t)}`;
+};
+
 export interface NavItem {
   id: string;
   label: string;
@@ -173,8 +179,25 @@ export function AppBar({
   );
 }
 
-export const Scroll = ({ children, grow }: { children: ReactNode; grow?: boolean }) => (
-  <div className={`screen__scroll ${grow ? 'grow' : ''}`}>{children}</div>
+export const Scroll = ({
+  children,
+  grow,
+  flush,
+  white,
+}: {
+  children: ReactNode;
+  /** 스캐너처럼 남은 높이를 다 쓰는 화면 */
+  grow?: boolean;
+  /** 좌우 여백을 화면 코드가 직접 잡는다 (홈의 흰 시트처럼 폭을 다 쓰는 요소) */
+  flush?: boolean;
+  /** 회색 바탕 대신 흰 바탕 — 충전·이용내역처럼 시트가 화면 전체인 경우 */
+  white?: boolean;
+}) => (
+  <div
+    className={`screen__scroll ${grow ? 'grow' : ''} ${flush ? 'flush' : ''} ${white ? 'white' : ''}`}
+  >
+    {children}
+  </div>
 );
 
 export const Foot = ({ children }: { children: ReactNode }) => (
@@ -350,7 +373,8 @@ export function Li({
       <span className="li__ico">{icon}</span>
       <span className="li__main">
         <b>
-          {title}
+          {/* 제목만 줄이고 상태 태그는 그대로 둔다 — 태그가 아래로 밀리면 줄이 3줄이 된다 */}
+          <span className="li__t">{title}</span>
           {tag}
         </b>
         {sub && <span>{sub}</span>}
@@ -514,7 +538,7 @@ export function PersonaPicker({
         </button>
       )}
       <h2>{title}</h2>
-      <p className="lead">{lead ?? '데모 페르소나를 선택하세요'}</p>
+      <p className="lead">{lead ?? '계정을 선택하세요'}</p>
       {err && <div className="banner bad mb">{err}</div>}
       <div className="list">
         {personas.map((p) => (
@@ -677,8 +701,8 @@ function CreatePersona({
 
       <div style={{ marginTop: 22 }}>
         <Banner>
-          지갑 2개(수탁형 지자체지갑 · 개인지갑)가 생성되고, 지자체 컨트랙트에
-          실명확인이 등록됩니다{role === 'user' ? ` · 초기 자금이 지급됩니다` : ''}.
+          지갑 2개(Chak 지갑 · 개인지갑)가 생성되고, 실명확인이 등록됩니다
+          {role === 'user' ? ` · 초기 자금이 지급됩니다` : ''}.
         </Banner>
       </div>
 
@@ -737,7 +761,7 @@ export function StatusBadge({ status }: { status: string }) {
 
 /** 취소 분기 설명 (spec §5.1) */
 export const BRANCH_LABEL: Record<string, string> = {
-  S1: 'S1 · 정산 전 (풀 내부 역전송)',
+  S1: 'S1 · 정산 전 (내부 역전송)',
   S2: 'S2 · 정산 전 (토큰 역이동)',
   S3: 'S3 · 정산 후 (가맹점 mKRW 차감)',
   S4: 'S4 · 출금 완료 (처리 불가)',

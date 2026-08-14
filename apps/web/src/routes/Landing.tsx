@@ -17,10 +17,10 @@ export function Landing() {
           <div className="brand__name">지역화폐 디지털화 PoC</div>
         </div>
 
-        {/* 데모 계정 — 로그아웃하면 현관(DemoGate)으로 돌아간다 */}
+        {/* 로그인한 계정 — 로그아웃하면 현관(DemoGate)으로 돌아간다 */}
         <div className="gate-chip">
           <Ic n="user" className="ic sm" />
-          <b>{getGateUser() ?? '데모 계정'}</b>
+          <b>{getGateUser() ?? '계정'}</b>
           <button
             className="mini-btn"
             onClick={() => {

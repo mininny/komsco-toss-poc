@@ -1,11 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  PhoneShell, Screen, AppBar, Scroll, Foot, FieldCard, FRow, Banner, Keypad, applyKey,
+  PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner,
   Success, RR, Li, Won, Ic, Qr, PersonaPicker, ExplorerLink, StatusBadge, BRANCH_LABEL,
   statusLabel,
+  AppHeader, HeadIcon, NavBar, TabBar, Sheet, BalanceRow, VoucherCard, VoucherThumb,
+  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, KRow, NoteCard, Hello,
+  Band, monthOf, thisMonth, type TabDef,
   api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
   useChime, useNow,
-  won, num, shortAddr, hhmm, ymd, type Persona,
+  won, num, shortAddr, hhmm, mdhm, type Persona,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
@@ -18,29 +21,43 @@ import { navigate } from '../App.tsx';
 const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
 
 /**
- * 가맹점 앱 — 시안의 화면 스택.
+ * 가맹점 앱 — 사용자 앱과 같은 chak 셸(ref-images/) 위에 가맹점 기능을 얹었다.
  *
- *   홈 ─┬─ 결제 받기(금액 → QR 표시)
- *       ├─ 환불 승인(목록 → 상세 → 승인/반려 → 완료)
- *       ├─ 스왑·출금(전환 / 출금 → 완료)
- *       └─ 매출내역
+ *   탭바   홈 · 환불승인 · 결제받기(QR) · 매출내역 · 전체메뉴
+ *   홈     오늘 매출 → 정산 카드 → 흰 시트의 퀵메뉴
+ *   하위   스왑·출금 · 정산계좌 · 가맹점 정보
  *
- * 홈은 "오늘 얼마 들어왔나"와 "승인할 게 있나" 두 가지만 크게 보여준다.
- * 카운터에서 손님을 앞에 두고 보는 화면이라 그 이상은 방해가 된다.
+ * 카운터에서 손님을 앞에 두고 보는 화면이라 홈은 "오늘 얼마 들어왔나"와
+ * "승인할 게 있나" 두 가지를 가장 크게 둔다.
  */
 
 type Scr =
+  // 탭
   | { s: 'home' }
-  | { s: 'qr-amount' }
+  | { s: 'refunds' }
+  | { s: 'qr' }
+  | { s: 'sales' }
+  | { s: 'menu' }
+  // 결제 받기
   | { s: 'qr-show'; qr: any }
-  | { s: 'refund-list' }
+  // 환불 승인
   | { s: 'refund-detail'; id: string }
   | { s: 'refund-reject'; id: string }
   | { s: 'refund-done'; amount: string; branch: string | null; after: string }
   | { s: 'refund-rejected'; amount: string }
+  // 정산
   | { s: 'swap' }
   | { s: 'swap-done'; kind: 'redeem' | 'withdraw'; amount: string }
-  | { s: 'hist' };
+  | { s: 'accounts' }
+  | { s: 'mypage' };
+
+const TABS: TabDef[] = [
+  { id: 'home', label: '홈', icon: 'home' },
+  { id: 'refunds', label: '환불승인', icon: 'refund' },
+  { id: 'qr', label: '결제받기', icon: 'scan', center: true },
+  { id: 'sales', label: '매출내역', icon: 'receipt' },
+  { id: 'menu', label: '전체메뉴', icon: 'grid' },
+];
 
 export function MerchantApp() {
   const [me, setMe] = useState<Persona | null>(null);
@@ -85,11 +102,7 @@ export function MerchantApp() {
     setScr({ s: 'home' });
   };
 
-  const shell = (children: ReactNode) => (
-    <PhoneShell toasts={toasts}>
-      {children}
-    </PhoneShell>
-  );
+  const shell = (children: ReactNode) => <PhoneShell toasts={toasts}>{children}</PhoneShell>;
 
   if (booting) {
     return shell(
@@ -124,20 +137,13 @@ export function MerchantApp() {
     switch (scr.s) {
       case 'home':
         return (
-          <Home
-            me={me}
-            s={summary.data}
-            pending={list.length}
-            history={history.data}
-            go={go}
-            onLogout={logout}
-          />
+          <Home me={me} s={summary.data} pending={list.length} history={history.data} go={go} />
         );
-      case 'qr-amount':
-        return <QrAmount go={go} push={push} />;
+      case 'qr':
+        return <QrIssue go={go} push={push} />;
       case 'qr-show':
         return <QrShow qr={scr.qr} me={me} go={go} push={push} />;
-      case 'refund-list':
+      case 'refunds':
         return <RefundList list={list} history={history.data} go={go} />;
       case 'refund-detail':
         return <RefundDetail c={req(scr.id)} s={summary.data} go={go} push={push} onDone={refreshAll} />;
@@ -151,159 +157,131 @@ export function MerchantApp() {
         return <Swap me={me} s={summary.data} go={go} push={push} onDone={refreshAll} />;
       case 'swap-done':
         return <SwapDone scr={scr} me={me} go={go} />;
-      case 'hist':
-        return <Hist history={history.data} go={go} />;
+      case 'sales':
+        return <Sales history={history.data} go={go} />;
+      case 'menu':
+        return <AllMenu pending={list.length} go={go} onLogout={logout} />;
+      case 'accounts':
+        return <Accounts me={me} s={summary.data} go={go} />;
+      case 'mypage':
+        return <MyPage me={me} s={summary.data} go={go} onLogout={logout} />;
     }
   })();
 
-  return shell(body);
+  const tabs = TABS.map((t) => (t.id === 'refunds' && list.length ? { ...t, badge: list.length } : t));
+
+  // 탭바는 홈에만 둔다 — 사용자 앱과 같은 규칙 (ref-images/)
+  return shell(
+    <>
+      {body}
+      {scr.s === 'home' && (
+        <TabBar tabs={tabs} active="home" onSelect={(id) => go({ s: id } as Scr)} />
+      )}
+    </>,
+  );
 }
 
 const isToday = (d: string) => new Date(d).toDateString() === new Date().toDateString();
 
 // ─── 홈 ────────────────────────────────────────────────────────────
 
-function Home({ me, s, pending, history, go, onLogout }: any) {
+function Home({ me, s, pending, history, go }: any) {
   const payments: any[] = history?.payments ?? [];
   const today = payments.filter((p) => isToday(p.createdAt));
   const sales = today.reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n);
-  const refunded = today.reduce((a: bigint, p: any) => a + BigInt(p.cancelledAmount ?? '0'), 0n);
   const refundCount = today.filter((p) => BigInt(p.cancelledAmount ?? '0') > 0n).length;
 
   return (
     <Screen>
-      <div className="phead">
-        <span className="chak">
-          chak
-          <svg viewBox="0 0 9 13">
-            <path d="M2 2l5 4.5L2 11" />
-          </svg>
-        </span>
-        <span className="store-switch">
-          <b>{me.name}</b>
-        </span>
-        <span className="hicons">
-          <button onClick={() => go({ s: 'refund-list' })} aria-label="알림">
-            <Ic n="bell" className={`ic thin bell ${pending ? 'on' : ''}`} />
-          </button>
-          <button onClick={onLogout} aria-label="로그아웃" title="로그아웃">
-            <Ic n="logout" className="ic thin" />
-          </button>
-          {leaveApp() && (
-            <button onClick={leaveApp()} aria-label="앱 선택으로" title="앱 선택으로">
-              <Ic n="back" className="ic thin" />
-            </button>
-          )}
-        </span>
-      </div>
+      <AppHeader lead={<span className="store-name">{me.name}</span>}>
+        <HeadIcon
+          n="bell"
+          label="환불 승인 요청"
+          dot={pending > 0}
+          onClick={() => go({ s: 'refunds' })}
+        />
+        <HeadIcon n="user" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
+      </AppHeader>
 
-      <Scroll>
-        <div className="daterange">
-          <Ic n="calendar" className="ic sm" />
-          {ymd(new Date())}
-          <span className="dr-p">오늘</span>
-        </div>
-
-        <div className="mcard">
-          <div className="mcard__top">
-            <Ic n="store" className="mi" />
-            <b>오늘 받은 지역화폐</b>
-            <button className="more" onClick={() => go({ s: 'swap' })}>
-              스왑·출금 <Ic n="chevron" className="ic sm" />
-            </button>
-          </div>
-          <div className="mcard__amt tnum">
+      <Scroll flush>
+        <div className="home-top">
+          <BalanceRow label="오늘 매출" onClick={() => go({ s: 'sales' })}>
             <Won v={sales} />
-          </div>
-          <div className="mcard__chips">
-            <div className="mchip pos">
-              <span>결제</span>
-              <span>
-                <b>{today.length}</b>건
+          </BalanceRow>
+
+          <VoucherCard
+            tone="merchant"
+            name="정산 지갑"
+            lead={
+              <>
+                미정산 지역화폐
+                <br />
+                {won(s?.unsettledLct)}
+              </>
+            }
+            badge="스왑·출금"
+            hint={
+              <>
+                결제 <b>{today.length}건</b> · 환불 <b>{refundCount}건</b> · 오늘
+              </>
+            }
+            onClick={() => go({ s: 'swap' })}
+          />
+
+          {pending > 0 && (
+            <button className="rf-banner wait" onClick={() => go({ s: 'refunds' })}>
+              <span className="rfi">
+                <Ic n="refund" className="ic sm" />
               </span>
-            </div>
-            <div className="mchip neg">
-              <span>환불</span>
               <span>
-                <b>{refundCount}</b>건
+                <b>환불 승인 대기 {pending}건</b>
+                <span>승인하면 즉시 차감·환급됩니다</span>
               </span>
-            </div>
-          </div>
-        </div>
-
-        {pending > 0 && (
-          <button className="rf-banner wait" onClick={() => go({ s: 'refund-list' })}>
-            <span className="rfi">
-              <Ic n="refund" className="ic sm" />
-            </span>
-            <span>
-              <b>환불 승인 대기 {pending}건</b>
-              <span>승인하면 즉시 차감·환급됩니다</span>
-            </span>
-            <Ic n="chevron" className="ic sm rf-chev" />
-          </button>
-        )}
-
-        <div className="mgrid" style={{ marginTop: 14 }}>
-          <button className="qm" onClick={() => go({ s: 'qr-amount' })}>
-            <Ic n="qr" className="qm-ic" />
-            <span>결제 받기</span>
-          </button>
-          <button className="qm" onClick={() => go({ s: 'refund-list' })}>
-            <Ic n="refund" className="qm-ic" />
-            <span>환불 승인</span>
-            {pending > 0 && <span className="qbadge">{pending}</span>}
-          </button>
-          <button className="qm" onClick={() => go({ s: 'swap' })}>
-            <Ic n="swap" className="qm-ic" />
-            <span>스왑·출금</span>
-          </button>
-          <button className="qm" onClick={() => go({ s: 'hist' })}>
-            <Ic n="receipt" className="qm-ic" />
-            <span>매출내역</span>
-          </button>
-        </div>
-
-        <FieldCard>
-          <FRow k="미정산 지역화폐">{won(s?.unsettledLct)}</FRow>
-          <FRow k="정산된 스테이블코인">{won(s?.settledMkrw)}</FRow>
-          {BigInt(s?.softHold ?? '0') > 0n && (
-            <FRow k="승인 대기로 보류">
-              <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
-            </FRow>
+              <Ic n="chevron" className="ic sm rf-chev" />
+            </button>
           )}
-          <FRow k="오늘 환불">{won(refunded)}</FRow>
-        </FieldCard>
 
-        <div className="sec-row">
-          <b>당일 수령 내역</b>
-          <span className="more">고객 정보는 비공개</span>
-        </div>
-        <div className="list">
-          {today.slice(0, 8).map((p) => (
-            <Li
-              key={p.id}
-              icon={<Ic n="coin" className="ic" />}
-              title={p.userName}
-              tag={
-                BigInt(p.cancelledAmount ?? '0') > 0n ? <span className="stag done">환불됨</span>
-                  : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
-                    : null
-              }
-              sub={`${hhmm(p.createdAt)} · ${statusLabel(p.status)}`}
-              amount={<>+{num(p.amount)}원</>}
-              tone="pos"
-            />
-          ))}
-          {!today.length && <div className="li__empty">오늘 받은 결제가 없습니다</div>}
+          <button className="manage-link" onClick={() => go({ s: 'accounts' })}>
+            <Ic n="wallet" className="ic sm" />
+            정산계좌 관리
+          </button>
         </div>
 
-        <div style={{ marginTop: 14 }}>
-          <Banner>
-            정산 지갑 <ExplorerLink href={me.explorer?.gov}>{shortAddr(me.gov)}</ExplorerLink> 을
-            익스플로러에서 열어도 결제 내역은 보이지 않습니다 — 매출은 풀 안에서 은닉됩니다.
-          </Banner>
-        </div>
+        <Sheet>
+          <TileGrid>
+            <Tile icon="scan" label="결제받기" onClick={() => go({ s: 'qr' })} />
+            <Tile icon="refund" label="환불승인" badge={pending} onClick={() => go({ s: 'refunds' })} />
+            <Tile icon="swap" label="스왑·출금" onClick={() => go({ s: 'swap' })} />
+            <Tile icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
+            <Tile icon="bank" label="정산계좌" onClick={() => go({ s: 'accounts' })} />
+            <Tile icon="store" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
+            <Tile icon="chart" label="매출 분석" />
+            <Tile icon="gear" label="환경설정" />
+          </TileGrid>
+
+          <div className="sec-row" style={{ margin: '18px 8px 10px' }}>
+            <b>당일 수령 내역</b>
+            <span className="more">고객 정보는 비공개</span>
+          </div>
+          <div className="list flat">
+            {today.slice(0, 8).map((p) => (
+              <Li
+                key={p.id}
+                icon={<Ic n="won" className="ic" />}
+                title={p.userName}
+                tag={
+                  BigInt(p.cancelledAmount ?? '0') > 0n ? <span className="stag done">환불됨</span>
+                    : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
+                      : null
+                }
+                sub={`${hhmm(p.createdAt)} · ${statusLabel(p.status)}`}
+                amount={<>+{num(p.amount)}원</>}
+                tone="pos"
+              />
+            ))}
+            {!today.length && <div className="li__empty">오늘 받은 결제가 없습니다</div>}
+          </div>
+        </Sheet>
       </Scroll>
     </Screen>
   );
@@ -311,7 +289,7 @@ function Home({ me, s, pending, history, go, onLogout }: any) {
 
 // ─── 결제 받기 (QR) ────────────────────────────────────────────────
 
-function QrAmount({ go, push }: any) {
+function QrIssue({ go, push }: any) {
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const gross = BigInt(amount || '0');
@@ -329,19 +307,40 @@ function QrAmount({ go, push }: any) {
 
   return (
     <Screen>
-      <AppBar title="결제 받기" onBack={() => go({ s: 'home' })} />
-      <div className="amt-display">
-        <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
-        <div className="hint">받을 금액을 입력하세요</div>
-      </div>
-      <div className="presets">
-        {[5000, 10000, 30000].map((v) => (
-          <button key={v} className="preset" onClick={() => setAmount(String(v))}>
-            {num(v)}원
-          </button>
-        ))}
-      </div>
-      <Keypad onKey={(k) => setAmount((a) => applyKey(a, k))} />
+      <NavBar title="결제받기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <Scroll white>
+        <div className="amt-display">
+          <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
+          <div className="hint">받을 금액을 입력하세요</div>
+        </div>
+        <input
+          className="amt-input"
+          inputMode="numeric"
+          aria-label="받을 금액"
+          placeholder="금액입력(원)"
+          value={gross > 0n ? num(gross) : ''}
+          onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
+        />
+        <div className="addrow">
+          {[1000, 5000, 10000].map((v) => (
+            <button key={v} className="addbtn" onClick={() => setAmount(String(gross + BigInt(v)))}>
+              +{num(v)}원
+            </button>
+          ))}
+        </div>
+        <p className="cnote center" style={{ margin: '12px 0 0' }}>
+          금액 클릭시 받을 금액에 증가됩니다.
+        </p>
+
+        <div style={{ marginTop: 20 }}>
+          <NoteCard tone="grey" title="QR 두 가지">
+            <ul>
+              <li>동적 QR — 금액이 담긴 1회용 QR입니다. 5분 뒤 만료됩니다.</li>
+              <li>정적 QR — 금액 없이 가게에 붙여 두고, 손님이 금액을 입력합니다.</li>
+            </ul>
+          </NoteCard>
+        </div>
+      </Scroll>
       <Foot>
         <div className="foot-row">
           <button className="btn-ghost" disabled={busy} onClick={() => void issue(false)}>
@@ -351,9 +350,6 @@ function QrAmount({ go, push }: any) {
             {busy ? <span className="spin" /> : '동적 QR 발급'}
           </button>
         </div>
-        <div className="cnote center" style={{ marginTop: 10 }}>
-          동적 QR은 5분 유효 · 1회용입니다. 정적 QR은 금액을 손님이 입력합니다.
-        </div>
       </Foot>
     </Screen>
   );
@@ -362,11 +358,18 @@ function QrAmount({ go, push }: any) {
 function QrShow({ qr, me, go, push }: any) {
   const now = useNow(1000);
   const left = qr.expiresAt ? Math.max(0, Math.floor((+new Date(qr.expiresAt) - now) / 1000)) : null;
-  const mmss = left === null ? null : `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+  const mmss =
+    left === null
+      ? null
+      : `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
 
   return (
     <Screen>
-      <AppBar title={qr.nonce ? '동적 QR' : '정적 QR'} onBack={() => go({ s: 'qr-amount' })} />
+      <NavBar
+        title={qr.nonce ? '동적 QR' : '정적 QR'}
+        onBack={() => go({ s: 'qr' })}
+        onHome={() => go({ s: 'home' })}
+      />
       <Scroll>
         <div className="showqr">
           <div className="qwrap">
@@ -389,8 +392,8 @@ function QrShow({ qr, me, go, push }: any) {
           </div>
           <div style={{ marginTop: 14 }}>
             <Banner>
-              이 QR에는 정산 지갑 주소와 결제 금액이 담깁니다. 손님이 스캔한 내용 그대로
-              서명하며, 서버 HMAC 서명이 위조를 막습니다.
+              이 QR에는 정산 지갑 주소와 결제 금액이 담깁니다. 손님이 스캔한 내용 그대로 서명하며,
+              서버 HMAC 서명이 위조를 막습니다.
             </Banner>
           </div>
         </div>
@@ -406,7 +409,7 @@ function QrShow({ qr, me, go, push }: any) {
           >
             페이로드 복사
           </button>
-          <button className="btn-block" onClick={() => go({ s: 'qr-amount' })}>
+          <button className="btn-block" onClick={() => go({ s: 'qr' })}>
             새 QR 발급
           </button>
         </div>
@@ -424,31 +427,34 @@ function RefundList({ list, history, go }: any) {
 
   return (
     <Screen>
-      <AppBar title="환불 승인" onBack={() => go({ s: 'home' })} />
-      <Scroll>
+      <NavBar title="환불승인" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <Scroll white>
         <div className="sec-row" style={{ marginTop: 6 }}>
           <b>승인 대기</b>
           <span className="more">{list.length}건</span>
         </div>
-        <div className="list">
-          {list.map((c: any) => (
-            <Li
-              key={c.id}
-              icon={<Ic n="refund" className="ic" />}
-              title={c.userName}
-              sub={`${hhmm(c.requestedAt)} 요청${c.reason ? ` · ${c.reason}` : ''}`}
-              amount={won(c.amount)}
-              onClick={() => go({ s: 'refund-detail', id: c.id })}
-            />
-          ))}
-          {!list.length && <div className="li__empty">승인 대기 중인 요청이 없습니다</div>}
-        </div>
+        {list.length ? (
+          <div className="list flat">
+            {list.map((c: any) => (
+              <Li
+                key={c.id}
+                icon={<Ic n="refund" className="ic" />}
+                title={c.userName}
+                sub={`${hhmm(c.requestedAt)} 요청${c.reason ? ` · ${c.reason}` : ''}`}
+                amount={won(c.amount)}
+                onClick={() => go({ s: 'refund-detail', id: c.id })}
+              />
+            ))}
+          </div>
+        ) : (
+          <Empty icon="refund" text="승인 대기 중인 요청이 없습니다." />
+        )}
 
         <div className="sec-row" style={{ marginTop: 18 }}>
           <b>처리 완료</b>
           <span className="more">오늘</span>
         </div>
-        <div className="list">
+        <div className="list flat">
           {doneToday.map((p: any) => (
             <Li
               key={p.id}
@@ -471,9 +477,9 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
   if (!c) {
     return (
       <Screen>
-        <AppBar title="환불 요청 상세" onBack={() => go({ s: 'refund-list' })} />
-        <Scroll>
-          <div className="li__empty">이미 처리된 요청입니다</div>
+        <NavBar title="환불 요청 상세" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
+        <Scroll white>
+          <Empty icon="check" text="이미 처리된 요청입니다." />
         </Scroll>
       </Screen>
     );
@@ -505,8 +511,8 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <AppBar title="환불 요청 상세" onBack={() => go({ s: 'refund-list' })} />
-      <Scroll>
+      <NavBar title="환불 요청 상세" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
+      <Scroll white>
         <div className="amt-display" style={{ padding: '12px 0 8px' }}>
           <div className="big tnum">{num(c.amount)}원</div>
           <div className="hint">고객이 요청한 환불 금액</div>
@@ -543,11 +549,7 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
       </Scroll>
       <Foot>
         <div className="foot-row">
-          <button
-            className="btn-ghost"
-            disabled={busy}
-            onClick={() => go({ s: 'refund-reject', id: c.id })}
-          >
+          <button className="btn-ghost" disabled={busy} onClick={() => go({ s: 'refund-reject', id: c.id })}>
             반려
           </button>
           <button className="btn-block danger" disabled={busy} onClick={approve}>
@@ -565,9 +567,9 @@ function RefundReject({ c, go, push, onDone }: any) {
   if (!c) {
     return (
       <Screen>
-        <AppBar title="요청 반려" onBack={() => go({ s: 'refund-list' })} />
-        <Scroll>
-          <div className="li__empty">이미 처리된 요청입니다</div>
+        <NavBar title="요청 반려" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
+        <Scroll white>
+          <Empty icon="check" text="이미 처리된 요청입니다." />
         </Scroll>
       </Screen>
     );
@@ -591,8 +593,12 @@ function RefundReject({ c, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <AppBar title="요청 반려" onBack={() => go({ s: 'refund-detail', id: c.id })} />
-      <Scroll>
+      <NavBar
+        title="요청 반려"
+        onBack={() => go({ s: 'refund-detail', id: c.id })}
+        onHome={() => go({ s: 'home' })}
+      />
+      <Scroll white>
         <FieldCard style={{ marginTop: 8 }}>
           <FRow k="요청 번호" mono>
             {String(c.id).slice(0, 8)}
@@ -693,32 +699,23 @@ function Swap({ me, s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <AppBar title="스왑·출금" onBack={() => go({ s: 'home' })} />
-      <Scroll>
-        <div className="qtabs">
-          <button
-            className={`qtab ${mode === 'redeem' ? 'on' : ''}`}
-            onClick={() => {
-              setMode('redeem');
-              setAmount('');
-            }}
-          >
-            스테이블코인 전환
-          </button>
-          <button
-            className={`qtab ${mode === 'withdraw' ? 'on' : ''}`}
-            onClick={() => {
-              setMode('withdraw');
-              setAmount('');
-            }}
-          >
-            개인지갑 출금
-          </button>
-        </div>
-
-        <div className="bal-line" style={{ paddingTop: 4 }}>
-          <span className="bl-lbl">{mode === 'redeem' ? '정산 가능' : '출금 가능'}</span>
-          <span className="bl-amt tnum">
+      <NavBar title="스왑·출금" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <UTabs
+        fill
+        tabs={[
+          { id: 'redeem', label: '스테이블코인 전환' },
+          { id: 'withdraw', label: '개인지갑 출금' },
+        ]}
+        value={mode}
+        onChange={(v) => {
+          setMode(v as 'redeem' | 'withdraw');
+          setAmount('');
+        }}
+      />
+      <Scroll white>
+        <div className="bal-row" style={{ paddingTop: 12 }}>
+          <span className="lbl">{mode === 'redeem' ? '정산 가능' : '출금 가능'}</span>
+          <span className="amt tnum">
             <Won v={cap} />
           </span>
         </div>
@@ -727,10 +724,6 @@ function Swap({ me, s, go, push, onDone }: any) {
           <div className="fc-head">
             <Ic n="card" className="ic sm" style={{ color: 'var(--p-sub)' }} />
             <span className="fh-name">정산 지갑 (수령 계좌)</span>
-            <span className="cbadge cust" style={{ marginLeft: 'auto' }}>
-              <span className="d" />
-              수탁형
-            </span>
           </div>
           <div className="frow">
             <span className="fk">{mode === 'redeem' ? '전환할 금액' : '출금할 금액'}</span>
@@ -738,6 +731,7 @@ function Swap({ me, s, go, push, onDone }: any) {
               className="fv-input tnum"
               type="number"
               inputMode="numeric"
+              aria-label={mode === 'redeem' ? '전환할 금액' : '출금할 금액'}
               placeholder="0"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
@@ -763,14 +757,7 @@ function Swap({ me, s, go, push, onDone }: any) {
           <div className="fc-head">
             <Ic n={mode === 'redeem' ? 'coin' : 'user'} className="ic sm" style={{ color: 'var(--p-sub)' }} />
             <span className="fh-name">
-              {mode === 'redeem' ? '정산 지갑 (스테이블코인)' : '개인지갑 (출금처)'}
-            </span>
-            <span
-              className={`cbadge ${mode === 'redeem' ? 'cust' : 'noncust'}`}
-              style={{ marginLeft: 'auto' }}
-            >
-              <span className="d" />
-              {mode === 'redeem' ? '수탁형' : '비수탁형'}
+              {mode === 'redeem' ? '정산 지갑 (스테이블코인)' : '연결 개인지갑 (출금처)'}
             </span>
           </div>
           <FRow k="받는 지갑" mono>
@@ -794,7 +781,11 @@ function Swap({ me, s, go, push, onDone }: any) {
           <button className="mini-btn" onClick={() => setAmount(String(cap))}>
             전액 {won(cap)}
           </button>
-          {amt > cap && <span className="cnote" style={{ color: 'var(--p-danger)' }}>가능 금액 초과</span>}
+          {amt > cap && (
+            <span className="cnote" style={{ color: 'var(--p-danger)' }}>
+              가능 금액 초과
+            </span>
+          )}
         </div>
         <button className="btn-block" disabled={busy || amt <= 0n || amt > cap} onClick={run}>
           {busy ? <span className="spin" /> : mode === 'redeem' ? '스테이블코인으로 전환' : '개인 지갑으로 출금'}
@@ -819,12 +810,7 @@ function SwapDone({ scr, me, go }: any) {
           </span>
         </RR>
         <RR k="자산 종류">원화 스테이블코인</RR>
-        <RR k="구분">
-          <span className={`cbadge ${redeem ? 'cust' : 'noncust'}`}>
-            <span className="d" />
-            {redeem ? '정산 지갑 · 수탁형' : '개인지갑 · 비수탁형'}
-          </span>
-        </RR>
+        <RR k="구분">{redeem ? '정산 지갑' : '연결 개인지갑'}</RR>
         <RR k="처리" total>
           온체인 확정
         </RR>
@@ -840,32 +826,242 @@ function SwapDone({ scr, me, go }: any) {
 
 // ─── 매출내역 ──────────────────────────────────────────────────────
 
-function Hist({ history, go }: any) {
+const SALES_TABS = [
+  { id: 'pay', label: '결제' },
+  { id: 'refund', label: '환불' },
+  { id: 'settle', label: '정산', off: true },
+  { id: 'tax', label: '세금계산서', off: true },
+];
+
+function Sales({ history, go }: any) {
+  const [tab, setTab] = useState('pay');
+  const [month, setMonth] = useState(thisMonth);
   const payments: any[] = history?.payments ?? [];
+
+  const rows = useMemo(() => {
+    const inMonth = payments.filter((p) => monthOf(p.createdAt) === month);
+    if (tab === 'refund') {
+      return inMonth
+        .filter((p) => BigInt(p.cancelledAmount ?? '0') > 0n || BigInt(p.pendingCancel ?? '0') > 0n)
+        .map((p) => (
+          <Li
+            key={p.id}
+            icon={<Ic n="refund" className="ic" />}
+            title={p.userName}
+            tag={
+              BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span> : null
+            }
+            sub={`${mdhm(p.createdAt)} · 원 결제 ${won(p.amount)}`}
+            amount={<>-{num(p.cancelledAmount ?? p.pendingCancel)}원</>}
+          />
+        ));
+    }
+    return inMonth.map((p) => (
+      <Li
+        key={p.id}
+        icon={<Ic n="won" className="ic" />}
+        title={p.userName}
+        tag={<StatusBadge status={p.status} />}
+        sub={
+          <>
+            {mdhm(p.createdAt)}
+            {BigInt(p.cancelledAmount ?? '0') > 0n && ` · 환불 ${won(p.cancelledAmount)}`}
+            {BigInt(p.pendingCancel ?? '0') > 0n && ` · 승인 대기 ${won(p.pendingCancel)}`}
+          </>
+        }
+        amount={<>+{num(p.amount)}원</>}
+        tone="pos"
+      />
+    ));
+  }, [tab, month, history]);
+
+  const total = useMemo(
+    () =>
+      payments
+        .filter((p) => monthOf(p.createdAt) === month)
+        .reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n),
+    [payments, month],
+  );
+
   return (
     <Screen>
-      <AppBar title="매출내역" onBack={() => go({ s: 'home' })} />
-      <Scroll>
-        <div className="list">
-          {payments.map((p) => (
-            <Li
-              key={p.id}
-              icon={<Ic n="coin" className="ic" />}
-              title={p.userName}
-              tag={<StatusBadge status={p.status} />}
-              sub={
-                <>
-                  {ymd(p.createdAt)} {hhmm(p.createdAt)}
-                  {BigInt(p.cancelledAmount ?? '0') > 0n && ` · 환불 ${won(p.cancelledAmount)}`}
-                  {BigInt(p.pendingCancel ?? '0') > 0n && ` · 승인 대기 ${won(p.pendingCancel)}`}
-                </>
-              }
-              amount={<>+{num(p.amount)}원</>}
-              tone="pos"
-            />
-          ))}
-          {!payments.length && <div className="li__empty">매출 내역이 없습니다</div>}
+      <NavBar title="매출내역" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <UTabs tabs={SALES_TABS} value={tab} onChange={setTab} />
+      <MonthNav value={month} onChange={setMonth} />
+      <Scroll white>
+        <div style={{ padding: '0 0 14px' }}>
+          <KRow k="이 달 결제 합계">{won(total)}</KRow>
         </div>
+        {rows.length ? (
+          <div className="list flat">{rows}</div>
+        ) : (
+          <Empty icon="receipt" text="매출 내역이 없습니다." />
+        )}
+      </Scroll>
+    </Screen>
+  );
+}
+
+// ─── 전체메뉴 ──────────────────────────────────────────────────────
+
+function AllMenu({ pending, go, onLogout }: any) {
+  const leave = leaveApp();
+  return (
+    <Screen>
+      <NavBar title="전체메뉴" onBack={() => go({ s: 'home' })} />
+      <div className="menu-card-wrap">
+        <div className="menu-card">
+          <VoucherThumb tone="merchant" />
+          <b>가맹점 정산 지갑</b>
+          <Ic n="chevronDown" className="ic" />
+        </div>
+      </div>
+
+      <Scroll>
+        <MenuGroup>
+          <MenuRow icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
+          <MenuRow
+            icon="refund"
+            label="환불승인"
+            note={pending ? `${pending}건 대기` : undefined}
+            onClick={() => go({ s: 'refunds' })}
+          />
+          <MenuRow icon="scan" label="결제받기" onClick={() => go({ s: 'qr' })} />
+          <MenuRow icon="swap" label="스왑·출금" onClick={() => go({ s: 'swap' })} />
+        </MenuGroup>
+
+        <MenuGroup>
+          <MenuRow icon="bank" label="정산계좌" onClick={() => go({ s: 'accounts' })} />
+          <MenuRow icon="user" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
+          <MenuRow icon="chart" label="매출 분석" />
+          <MenuRow icon="store" label="제휴몰 입점" />
+          <MenuRow icon="gift" label="쿠폰 발행" />
+          <MenuRow icon="gear" label="환경설정" />
+        </MenuGroup>
+
+        <TriRow
+          items={[
+            { label: '로그아웃', onClick: onLogout },
+            { label: '공지사항' },
+            { label: '고객센터' },
+          ]}
+        />
+        {leave && (
+          <button className="pill-btn" onClick={leave}>
+            앱 선택으로
+          </button>
+        )}
+      </Scroll>
+    </Screen>
+  );
+}
+
+// ─── 정산계좌 · 가맹점 정보 ────────────────────────────────────────
+
+function Accounts({ me, s, go }: any) {
+  return (
+    <Screen>
+      <NavBar title="정산계좌" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <div className="wdhead">
+        <VoucherThumb tone="merchant" />
+        <div className="wd-r">
+          <div className="wd-name">미정산 지역화폐</div>
+          <div className="wd-amt tnum">
+            <Won v={s?.unsettledLct} />
+          </div>
+        </div>
+      </div>
+      <button className="wdrow" onClick={() => go({ s: 'swap' })}>
+        <b>스왑·출금</b>
+        <span className="wd-link">
+          바로가기 <Ic n="chevron" className="ic sm" />
+        </span>
+      </button>
+      <Band />
+
+      <Scroll>
+        <FieldCard style={{ marginTop: 12 }}>
+          <div className="fc-head">
+            <Ic n="lock" className="ic sm" style={{ color: 'var(--p-sub)' }} />
+            <span className="fh-name">정산 지갑 (수령 계좌)</span>
+          </div>
+          <FRow k="주소" mono>
+            <ExplorerLink href={me.explorer?.gov}>{shortAddr(me.gov)}</ExplorerLink>
+          </FRow>
+          <FRow k="미정산 지역화폐">{won(s?.unsettledLct)}</FRow>
+          <FRow k="정산된 스테이블코인">{won(s?.settledMkrw)}</FRow>
+          {BigInt(s?.softHold ?? '0') > 0n && (
+            <FRow k="승인 대기로 보류">
+              <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
+            </FRow>
+          )}
+        </FieldCard>
+
+        <FieldCard style={{ marginTop: 12 }}>
+          <div className="fc-head">
+            <Ic n="user" className="ic sm" style={{ color: 'var(--p-sub)' }} />
+            <span className="fh-name">연결 개인지갑 (출금처)</span>
+          </div>
+          <FRow k="주소" mono>
+            <ExplorerLink href={me.explorer?.personal}>{shortAddr(me.personal)}</ExplorerLink>
+          </FRow>
+          <FRow k="출금 가능">{won(s?.withdrawable)}</FRow>
+        </FieldCard>
+
+        <div style={{ marginTop: 18 }}>
+          <button className="btn-outline" disabled>
+            <Ic n="plus" className="ic sm" />
+            정산계좌 추가
+          </button>
+        </div>
+        <p className="cnote center" style={{ marginTop: 12 }}>
+          가맹점 등록 시 정산 지갑과 개인지갑이 자동으로 연결됩니다. 은행 계좌 연동은 이 PoC의
+          범위 밖입니다.
+        </p>
+      </Scroll>
+    </Screen>
+  );
+}
+
+function MyPage({ me, s, go, onLogout }: any) {
+  const leave = leaveApp();
+  return (
+    <Screen>
+      <NavBar title="가맹점 정보" onBack={() => go({ s: 'home' })} rightIcon="gear" rightLabel="환경설정" />
+      <Hello name={me.name} />
+      <Scroll>
+        <MenuGroup>
+          <MenuRow icon="store" label="가맹점 정보 변경" />
+          <MenuRow
+            icon="wallet"
+            label="정산계좌"
+            note={won(s?.unsettledLct)}
+            noteTone="plain"
+            onClick={() => go({ s: 'accounts' })}
+          />
+          <MenuRow icon="swap" label="스왑·출금" onClick={() => go({ s: 'swap' })} />
+          <MenuRow icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
+          <MenuRow icon="lock" label="간편비밀번호 재설정" />
+          <MenuRow icon="monitor" label="PC로그인" />
+          <MenuRow icon="gear" label="환경설정" />
+        </MenuGroup>
+
+        <div style={{ marginBottom: 12 }}>
+          <Banner>
+            정산 지갑{' '}
+            <ExplorerLink href={me.explorer?.gov}>{shortAddr(me.gov)}</ExplorerLink> 을
+            익스플로러에서 열어도 결제 내역은 보이지 않습니다 — 매출은 비공개로 보관됩니다.
+          </Banner>
+        </div>
+
+        <button className="btn-ghost" onClick={onLogout}>
+          로그아웃
+        </button>
+        {leave && (
+          <button className="pill-btn" onClick={leave}>
+            앱 선택으로
+          </button>
+        )}
       </Scroll>
     </Screen>
   );
