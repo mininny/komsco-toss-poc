@@ -21,6 +21,23 @@ import { recordActivity } from '../realtime/activity.ts';
 /** 정상 왕복은 200ms 안팎, 가스 추정이 1초 남짓이다. 그보다 한참 느리면 기록한다 */
 const SLOW_RPC_MS = 3_000;
 
+/**
+ * "그런 메서드 없다"는 응답인가 (JSON-RPC -32601).
+ *
+ * viem이 확장 메서드를 찔러 보고 지원 여부를 학습하는 경로라, 이 실패는 고장이
+ * 아니다. 코드가 래핑된 원인 쪽에 붙어 오는 경우가 있어 양쪽을 다 본다.
+ */
+export function isUnsupportedMethod(error: unknown): boolean {
+  const codes: unknown[] = [];
+  for (let e: any = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    codes.push(e.code);
+    if (e.name === 'MethodNotSupportedRpcError' || e.name === 'MethodNotFoundRpcError') return true;
+  }
+  if (codes.includes(-32601)) return true;
+  const message = String((error as any)?.message ?? '').toLowerCase();
+  return message.includes('method not found') || message.includes('not supported');
+}
+
 const rpcTransport = () => {
   const base = http(config.chain.rpcUrl);
   return ((options: any) => {
@@ -46,11 +63,15 @@ const rpcTransport = () => {
           }
           return result;
         } catch (error) {
+          // 노드가 지원하지 않는 선택적 메서드는 경고가 아니다. viem은
+          // eth_fillTransaction 같은 확장을 클라이언트마다 한 번 찔러 보고 지원
+          // 여부를 기억하므로, 실패가 곧 정상적인 협상 과정이다. 이것을 경고로
+          // 남기면 시연 로그에 매 부팅마다 빨간 줄이 릴레이어 수만큼 찍힌다.
           recordActivity('contract', `RPC ${args.method} 호출 실패`, {
             chainId: config.chain.chainId,
             durationMs: Date.now() - started,
             error,
-          }, 'warn');
+          }, isUnsupportedMethod(error) ? 'debug' : 'warn');
           throw error;
         }
       },
