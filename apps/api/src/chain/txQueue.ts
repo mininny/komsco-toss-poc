@@ -11,7 +11,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { pool, q, q1, exec, withAdvisoryLock } from '../db/index.ts';
 import { ALL_ABIS, publicClient, RELAYERS, walletClients, type RelayerName } from './client.ts';
-import { awaitHead, confirmedHead, noteConfirmedBlock } from './head.ts';
+import { awaitHead, confirmedHead, confirmedHeadIsFresh, noteConfirmedBlock } from './head.ts';
 import { logger } from '../lib/logger.ts';
 import { recordActivity } from '../realtime/activity.ts';
 
@@ -306,9 +306,14 @@ async function preflight(
   const simulate = () => publicClient.call({ account, to: a.to, data: a.data, value: a.value });
   const estimate = () =>
     publicClient.estimateGas({ account, to: a.to, data: a.data, value: a.value });
+  const readHead = () => publicClient.getBlockNumber({ cacheTime: 0 });
 
-  // 먼저 그냥 본다. 대부분은 노드 시야가 이미 따라와 있어서 한 번에 통과하므로,
-  // 확인용 eth_blockNumber(왕복 1회, ~200ms)를 매번 선불로 낼 이유가 없다.
+  // 앞 단계가 방금 확정됐다면 노드 시야가 아직 그 블록을 못 봤을 수 있다. 실제로
+  // PB 예치는 자금 인수 receipt 직후에 이어지므로 매번 이 상황이다 — 실패를 맞고
+  // 재시도하는 것보다 200ms 기다리고 한 번에 통과하는 편이 빠르고, 로그도 조용하다.
+  // 워터마크가 오래됐으면(=한동안 확정이 없었으면) 확인하지 않는다.
+  if (confirmedHeadIsFresh()) await awaitHead(readHead, confirmedHead(), { timeoutMs: 2_000 });
+
   try {
     const [, gas, fees] = await Promise.all([simulate(), estimate(), currentFees()]);
     return { gas, ...fees };
@@ -316,10 +321,8 @@ async function preflight(
     const target = confirmedHead();
     if (target <= 0n) throw toChainRevert(first);
 
-    // 실패했을 때만 시야를 의심한다 — 방금 확정된 블록을 아직 못 본 뷰였을 수 있다
-    const reached = await awaitHead(() => publicClient.getBlockNumber({ cacheTime: 0 }), target, {
-      timeoutMs: 2_000,
-    });
+    // 위에서 기다리고도 실패했다면 다른 노드에 닿았을 수 있다 — 한 번 더 본다
+    const reached = await awaitHead(readHead, target, { timeoutMs: 2_000 });
     let hints: TxHints;
     try {
       const [, gas, fees] = await Promise.all([simulate(), estimate(), currentFees()]);

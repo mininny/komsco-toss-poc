@@ -16,17 +16,32 @@
  */
 
 let watermark = 0n;
+let watermarkAt = 0;
 
 /** 우리가 receipt로 확인한 가장 높은 블록 */
 export const confirmedHead = (): bigint => watermark;
 
-export function noteConfirmedBlock(blockNumber: bigint): void {
-  if (blockNumber > watermark) watermark = blockNumber;
+export function noteConfirmedBlock(blockNumber: bigint, now = Date.now()): void {
+  if (blockNumber > watermark) {
+    watermark = blockNumber;
+    watermarkAt = now;
+  }
 }
+
+/**
+ * 방금 무언가를 확정시켰는가.
+ *
+ * 앞 단계 트랜잭션이 막 확정된 직후의 조회만 노드 시야를 앞지를 수 있다. 몇 분
+ * 전에 갱신된 워터마크라면 노드는 이미 한참 지나쳤으므로 확인할 이유가 없다.
+ * 이 구분이 없으면 모든 트랜잭션이 불필요한 왕복을 한 번씩 더 낸다.
+ */
+export const confirmedHeadIsFresh = (withinMs = 3_000, now = Date.now()): boolean =>
+  watermark > 0n && now - watermarkAt < withinMs;
 
 /** 테스트 전용 — 모듈 전역 상태를 초기화한다 */
 export function resetHeadWatermark(): void {
   watermark = 0n;
+  watermarkAt = 0;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
