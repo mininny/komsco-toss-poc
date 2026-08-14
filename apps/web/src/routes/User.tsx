@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner, Chips, Timeline,
-  Success, RR, Li, Won, Ic, QrScanner, PersonaPicker, ExplorerLink, StatusBadge,
-  BRANCH_LABEL, FAILURE_GUIDE, statusLabel,
+  Success, RR, Li, Won, Ic, QrScanner, PersonaPicker, StatusBadge,
+  FAILURE_GUIDE, statusLabel,
   AppHeader, HeadIcon, NavBar, TabBar, Sheet, BalanceRow, VoucherCard, VoucherThumb,
   TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, AlertBar, KRow,
   NoteCard, Hello, Band, monthOf, thisMonth, type TabDef,
   api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
-  won, num, shortAddr, hhmm, ymd, mdhm, type Persona, type Step,
+  won, num, hhmm, ymd, mdhm, type Persona, type Step,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
@@ -181,7 +181,7 @@ export function UserApp() {
       case 'wallet':
         return <Wallet me={me} balance={balance.data} go={go} />;
       case 'accounts':
-        return <Accounts me={me} balance={balance.data} go={go} />;
+        return <Accounts balance={balance.data} go={go} />;
       case 'mypage':
         return <MyPage me={me} balance={balance.data} go={go} onLogout={logout} />;
       case 'guide':
@@ -354,14 +354,14 @@ function Charge({ me, balance, go }: any) {
     <Screen>
       <NavBar title="충전하기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       {/* 실제 앱의 '계좌등록 후 설정 가능합니다' 자리 — 우리는 계정을 만들 때
-          개인지갑이 이미 연결되므로, 그 계좌를 그대로 보여 준다 */}
+          계좌가 이미 연결되므로, 그 계좌를 그대로 보여 준다 */}
       <AlertBar icon="bank" action="계좌관리" onAction={() => go({ s: 'accounts' })}>
-        연결 계좌 · 개인지갑 <span className="mono">{shortAddr(me.personal)}</span>
+        연결 계좌에서 충전됩니다
       </AlertBar>
 
       <Scroll white>
         <div style={{ padding: '18px 0 16px' }}>
-          <KRow k="보유 지역화폐">{won(balance?.lct)}</KRow>
+          <KRow k="보유 상품권">{won(balance?.lct)}</KRow>
           <KRow k="연결 계좌 잔액">{won(balance?.mkrwPersonal)}</KRow>
         </div>
 
@@ -413,10 +413,10 @@ function Charge({ me, balance, go }: any) {
         <div style={{ marginTop: 14 }}>
           <NoteCard tone="grey" title="이용안내">
             <ul>
-              <li>충전은 연결 계좌(개인지갑)의 원화 스테이블코인을 소각해 이뤄집니다.</li>
-              <li>충전된 지역화폐는 지자체 컨트랙트가 담보로 보관합니다.</li>
-              <li>지역화폐는 개인지갑으로 나올 수 없습니다.</li>
-              <li>충전 즉시 비공개로 보관되어 잔액이 외부에 드러나지 않습니다.</li>
+              <li>연결 계좌에서 결제되고, 충전 금액이 상품권 잔액에 바로 더해집니다.</li>
+              <li>충전 금액의 일부는 지자체가 지원합니다.</li>
+              <li>상품권 잔액은 가맹점 결제에만 쓸 수 있고, 계좌로 되돌릴 수 없습니다.</li>
+              <li>이용 내역은 나와 가맹점만 볼 수 있습니다.</li>
             </ul>
           </NoteCard>
         </div>
@@ -464,7 +464,7 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
       <Scroll white>
         <div className="amt-display">
           <div className="big tnum">{num(gross)}원</div>
-          <div className="hint">충전할 지역화폐</div>
+          <div className="hint">충전할 상품권</div>
         </div>
         <FieldCard>
           <FRow k="내가 내는 금액 (연결 계좌)">
@@ -475,14 +475,13 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
               {preview ? `+${won(preview.subsidyAmount)}` : '-'}
             </span>
           </FRow>
-          <FRow k="충전 후 보유 지역화폐">
+          <FRow k="충전 후 보유 상품권">
             <span className="tnum">{won(after)}</span>
           </FRow>
         </FieldCard>
         <div style={{ marginTop: 14 }}>
           <Banner>
-            개인지갑의 원화 스테이블코인이 같은 금액의 지역화폐로 바뀌어 Chak 지갑에
-            들어옵니다. 충전된 지역화폐는 곧바로 비공개로 보관됩니다.
+            연결 계좌에서 결제 금액이 빠져나가고, 충전 금액이 상품권 잔액에 바로 더해집니다.
           </Banner>
         </div>
       </Scroll>
@@ -503,8 +502,7 @@ function ChargeDone({ charge, go }: any) {
         <RR k="할인 지원 (지자체)" em>
           +{won(charge.subsidyAmount)}
         </RR>
-        <RR k="보관 위치">Chak 지갑 · 비공개 보관</RR>
-        <RR k="사용 가능 지역화폐" total>
+        <RR k="충전된 상품권" total>
           {won(charge.grossAmount)}
         </RR>
       </Success>
@@ -574,7 +572,7 @@ function PayAmount({ scr, go, balance }: any) {
       <Scroll white>
         <div className="amt-display">
           <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
-          <div className="hint">{scr.merchantName} · 금액이 없는 정적 QR입니다</div>
+          <div className="hint">{scr.merchantName} · 결제할 금액을 입력하세요</div>
         </div>
         <input
           className="amt-input"
@@ -592,7 +590,7 @@ function PayAmount({ scr, go, balance }: any) {
           ))}
         </div>
         <div style={{ marginTop: 20 }}>
-          <KRow k="보유 지역화폐">{won(bal)}</KRow>
+          <KRow k="보유 상품권">{won(bal)}</KRow>
         </div>
       </Scroll>
       <Foot>
@@ -657,7 +655,7 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
           </div>
           <div>
             <b>{scr.merchantName}</b>
-            <span>등록 가맹점 · {scr.dynamic ? '동적 QR' : '정적 QR'}</span>
+            <span>등록 가맹점</span>
           </div>
         </div>
         <div className="amt-display" style={{ padding: '6px 0 10px' }}>
@@ -673,8 +671,7 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
         </FieldCard>
         <div style={{ marginTop: 12 }}>
           <Banner>
-            QR에 담긴 가맹점 지갑과 금액 그대로 서명합니다. 전송은 비공개로 처리되어
-            블록 익스플로러에는 남지 않습니다.
+            가맹점과 결제 금액을 확인한 뒤 결제하세요. 결제 내역은 나와 가맹점만 볼 수 있습니다.
           </Banner>
         </div>
       </Scroll>
@@ -697,7 +694,6 @@ function PayDone({ scr, go }: any) {
       >
         <RR k="가맹점">{scr.payment.merchantName}</RR>
         <RR k="처리 상태">{statusLabel(scr.payment.status)}</RR>
-        <RR k="기록 위치">비공개 전송</RR>
         <RR k="남은 잔액" total>
           {won(scr.balanceAfter)}
         </RR>
@@ -902,36 +898,28 @@ function Wallet({ me, balance, go }: any) {
           <>
             <FieldCard style={{ marginTop: 14 }}>
               <div className="fc-head">
-                <Ic n="lock" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-                <span className="fh-name">Chak 지갑</span>
+                <Ic n="wallet" className="ic sm" style={{ color: 'var(--p-sub)' }} />
+                <span className="fh-name">지역사랑상품권</span>
               </div>
-              <FRow k="주소" mono>
-                <ExplorerLink href={me.explorer?.gov}>{shortAddr(me.gov)}</ExplorerLink>
+              <FRow k="사용 가능 금액">{won(balance.lct)}</FRow>
+              <FRow k="쓸 수 있는 곳" sub>
+                등록 가맹점
               </FRow>
-              {/* 은닉분·공개분은 이 지갑 안에서 오가는 처리 단계일 뿐이라 나누지 않는다.
-                  둘의 합계를 지자체·감사자가 보는 곳은 운영 콘솔이다 */}
-              <FRow k="지역사랑상품권">{won(balance.lct)}</FRow>
             </FieldCard>
 
-            <div className="swap-arrow">
-              <div className="sa">
-                <Ic n="arrowDown" className="ic sm" />
-              </div>
-            </div>
-
-            <FieldCard>
+            <FieldCard style={{ marginTop: 12 }}>
               <div className="fc-head">
-                <Ic n="user" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-                <span className="fh-name">연결 개인지갑</span>
+                <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
+                <span className="fh-name">연결 계좌</span>
               </div>
-              <FRow k="주소" mono>
-                <ExplorerLink href={me.explorer?.personal}>{shortAddr(me.personal)}</ExplorerLink>
+              <FRow k="잔액">{won(balance.mkrwPersonal)}</FRow>
+              <FRow k="쓰임" sub>
+                상품권 충전
               </FRow>
-              <FRow k="원화 스테이블코인">{won(balance.mkrwPersonal)}</FRow>
             </FieldCard>
 
             <div style={{ marginTop: 14 }}>
-              <Banner>지역화폐는 개인지갑으로 나올 수 없습니다.</Banner>
+              <Banner>상품권 잔액은 연결 계좌로 되돌릴 수 없습니다.</Banner>
             </div>
           </>
         )}
@@ -942,31 +930,20 @@ function Wallet({ me, balance, go }: any) {
 
 // ─── 계좌관리 ──────────────────────────────────────────────────────
 
-function Accounts({ me, balance, go }: any) {
+function Accounts({ balance, go }: any) {
   return (
     <Screen>
       <NavBar title="계좌관리" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       <Scroll>
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
-            <Ic n="user" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">연결 개인지갑 (충전 출금 계좌)</span>
+            <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
+            <span className="fh-name">연결 계좌</span>
           </div>
-          <FRow k="주소" mono>
-            <ExplorerLink href={me.explorer?.personal}>{shortAddr(me.personal)}</ExplorerLink>
+          <FRow k="잔액">{won(balance?.mkrwPersonal)}</FRow>
+          <FRow k="쓰임" sub>
+            상품권 충전
           </FRow>
-          <FRow k="원화 스테이블코인">{won(balance?.mkrwPersonal)}</FRow>
-        </FieldCard>
-
-        <FieldCard style={{ marginTop: 12 }}>
-          <div className="fc-head">
-            <Ic n="lock" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">Chak 지갑 (상품권 보관)</span>
-          </div>
-          <FRow k="주소" mono>
-            <ExplorerLink href={me.explorer?.gov}>{shortAddr(me.gov)}</ExplorerLink>
-          </FRow>
-          <FRow k="지역화폐">{won(balance?.lct)}</FRow>
         </FieldCard>
 
         <div style={{ marginTop: 18 }}>
@@ -976,7 +953,7 @@ function Accounts({ me, balance, go }: any) {
           </button>
         </div>
         <p className="cnote center" style={{ marginTop: 12 }}>
-          계정을 만들 때 지갑 두 개가 자동으로 연결됩니다. 은행 계좌 연동은 이 PoC의 범위 밖입니다.
+          계정을 만들 때 계좌가 자동으로 연결됩니다.
         </p>
       </Scroll>
     </Screen>
@@ -1005,7 +982,7 @@ function MyPage({ me, balance, go, onLogout }: any) {
           <MenuRow
             icon="bank"
             label="계좌관리"
-            note="지갑 2개 연결됨"
+            note="1개 연결됨"
             noteTone="plain"
             onClick={() => go({ s: 'accounts' })}
           />
@@ -1040,34 +1017,33 @@ function Guide({ go }: any) {
         <div style={{ paddingTop: 14 }}>
           <NoteCard title="충전">
             <p>
-              연결 계좌(개인지갑)의 원화 스테이블코인을 소각하고, 같은 금액의 지역화폐를 지자체
-              컨트랙트가 담보로 보관합니다. 지자체 예산이 할인분을 보전하므로 실제로 내는 금액은
-              충전액보다 적습니다.
+              연결 계좌에서 결제하면 그 금액이 상품권 잔액으로 들어옵니다. 충전 금액의 일부는
+              지자체가 지원하므로, 실제로 내는 금액은 충전액보다 적습니다.
             </p>
           </NoteCard>
         </div>
         <div style={{ marginTop: 12 }}>
           <NoteCard title="QR 결제">
             <p>
-              가맹점 QR에 담긴 정산 지갑 주소와 금액 그대로 서명합니다. 전송은 비공개로 처리되어
-              블록 익스플로러에 남지 않고, 등록된 감사자만 평문으로 열람할 수 있습니다.
+              가맹점 QR을 스캔하고 금액을 확인한 뒤 결제하면 그 자리에서 끝납니다. 이용 내역은
+              나와 가맹점만 볼 수 있습니다.
             </p>
           </NoteCard>
         </div>
         <div style={{ marginTop: 12 }}>
           <NoteCard title="환불받기">
             <p>
-              결제 취소는 가맹점이 승인해야 최종 환불됩니다. 승인 즉시 가맹점 정산 잔액에서
-              차감되어 환급되며, 가맹점이 기한 내 응답하지 않으면 자동으로 실패 처리됩니다.
+              결제 취소는 가맹점이 승인해야 최종 환불됩니다. 승인하면 그 자리에서 환급되며,
+              가맹점이 기한 내 응답하지 않으면 자동으로 실패 처리됩니다.
             </p>
           </NoteCard>
         </div>
         <div style={{ marginTop: 12 }}>
-          <NoteCard tone="grey" title="지갑 구조">
+          <NoteCard tone="grey" title="상품권과 계좌">
             <ul>
-              <li>Chak 지갑 — 지역화폐를 보관합니다. 정책 규칙 안에서만 움직입니다.</li>
-              <li>연결 개인지갑 — 원화 스테이블코인을 보관하는 본인 지갑입니다.</li>
-              <li>지역화폐는 개인지갑으로 나올 수 없습니다.</li>
+              <li>지역사랑상품권 — 등록 가맹점에서 결제할 때 쓰는 잔액입니다.</li>
+              <li>연결 계좌 — 상품권을 충전할 때 쓰는 계좌입니다.</li>
+              <li>상품권 잔액은 연결 계좌로 되돌릴 수 없습니다.</li>
             </ul>
           </NoteCard>
         </div>
@@ -1204,12 +1180,6 @@ function Detail({ p, cancels, go }: any) {
           </>
         )}
 
-        <div style={{ marginTop: 14 }}>
-          <Banner>
-            이 결제는 비공개로 처리되어 블록 익스플로러에 나타나지 않습니다. 등록된
-            감사자만 평문으로 열람할 수 있습니다.
-          </Banner>
-        </div>
       </Scroll>
       {remaining > 0n && (
         <Foot>
@@ -1374,7 +1344,7 @@ function RefundStatus({ c, go }: any) {
     },
     {
       label: '환급 완료',
-      sub: done ? (BRANCH_LABEL[c.branch] ?? '') : '승인 즉시 자동 처리',
+      sub: done ? '환급 완료' : '승인 즉시 자동 처리',
       state: done ? 'done' : failed ? 'pend' : approved ? 'cur' : 'pend',
     },
   ];
@@ -1410,7 +1380,7 @@ function RefundStatus({ c, go }: any) {
             {FAILURE_GUIDE[c.failureCode] ?? '취소가 실패했습니다. 가맹점과 직접 협의해 주세요.'}
           </Banner>
         )}
-        {done && c.branch && <Banner>{BRANCH_LABEL[c.branch]} 경로로 처리되었습니다.</Banner>}
+        {done && <Banner>환불이 완료되어 상품권 잔액에 반영되었습니다.</Banner>}
       </Scroll>
       <Foot>
         <button className="btn-ghost" onClick={() => go({ s: 'home' })}>

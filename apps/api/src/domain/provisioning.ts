@@ -34,17 +34,17 @@ export interface StepView {
 
 /** 사용자 5단계 / 가맹점 4단계 — 화면에 그대로 표시된다 */
 const USER_STEPS: StepView[] = [
-  { key: 'wallets', label: '지갑 생성' },
+  { key: 'wallets', label: '계정 생성' },
   { key: 'kyc', label: '실명확인 등록' },
   { key: 'link', label: '결제 계좌 연결' },
-  { key: 'fund', label: '초기 자금 지급' },
-  { key: 'permits', label: '승인 서명' },
+  { key: 'fund', label: '초기 금액 지급' },
+  { key: 'permits', label: '결제 준비' },
 ];
 
 const MERCHANT_STEPS: StepView[] = [
-  { key: 'wallets', label: '지갑 생성' },
-  { key: 'registry', label: '가맹점 명부 등록' },
-  { key: 'permits', label: '승인 서명' },
+  { key: 'wallets', label: '계정 생성' },
+  { key: 'registry', label: '가맹점 등록' },
+  { key: 'permits', label: '정산 준비' },
 ];
 
 export const stepsFor = (role: 'user' | 'merchant') =>

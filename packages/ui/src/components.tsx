@@ -546,7 +546,7 @@ export function PersonaPicker({
             key={p.id}
             icon={<Ic n={role === 'merchant' ? 'store' : role === 'admin' ? 'shield' : 'user'} className="ic" />}
             title={p.name}
-            sub={<span className="mono">{shortAddr(p.gov)}</span>}
+            /* 이름만 보여 준다 — 지갑 주소는 쓰는 사람에게 뜻이 없다 */
             amount={busy === p.id ? <span className="spin dark" /> : undefined}
             onClick={async () => {
               setBusy(p.id);
@@ -573,7 +573,7 @@ export function PersonaPicker({
             <Li
               icon={<Ic n="plus" className="ic" />}
               title={role === 'merchant' ? '새 가맹점 만들기' : '새 계정 만들기'}
-              sub="지갑 생성부터 실명확인까지 바로 처리됩니다"
+              sub="이름만 넣으면 바로 시작할 수 있어요"
               onClick={() => setCreating(true)}
             />
           </div>
@@ -641,7 +641,7 @@ function CreatePersona({
     return (
       <div className="login">
         <h2>{name} 계정을 만드는 중</h2>
-        <p className="lead">지갑·명부·승인까지 온체인으로 처리합니다</p>
+        <p className="lead">계정 개설과 실명확인을 처리합니다</p>
         <Timeline steps={steps} />
         {job.status === 'failed' ? (
           <Banner tone="bad">
@@ -649,7 +649,7 @@ function CreatePersona({
           </Banner>
         ) : (
           <div className="cnote center">
-            {job.done} / {job.total} 단계 · 온체인 확정까지 몇 초 걸립니다
+            {job.done} / {job.total} 단계 · 몇 초 걸립니다
           </div>
         )}
       </div>
@@ -758,14 +758,6 @@ export const statusTone = (s: string): 'ok' | 'no' | 'wait' | 'done' =>
 export function StatusBadge({ status }: { status: string }) {
   return <span className={`stag ${statusTone(status)}`}>{statusLabel(status)}</span>;
 }
-
-/** 취소 분기 설명 (spec §5.1) */
-export const BRANCH_LABEL: Record<string, string> = {
-  S1: 'S1 · 정산 전 (내부 역전송)',
-  S2: 'S2 · 정산 전 (토큰 역이동)',
-  S3: 'S3 · 정산 후 (가맹점 mKRW 차감)',
-  S4: 'S4 · 출금 완료 (처리 불가)',
-};
 
 export const FAILURE_GUIDE: Record<string, string> = {
   MERCHANT_REJECTED: '가맹점이 취소를 거절했습니다. 가맹점과 직접 협의해 주세요.',
