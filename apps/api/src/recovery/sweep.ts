@@ -28,6 +28,30 @@ const RESUMERS: Record<string, (id: string) => Promise<void>> = {
   cancel_requests: resumeCancel,
 };
 
+/**
+ * 지금 재개 중인 항목.
+ *
+ * 스윕은 5초마다 도는데 재개 한 번이 그보다 오래 걸릴 수 있다(PB 완료를 기다리는
+ * 동안 수십 초). 그 사이 다음 스윕이 같은 행을 다시 집어 같은 작업이 여러 겹으로
+ * 쌓였다 — 한 충전에 '복구 재개'가 세 번 찍힌 이유다. 단계가 멱등이라 결과가
+ * 틀어지진 않지만, PB 호출과 RPC 조회를 헛되이 배로 늘린다.
+ *
+ * 행 단위로만 막는다. 스윕 자체를 직렬화하면 느린 행 하나가 나머지 복구를
+ * 전부 붙잡는다.
+ */
+const inFlight = new Set<string>();
+
+async function resumeOnce(key: string, run: () => Promise<void>): Promise<boolean> {
+  if (inFlight.has(key)) return false;
+  inFlight.add(key);
+  try {
+    await run();
+    return true;
+  } finally {
+    inFlight.delete(key);
+  }
+}
+
 const STALE_MS = 10_000;
 // 계정 생성은 온체인 트랜잭션이 3~5건이라 정상 소요가 더 길다. 진행 중인 작업을
 // 스윕이 가로채지 않도록 여유를 크게 준다.
@@ -46,9 +70,10 @@ export async function sweepOnce(): Promise<number> {
     );
     for (const r of rows) {
       try {
-        await resume(r.id);
-        resumed += 1;
-        logger.info({ table, id: r.id, from: r.status }, 'recovery resumed');
+        if (await resumeOnce(`${table}:${r.id}`, () => resume(r.id))) {
+          resumed += 1;
+          logger.info({ table, id: r.id, from: r.status }, 'recovery resumed');
+        }
       } catch (e) {
         logger.error({ err: e, table, id: r.id }, 'recovery failed');
       }
@@ -65,9 +90,10 @@ export async function sweepOnce(): Promise<number> {
   );
   for (const j of jobs) {
     try {
-      await resumeProvisioning(j.actor_id);
-      resumed += 1;
-      logger.info({ actorId: j.actor_id, from: j.status }, 'provisioning resumed');
+      if (await resumeOnce(`provisioning:${j.actor_id}`, () => resumeProvisioning(j.actor_id))) {
+        resumed += 1;
+        logger.info({ actorId: j.actor_id, from: j.status }, 'provisioning resumed');
+      }
     } catch (e) {
       logger.error({ err: e, actorId: j.actor_id }, 'provisioning resume failed');
     }
@@ -88,14 +114,16 @@ export async function sweepOnce(): Promise<number> {
   );
   for (const recovery of recoveries) {
     try {
-      await forceRecover(
-        recovery.from_addr,
-        recovery.to_addr,
-        BigInt(recovery.amount),
-        recovery.reason,
-        recovery.operation_key,
+      const ran = await resumeOnce(`recovery:${recovery.operation_key}`, () =>
+        forceRecover(
+          recovery.from_addr,
+          recovery.to_addr,
+          BigInt(recovery.amount),
+          recovery.reason,
+          recovery.operation_key,
+        ).then(() => {}),
       );
-      resumed += 1;
+      if (ran) resumed += 1;
     } catch (e) {
       logger.error({ err: e, from: recovery.from_addr }, 'force recovery resume failed');
     }

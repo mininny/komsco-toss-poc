@@ -11,6 +11,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { pool, q, q1, exec, withAdvisoryLock } from '../db/index.ts';
 import { ALL_ABIS, publicClient, RELAYERS, walletClients, type RelayerName } from './client.ts';
+import { awaitHead, confirmedHead, noteConfirmedBlock } from './head.ts';
 import { logger } from '../lib/logger.ts';
 import { recordActivity } from '../realtime/activity.ts';
 
@@ -179,11 +180,7 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
     } else {
       // 새 작업만 사전 시뮬레이션한다. 복구 중에는 이미 체인에 반영되어 같은
       // simulation이 RefAlreadyUsed로 실패할 수 있으므로 다시 돌리면 안 된다.
-      try {
-        await publicClient.call({ account, to: a.to, data: a.data, value: a.value });
-      } catch (e) {
-        throw toChainRevert(e);
-      }
+      await preflight(a, account);
       row = await reserveTransaction(a);
       recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 대기열 등록`, {
         operation: a.operationKey,
@@ -234,6 +231,8 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
     }
 
     const { hash, value } = receipt;
+    // 이 블록을 목격했다 — 다음 사전 시뮬레이션은 최소한 여기까지 반영된 뷰에서 돌아야 한다
+    noteConfirmedBlock(value.blockNumber);
     if (value.status === 'reverted') {
       await exec(
         `UPDATE chain_txs SET status='reverted', hash=$2, gas_used=$3, block_number=$4,
@@ -273,6 +272,42 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
       blockNumber: value.blockNumber,
     };
   });
+}
+
+/**
+ * 전송 전 사전 시뮬레이션.
+ *
+ * 앞 단계에서 확정된 트랜잭션에 기대는 호출이 많다(예: PB 예치는 바로 앞의
+ * transferFrom으로 릴레이어가 받은 잔액을 쓴다). 노드 시야가 그 블록에 아직
+ * 닿지 않았으면 멀쩡한 호출이 revert로 돌아오므로, 워터마크까지 기다린 뒤에 본다.
+ *
+ * 그래도 실패하면 한 번 더 본다. RPC 앞에 복제본이 여러 대면 첫 조회가 뒤처진
+ * 노드에 닿을 수 있기 때문이다. 진짜 revert는 두 번째에도 그대로 revert이므로
+ * 이 재시도가 실패를 숨기지 않는다 — 비용은 200ms뿐이다.
+ */
+async function preflight(a: EncodedSubmitArgs, account: (typeof RELAYERS)[RelayerName]): Promise<void> {
+  const target = confirmedHead();
+  const readHead = () => publicClient.getBlockNumber({ cacheTime: 0 });
+  const simulate = () => publicClient.call({ account, to: a.to, data: a.data, value: a.value });
+
+  await awaitHead(readHead, target);
+  try {
+    await simulate();
+    return;
+  } catch (first) {
+    if (target <= 0n) throw toChainRevert(first);
+    await new Promise((r) => setTimeout(r, 200));
+    await awaitHead(readHead, target, { timeoutMs: 1_000 });
+    try {
+      await simulate();
+    } catch {
+      throw toChainRevert(first);
+    }
+    recordActivity('contract', `${operationLabel(a.label)} 사전 시뮬레이션 재시도 후 통과`, {
+      operation: a.operationKey,
+      blockNumber: target,
+    }, 'debug');
+  }
 }
 
 async function reserveTransaction(a: EncodedSubmitArgs): Promise<TxRow> {
