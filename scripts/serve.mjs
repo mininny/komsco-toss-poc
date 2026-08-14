@@ -9,7 +9,7 @@
  *
  * 두 가지 모드가 있다.
  *
- *   통합   node scripts/serve.mjs            :8080 하나에서 /user /merchant /admin
+ *   통합   node scripts/serve.mjs            :8080 하나에서 /user /merchant /admin /stage
  *   분리   node scripts/serve.mjs --split    역할마다 오리진을 따로 연다
  *
  * 분리 모드에서는 같은 빌드를 세 서버가 공유하되, 각 서버가 /config.js로
@@ -164,7 +164,7 @@ function createApp(role) {
       return serveFile(res, filePath, { immutable: rel.startsWith('/assets/') });
     }
 
-    // SPA 폴백 — /user, /merchant, /admin 직접 접속도 index.html로 받는다
+    // SPA 폴백 — /user, /merchant, /admin, /stage 직접 접속도 index.html로 받는다
     return serveFile(res, join(ROOT, 'index.html'));
   });
 }
@@ -173,7 +173,7 @@ if (!SPLIT) {
   const port = Number(process.env.PORT ?? 8080);
   createApp(null).listen(port, '0.0.0.0', () => {
     console.log(`\n  지역사랑상품권 PoC`);
-    console.log(`  http://localhost:${port}        → /user  /merchant  /admin`);
+    console.log(`  http://localhost:${port}        → /user  /merchant  /admin  /stage`);
     console.log(`  /api → ${API_TARGET.origin}\n`);
     console.log(`  휴대폰에서 카메라 스캔까지 시연하려면 HTTPS가 필요합니다:`);
     console.log(`    cloudflared tunnel --url http://localhost:${port}\n`);

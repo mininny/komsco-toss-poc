@@ -3,13 +3,18 @@ import {
   PhoneShell, Screen, AppBar, Scroll, Foot, FieldCard, FRow, Banner, Chips, Timeline, Keypad,
   applyKey, Success, RR, Li, Won, Ic, QrScanner, PersonaPicker, ExplorerLink, StatusBadge,
   BRANCH_LABEL, FAILURE_GUIDE, statusLabel,
-  api, idem, clearAuth, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
+  api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, ymd, type Persona, type Step,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
-/** 역할 선택 화면으로 나가기. 오리진이 한 역할에 고정되면 돌아갈 곳이 없다 */
-const leaveApp = () => (pinnedRole() ? undefined : () => navigate('/'));
+/**
+ * 역할 선택 화면으로 나가기.
+ *
+ * 오리진이 한 역할에 고정된 배포에는 돌아갈 곳이 없고, 나란히 보기(/stage)의
+ * iframe 안에서는 눌러 봐야 프레임 안에서만 이동하므로 둘 다 감춘다.
+ */
+const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
 
 /**
  * 사용자 앱 — 시안(tmp-toss/index.html)의 화면 스택을 그대로 구현했다.

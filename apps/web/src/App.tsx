@@ -4,6 +4,7 @@ import {
   verifyGate, type Role,
 } from '@chak/ui';
 import { Landing } from './routes/Landing.tsx';
+import { Stage } from './routes/Stage.tsx';
 import { UserApp } from './routes/User.tsx';
 import { MerchantApp } from './routes/Merchant.tsx';
 import { AdminApp } from './routes/Admin.tsx';
@@ -75,6 +76,9 @@ export function App() {
   // (역할 선택 화면·역할 전환도 사라진다 — packages/ui/src/api.ts)
   const pinned = pinnedRole();
   const role = pinned ?? ROUTES[path];
+
+  // 나란히 보기는 역할이 아니라 세 앱을 얹는 틀이다 — 고정 오리진에서는 뜻이 없다
+  if (!pinned && path === '/stage') return <Stage />;
 
   // api()가 어느 역할의 토큰을 쓸지 렌더 전에 확정해야 한다.
   // (effect로 미루면 첫 요청이 이전 역할의 토큰으로 나간다)

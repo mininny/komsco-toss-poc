@@ -28,6 +28,15 @@ declare global {
 export const pinnedRole = (): Role | null =>
   (typeof window !== 'undefined' && window.__CHAK__?.role) || null;
 
+/**
+ * 나란히 보기(/stage)의 iframe 안에서 실행 중인가.
+ *
+ * 임베드된 앱은 '앱 선택으로' 같은 자기 자신을 벗어나는 조작을 감춘다 — 눌러 봐야
+ * iframe 안에서만 이동해 프레임 안에 랜딩이 뜨는 이상한 상태가 된다.
+ */
+export const embedded = (): boolean =>
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('embed');
+
 export const API_URL: string =
   (typeof window !== 'undefined' && window.__CHAK__?.apiUrl) ||
   (import.meta as any).env?.VITE_API_URL ||

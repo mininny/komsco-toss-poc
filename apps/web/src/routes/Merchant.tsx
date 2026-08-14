@@ -3,14 +3,19 @@ import {
   PhoneShell, Screen, AppBar, Scroll, Foot, FieldCard, FRow, Banner, Keypad, applyKey,
   Success, RR, Li, Won, Ic, Qr, PersonaPicker, ExplorerLink, StatusBadge, BRANCH_LABEL,
   statusLabel,
-  api, idem, clearAuth, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
+  api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
   useChime, useNow,
   won, num, shortAddr, hhmm, ymd, type Persona,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
-/** 역할 선택 화면으로 나가기. 오리진이 한 역할에 고정되면 돌아갈 곳이 없다 */
-const leaveApp = () => (pinnedRole() ? undefined : () => navigate('/'));
+/**
+ * 역할 선택 화면으로 나가기.
+ *
+ * 오리진이 한 역할에 고정된 배포에는 돌아갈 곳이 없고, 나란히 보기(/stage)의
+ * iframe 안에서는 눌러 봐야 프레임 안에서만 이동하므로 둘 다 감춘다.
+ */
+const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
 
 /**
  * 가맹점 앱 — 시안의 화면 스택.

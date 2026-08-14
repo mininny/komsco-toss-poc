@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AuditLock, ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
-  AUDIT_EXPIRED_EVENT, api, clearAudit, idem, clearAuth, getToken, hasAudit, pinnedRole,
+  AUDIT_EXPIRED_EVENT, api, clearAudit, idem, clearAuth, embedded, getToken, hasAudit, pinnedRole,
   restoreSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
-/** 역할 선택 화면으로 나가기. 오리진이 한 역할에 고정되면 돌아갈 곳이 없다 */
-const leaveApp = () => (pinnedRole() ? undefined : () => navigate('/'));
+/**
+ * 역할 선택 화면으로 나가기.
+ *
+ * 오리진이 한 역할에 고정된 배포에는 돌아갈 곳이 없고, 나란히 보기(/stage)의
+ * iframe 안에서는 눌러 봐야 프레임 안에서만 이동하므로 둘 다 감춘다.
+ */
+const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
 
 /**
  * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.

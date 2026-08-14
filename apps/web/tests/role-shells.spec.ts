@@ -171,7 +171,9 @@ test('landing offers the three roles without operational chrome', async ({ page 
   await page.goto('/');
   await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /가맹점 앱/ })).toBeVisible();
-  await expect(page.getByRole('link', { name: /운영자 콘솔/ })).toBeVisible();
+  // '나란히 보기' 카드 설명에도 '운영자 콘솔'이 들어가므로 시작 위치를 고정한다
+  await expect(page.getByRole('link', { name: /^운영자 콘솔/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /^나란히 보기/ })).toBeVisible();
 
   // 랜딩은 "어느 앱을 열 것인가"만 묻는다 — 홍보 문구도, 내부 상태도 두지 않는다
   await expect(page.locator('.landing__hero')).toHaveCount(0);
@@ -184,6 +186,29 @@ test('landing offers the three roles without operational chrome', async ({ page 
   await expect(page.locator('.topbar .brand__name')).toHaveText('지역화폐 디지털화 PoC');
   await expect(page.locator('.topbar .brand__mark')).toHaveCount(0);
   await expect(page.locator('.brand__sub')).toHaveCount(0);
+});
+
+test('side-by-side stage embeds user and merchant, and toggles the console', async ({ page }) => {
+  await page.goto('/stage');
+
+  // 두 앱은 iframe으로 얹는다 — 한 문서에 함께 두면 activeRole이 서로를 덮어쓴다
+  const phones = page.locator('iframe.stage-phone');
+  await expect(phones).toHaveCount(2);
+  await expect(phones.nth(0)).toHaveAttribute('src', '/user?embed=1');
+  await expect(phones.nth(1)).toHaveAttribute('src', '/merchant?embed=1');
+  await expect(phones.nth(0)).toHaveAttribute('allow', 'camera'); // QR 스캔
+
+  // 운영자 콘솔은 폭이 넓어 기본으로는 접어 둔다
+  await expect(page.locator('iframe.stage-console')).toHaveCount(0);
+  await page.getByRole('button', { name: '운영자 콘솔 보기' }).click();
+  await expect(page.locator('iframe.stage-console')).toHaveAttribute('src', '/admin?embed=1');
+  await page.getByRole('button', { name: '운영자 콘솔 닫기' }).click();
+  await expect(page.locator('iframe.stage-console')).toHaveCount(0);
+
+  // 임베드된 앱은 자기 자신을 벗어나는 버튼을 감춘다 (프레임 안에서만 이동하므로)
+  const user = page.frameLocator('iframe.stage-phone >> nth=0');
+  await expect(user.getByRole('heading', { name: '로그인' })).toBeVisible();
+  await expect(user.getByRole('button', { name: '앱 선택으로' })).toHaveCount(0);
 });
 
 test('each role app offers a way back to the role picker', async ({ page }) => {
