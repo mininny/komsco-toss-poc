@@ -43,14 +43,27 @@ export async function createCharge(actorId: string, gross: bigint, requestedId?:
   );
   const createdId = row!.id;
 
-  await resumeCharge(createdId).catch((e) => logger.error({ err: e, id: createdId }, 'charge failed'));
+  // 발행까지만 기다렸다가 응답한다. 이 시점에 이미 담보가 예치되고 LCT가
+  // 사용자 지자체 지갑에 들어와 있어 잔액(/me/balance = 은닉분 + 공개분)이
+  // 정확하다. 남은 은닉 예치는 같은 잔액을 풀 안으로 옮기는 일이라 사용자를
+  // 15초 넘게 스피너 앞에 세워 둘 이유가 없다.
+  await issueOnChain(createdId).catch((e) => logger.error({ err: e, id: createdId }, 'charge failed'));
 
   const out = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [createdId]);
+  void shieldCharge(createdId).catch((e) =>
+    logger.error({ err: e, id: createdId }, 'charge shield failed (sweeper will resume)'),
+  );
   return present(out!);
 }
 
 /** 단계별 재개 — 복구 스윕이 중단 지점부터 다시 부른다 (spec §8.5) */
 export async function resumeCharge(id: string): Promise<void> {
+  await issueOnChain(id);
+  await shieldCharge(id);
+}
+
+/** 1단계: 담보 예치 + LCT 발행 (created → chain_confirmed) */
+async function issueOnChain(id: string): Promise<void> {
   let c = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [id]);
   if (!c || ['completed', 'failed'].includes(c.status)) return;
   const actor = await loadActor(c.actor_id);
@@ -87,6 +100,14 @@ export async function resumeCharge(id: string): Promise<void> {
       }
     }
   }
+
+}
+
+/** 2단계: 은닉 예치 (chain_confirmed → completed). 응답을 붙잡지 않고 뒤에서 돈다 */
+async function shieldCharge(id: string): Promise<void> {
+  const c0 = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [id]);
+  if (!c0 || ['completed', 'failed'].includes(c0.status)) return;
+  const actor = await loadActor(c0.actor_id);
 
   const c2 = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [id]);
   if (c2?.status === 'chain_confirmed') {

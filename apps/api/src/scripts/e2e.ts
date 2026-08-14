@@ -82,6 +82,18 @@ async function assertI1(adminToken: string, label: string) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** 충전 완료(은닉 예치까지) 대기 — POST /charges는 발행 시점에 응답한다 */
+async function waitCharge(id: string, token: string, timeoutMs = 90_000): Promise<string> {
+  const t0 = Date.now();
+  let status = '';
+  while (Date.now() - t0 < timeoutMs) {
+    status = (await api(`/charges/${id}`, { token })).body?.status ?? status;
+    if (['completed', 'failed'].includes(status)) return status;
+    await sleep(400);
+  }
+  return `timeout(${status})`;
+}
+
 async function waitCancel(id: string, want: string[], timeoutMs = 30_000) {
   const t0 = Date.now();
   let last = '';
@@ -164,7 +176,12 @@ async function main() {
   check('충전 생성', charge.status === 201, JSON.stringify(charge.body));
   check('90/10 분해', charge.body.payerAmount === '90000' && charge.body.subsidyAmount === '10000',
     JSON.stringify(charge.body));
-  check('충전 완료', charge.body.status === 'completed', charge.body.status);
+
+  // 충전은 발행이 끝나면 응답하고 은닉 예치는 뒤에서 이어진다. 잔액은 그 시점에
+  // 이미 맞지만(공개분 + 은닉분), '은닉 상태'와 I3는 예치가 끝나야 성립하므로
+  // 검증 전에 완료를 기다린다.
+  const chargeStatus = await waitCharge(charge.body.id, u1);
+  check('충전 완료', chargeStatus === 'completed', chargeStatus);
 
   const balAfter = (await api('/me/balance', { token: u1 })).body;
   check(
@@ -183,6 +200,8 @@ async function main() {
   const c1 = await api('/charges', { method: 'POST', token: u1, body: { amount: '10000', idempotencyKey: dupKey } });
   const c2 = await api('/charges', { method: 'POST', token: u1, body: { amount: '10000', idempotencyKey: dupKey } });
   check('멱등성: 같은 키 재요청이 같은 id 반환', c1.body.id === c2.body.id, `${c1.body.id} vs ${c2.body.id}`);
+  // 다음 단계(결제)가 은닉 잔액을 쓰므로 이 충전의 예치도 끝나 있어야 한다
+  check('멱등 충전도 완료', (await waitCharge(c1.body.id, u1)) === 'completed');
 
   // ── 2. 결제 ──────────────────────────────────────────────────────
   console.log('\n[2] 결제 — QR 스캔, 풀 내부 은닉 전송');

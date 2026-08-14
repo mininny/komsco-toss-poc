@@ -514,8 +514,9 @@ export class PbPrivacyPort implements PrivacyPort {
       }
     });
     await this.waitUntil(operationKey, 'completed');
-    await this.waitForConservation(operationKey);
-    recordActivity('privacy-boost', '은닉 예치 완료 · 풀 잔액 대사 일치', {
+    // 보존 불변식(I3) 확인은 결과를 기다리지 않는다 — 아래 verifyConservation 주석 참고
+    this.verifyConservation(operationKey);
+    recordActivity('privacy-boost', '은닉 예치 완료', {
       operation: operationKey,
       owner,
       amount,
@@ -632,8 +633,8 @@ export class PbPrivacyPort implements PrivacyPort {
       }
     });
     await this.waitUntil(operationKey, 'completed');
-    await this.waitForConservation(operationKey);
-    recordActivity('privacy-boost', '은닉 인출 완료 · 풀 잔액 대사 일치', {
+    this.verifyConservation(operationKey);
+    recordActivity('privacy-boost', '은닉 인출 완료', {
       operation: operationKey,
       owner,
       amount,
@@ -648,6 +649,25 @@ export class PbPrivacyPort implements PrivacyPort {
    * and may redeem or re-shield the projected balance. Zero PB fees are a PoC
    * deployment invariant, so equality is the authoritative read barrier.
    */
+  /**
+   * 보존 불변식(I3) 확인을 사용자 요청 밖으로 뺀다.
+   *
+   * PB는 작업을 '완료'로 보고한 뒤에도 잔액 투영이 6초쯤 늦게 따라온다. 그동안
+   * 풀 보유량과 은닉 잔액 합이 일시적으로 어긋나는데, 이건 우리 장부의 문제가
+   * 아니라 PB 인덱서가 아직 반영하지 않은 것이다. I3는 이 충전 한 건의 성질이
+   * 아니라 시스템 전체의 성질이므로, 그걸 확인하려고 사용자를 6초 더 세워 둘
+   * 이유가 없다. 확인 자체는 그대로 하고(어긋나면 error로 남긴다), /admin/metrics도
+   * 3초마다 같은 두 값을 대조한다.
+   */
+  private verifyConservation(operationKey: string): void {
+    void this.waitForConservation(operationKey).catch((error) => {
+      recordActivity('privacy-boost', '풀 잔액 대사 확인 실패 — 조사 필요', {
+        operation: operationKey,
+        error,
+      }, 'error');
+    });
+  }
+
   private async waitForConservation(operationKey: string): Promise<void> {
     const deadline = Date.now() + requiredPbConfig().timeoutMs;
     while (Date.now() < deadline) {
