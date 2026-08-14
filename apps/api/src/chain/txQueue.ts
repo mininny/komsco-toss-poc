@@ -155,6 +155,8 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
     let row = a.operationKey
       ? await q1<TxRow>(`SELECT * FROM chain_txs WHERE operation_key=$1`, [a.operationKey])
       : null;
+    // 사전 시뮬레이션과 같이 구해 온 가스·수수료. 서명 단계에서 재조회를 없앤다.
+    let hints: TxHints | undefined;
 
     if (row) {
       if (
@@ -180,7 +182,7 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
     } else {
       // 새 작업만 사전 시뮬레이션한다. 복구 중에는 이미 체인에 반영되어 같은
       // simulation이 RefAlreadyUsed로 실패할 수 있으므로 다시 돌리면 안 된다.
-      await preflight(a, account);
+      hints = await preflight(a, account);
       row = await reserveTransaction(a);
       recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 대기열 등록`, {
         operation: a.operationKey,
@@ -197,7 +199,7 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
       [row.id],
     );
     if (attempts.length === 0) {
-      attempts = [await prepareAttempt(row, 1)];
+      attempts = [await prepareAttempt(row, 1, undefined, hints)];
     }
 
     for (const attempt of attempts) {
@@ -285,29 +287,78 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
  * 노드에 닿을 수 있기 때문이다. 진짜 revert는 두 번째에도 그대로 revert이므로
  * 이 재시도가 실패를 숨기지 않는다 — 비용은 200ms뿐이다.
  */
-async function preflight(a: EncodedSubmitArgs, account: (typeof RELAYERS)[RelayerName]): Promise<void> {
-  const target = confirmedHead();
-  const readHead = () => publicClient.getBlockNumber({ cacheTime: 0 });
-  const simulate = () => publicClient.call({ account, to: a.to, data: a.data, value: a.value });
+export interface TxHints {
+  gas: bigint;
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+}
 
-  await awaitHead(readHead, target);
+/**
+ * 전송 전 사전 점검 + 서명에 필요한 값 수집.
+ *
+ * 시뮬레이션(eth_call)·가스 추정·수수료 시세는 서로 독립이라 한꺼번에 보낸다.
+ * 순서대로 하면 왕복 3~4회(~1초)지만 병렬이면 가장 느린 하나(~0.4초)로 끝난다.
+ */
+async function preflight(
+  a: EncodedSubmitArgs,
+  account: (typeof RELAYERS)[RelayerName],
+): Promise<TxHints> {
+  const simulate = () => publicClient.call({ account, to: a.to, data: a.data, value: a.value });
+  const estimate = () =>
+    publicClient.estimateGas({ account, to: a.to, data: a.data, value: a.value });
+
+  // 먼저 그냥 본다. 대부분은 노드 시야가 이미 따라와 있어서 한 번에 통과하므로,
+  // 확인용 eth_blockNumber(왕복 1회, ~200ms)를 매번 선불로 낼 이유가 없다.
   try {
-    await simulate();
-    return;
+    const [, gas, fees] = await Promise.all([simulate(), estimate(), currentFees()]);
+    return { gas, ...fees };
   } catch (first) {
+    const target = confirmedHead();
     if (target <= 0n) throw toChainRevert(first);
-    await new Promise((r) => setTimeout(r, 200));
-    await awaitHead(readHead, target, { timeoutMs: 1_000 });
+
+    // 실패했을 때만 시야를 의심한다 — 방금 확정된 블록을 아직 못 본 뷰였을 수 있다
+    const reached = await awaitHead(() => publicClient.getBlockNumber({ cacheTime: 0 }), target, {
+      timeoutMs: 2_000,
+    });
+    let hints: TxHints;
     try {
-      await simulate();
+      const [, gas, fees] = await Promise.all([simulate(), estimate(), currentFees()]);
+      hints = { gas, ...fees };
     } catch {
-      throw toChainRevert(first);
+      throw toChainRevert(first); // 두 번째도 실패 = 진짜 revert
     }
     recordActivity('contract', `${operationLabel(a.label)} 사전 시뮬레이션 재시도 후 통과`, {
       operation: a.operationKey,
       blockNumber: target,
+      head: reached.head,
     }, 'debug');
+    return hints;
   }
+}
+
+/**
+ * 가스 수수료 시세 캐시.
+ *
+ * estimateFeesPerGas는 왕복 2회(블록 조회 + priority fee)로 ~390ms가 든다. 충전
+ * 한 건이 트랜잭션 3개를 연달아 내보내는데 그 사이 몇 초 만에 시세가 의미 있게
+ * 변하지 않으므로, 짧게 재사용해 두 번의 왕복을 아낀다.
+ *
+ * 시세가 급등해 저평가로 묶이는 경우는 기존 가스 인상 재전송 경로가 처리한다.
+ */
+const FEE_CACHE_MS = 3_000;
+let feeCache: { at: number; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | null = null;
+
+async function currentFees(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
+  if (feeCache && Date.now() - feeCache.at < FEE_CACHE_MS) {
+    return { maxFeePerGas: feeCache.maxFeePerGas, maxPriorityFeePerGas: feeCache.maxPriorityFeePerGas };
+  }
+  const fees = await publicClient.estimateFeesPerGas();
+  feeCache = {
+    at: Date.now(),
+    maxFeePerGas: fees.maxFeePerGas!,
+    maxPriorityFeePerGas: fees.maxPriorityFeePerGas!,
+  };
+  return { maxFeePerGas: feeCache.maxFeePerGas, maxPriorityFeePerGas: feeCache.maxPriorityFeePerGas };
 }
 
 async function reserveTransaction(a: EncodedSubmitArgs): Promise<TxRow> {
@@ -343,17 +394,33 @@ async function reserveTransaction(a: EncodedSubmitArgs): Promise<TxRow> {
   });
 }
 
-async function prepareAttempt(row: TxRow, attempt: number, replaces?: Hex): Promise<AttemptRow> {
+async function prepareAttempt(
+  row: TxRow,
+  attempt: number,
+  replaces?: Hex,
+  hints?: TxHints,
+): Promise<AttemptRow> {
   const account = RELAYERS[row.relayer];
   let raw: Hex;
   if (!replaces) {
+    // 값을 전부 채워 주면 viem은 조회 없이 서명 대상만 만든다(1ms). 비워 두면
+    // eth_fillTransaction·eth_chainId·블록·수수료·가스까지 왕복 5회(~1초)를 쓴다.
+    // chain을 null로 넘기면 체인 ID를 로컬에서 못 찾아 eth_chainId를 한 번 더 부른다.
+    const ready = hints ?? {
+      ...(await currentFees()),
+      gas: await publicClient.estimateGas({
+        account, to: row.to_addr, data: row.data, value: BigInt(row.value),
+      }),
+    };
     const request = await walletClients[row.relayer].prepareTransactionRequest({
       account,
-      chain: null,
       to: row.to_addr,
       data: row.data,
       value: BigInt(row.value),
       nonce: Number(row.nonce),
+      gas: ready.gas,
+      maxFeePerGas: ready.maxFeePerGas,
+      maxPriorityFeePerGas: ready.maxPriorityFeePerGas,
     });
     raw = (await account.signTransaction(request as any)) as Hex;
   } else {

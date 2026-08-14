@@ -72,6 +72,15 @@ export class PbPending extends Error {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 완료 확인 폴링 간격.
+ *
+ * 1초였을 때는 이미 끝난 작업을 평균 0.5초 늦게 알아챘다. PB 상태 조회는 PB
+ * 서버를 부르므로 무작정 줄이면 남의 서버를 두드리는 횟수만 늘어난다 —
+ * 체감(-0.5초)과 부하(2배) 사이에서 400ms로 잡았다.
+ */
+const POLL_MS = 400;
 const lower = (value: string) => value.toLowerCase();
 const refFor = (operationKey: string): PbRef => `pb:${operationKey}`;
 const opFromRef = (ref: PbRef) => {
@@ -654,7 +663,7 @@ export class PbPrivacyPort implements PrivacyPort {
         });
         return;
       }
-      await sleep(1_000);
+      await sleep(POLL_MS);
     }
     throw new PbPending(operationKey);
   }
@@ -724,7 +733,7 @@ export class PbPrivacyPort implements PrivacyPort {
       const op = await this.refreshOperation(operationKey);
       if (op.status === 'failed') throw new AppError('POLICY_BLOCKED', 409);
       if (op.status === 'completed' || (target === 'preconfirmed' && op.status === 'preconfirmed')) return;
-      await sleep(1_000);
+      await sleep(POLL_MS);
     }
     throw new PbPending(operationKey);
   }
