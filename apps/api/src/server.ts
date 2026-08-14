@@ -38,6 +38,14 @@ await app.register(cors, {
 });
 
 const requestStarted = new WeakMap<object, number>();
+
+/**
+ * 활동 로그에 남기지 않는 경로.
+ *
+ * 화면이 몇 초마다 스스로 부르는 조회들이다. 여기서 걸러 내지 않으면 초당 몇
+ * 줄씩 쌓여, 정작 보여 주려는 상태 전이·컨트랙트·PB 기록을 링 버퍼 밖으로
+ * 밀어낸다. 앱 3개를 나란히 띄우면(=/stage) 그 속도가 다시 3배가 된다.
+ */
 const quietPaths = new Set([
   '/health',
   '/admin/activity-feed',
@@ -46,6 +54,12 @@ const quietPaths = new Set([
   '/merchant/feed',
   '/admin/metrics',
   '/admin/snapshot',
+  // 화면 폴링 — 값만 다시 읽을 뿐 시스템에서 일어난 일이 아니다
+  '/me/balance',
+  '/me/history',
+  '/merchant/summary',
+  '/merchant/refund-approvals',
+  '/charges/preview',
 ]);
 
 app.addHook('onRequest', async (req) => {
@@ -53,6 +67,12 @@ app.addHook('onRequest', async (req) => {
 });
 
 app.addHook('onResponse', async (req, reply) => {
+  // CORS 사전 요청은 브라우저가 본 요청 직전에 던지는 프로토콜 질문이다. 인증
+  // 헤더도 실리지 않아 누가 무엇을 했는지 아무것도 남기지 못하고, 본 요청이
+  // 바로 뒤에 기록된다. 게다가 GET은 debug라 기본 화면에서 접히는데 OPTIONS는
+  // info로 잡혀 알맹이보다 더 크게 보였다.
+  if (req.method === 'OPTIONS') return;
+
   const path = req.url.split('?')[0] ?? req.url;
   if (quietPaths.has(path)) return;
   let actor: { actorId: string; role: string } | null = null;
