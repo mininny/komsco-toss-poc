@@ -18,6 +18,9 @@ import {
 import { config } from '../config.ts';
 import { recordActivity } from '../realtime/activity.ts';
 
+/** 정상 왕복은 200ms 안팎, 가스 추정이 1초 남짓이다. 그보다 한참 느리면 기록한다 */
+const SLOW_RPC_MS = 3_000;
+
 const rpcTransport = () => {
   const base = http(config.chain.rpcUrl);
   return ((options: any) => {
@@ -28,10 +31,19 @@ const rpcTransport = () => {
         const started = Date.now();
         try {
           const result = await transport.request(args, requestOptions);
-          recordActivity('contract', `RPC ${args.method}`, {
-            chainId: config.chain.chainId,
-            durationMs: Date.now() - started,
-          }, 'debug');
+          // 성공한 RPC를 한 건씩 남기지 않는다. 충전 한 번에 55줄이 쌓여 정작
+          // 보여 줘야 할 상태 전이·컨트랙트 기록을 링 버퍼 밖으로 밀어냈고,
+          // 상세 보기를 켜면 맥락 없는 eth_call만 줄줄이 흘렀다. 같은 내용은
+          // '트랜잭션 브로드캐스트/확정' 줄이 해시·가스·블록까지 담아 말해 준다.
+          //
+          // 다만 유난히 느린 호출은 그 자체가 신호이므로 남긴다.
+          const durationMs = Date.now() - started;
+          if (durationMs > SLOW_RPC_MS) {
+            recordActivity('contract', `RPC ${args.method} 응답 지연`, {
+              chainId: config.chain.chainId,
+              durationMs,
+            }, 'warn');
+          }
           return result;
         } catch (error) {
           recordActivity('contract', `RPC ${args.method} 호출 실패`, {
