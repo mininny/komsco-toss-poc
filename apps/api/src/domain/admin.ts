@@ -481,7 +481,10 @@ async function tryTransfer(from: Address, to: Address): Promise<void> {
  *   2) 온체인 흔적 — meta.chain_tx_id로 chain_txs를 이어 해시·블록·가스를 얹고
  *      익스플로러 링크까지 만들어 준다.
  */
-export async function eventHistory(limit = 60, before?: string) {
+export async function eventHistory(limit = 200, before?: string) {
+  // noUncheckedIndexedAccess 때문에 구조 분해로 꺼내면 undefined가 섞인다
+  const counted = await q1<{ total: string }>(`SELECT count(*)::text AS total FROM state_events`);
+  const total = Number(counted?.total ?? 0);
   const rows = await q<any>(
     `SELECT e.id::text AS id, e.entity_type, e.entity_id::text AS entity_id,
             e.from_status, e.to_status, e.created_at, e.meta,
@@ -511,7 +514,9 @@ export async function eventHistory(limit = 60, before?: string) {
     [Math.min(limit, 200), before ?? null],
   );
 
-  return rows.map((r) => ({
+  return {
+    total,
+    events: rows.map((r) => ({
     id: r.id,
     at: r.created_at,
     entity: r.entity_type,
@@ -530,7 +535,8 @@ export async function eventHistory(limit = 60, before?: string) {
           explorer: explorerTx(r.tx_hash),
         }
       : null,
-  }));
+    })),
+  };
 }
 
 export async function onchainSnapshot() {

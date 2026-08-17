@@ -39,16 +39,9 @@ export function AdminApp() {
 
   const metrics = usePoll<any>(() => api('/admin/metrics'), 3000, [me?.id]);
   const snapshot = usePoll<any[]>(() => api('/admin/snapshot'), 5000, [me?.id]);
-  const [events, setEvents] = useState<any[]>([]);
-
-  useSSE(
-    '/admin/feed',
-    (type, d) => {
-      setEvents((e) => [{ type, d, at: new Date() }, ...e].slice(0, 60));
-      void metrics.refresh();
-    },
-    !!me && !!getToken(),
-  );
+  // 피드는 게이지를 새로 읽는 신호로만 쓴다. 이벤트 목록은 이력 표가 서버에서
+  // 직접 읽으므로(EventTable) 여기서 쌓아 둘 이유가 없다.
+  useSSE('/admin/feed', () => void metrics.refresh(), !!me && !!getToken());
 
   const m = metrics.data;
   const nav: NavItem[] = [
@@ -92,7 +85,7 @@ export function AdminApp() {
 
   return shell(
     <>
-      {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} events={events} />}
+      {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} />}
       {tab === 'logs' && <LiveLogs enabled={tab === 'logs'} />}
       {tab === 'audit' && <Audit push={push} />}
       {tab === 'members' && (
@@ -115,36 +108,51 @@ export function AdminApp() {
 /**
  * 시스템 이벤트 이력.
  *
- * 실시간 피드는 화면을 연 뒤의 일만 보여 줘서, 새로고침하면 그전 흐름이 사라졌다.
- * 여기서는 서버에 남은 모든 사용자의 상태 전이를 그대로 읽어 표로 세운다 —
- * 시연 중간에 합류한 사람도 처음부터 훑을 수 있다.
+ * 실시간 피드가 아니다. 지금까지 이 시스템에서 일어난 모든 사용자의 상태 전이를
+ * 처음부터 보존해 둔 기록이고, 화면을 열 때 한 번 읽는다.
  *
- * refreshKey: 실시간 피드가 울릴 때마다 바뀌어 목록을 다시 읽게 한다.
+ * 스스로 갱신하지 않는 이유: 읽는 동안 표가 위에서부터 밀려 내려가면 방금 보던
+ * 줄을 잃는다. 이력은 훑고 짚는 화면이므로 가만히 있어야 한다. 새 사건을 보려면
+ * 새로고침을 누르거나, 흐르는 것을 보고 싶으면 '실시간 로그' 탭을 쓴다.
  */
-function EventTable({ refreshKey }: { refreshKey: number }) {
-  const [extra, setExtra] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
-  const feed = usePoll<any[]>(() => api('/admin/events?limit=60'), 0, [refreshKey]);
-  const rows = [...(feed.data ?? []), ...extra];
+function EventTable() {
+  const [rows, setRows] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [busy, setBusy] = useState(false);
 
-  const more = async () => {
-    const last = rows[rows.length - 1];
-    if (!last || loading) return;
-    setLoading(true);
+  const load = async (before?: string) => {
+    setBusy(true);
     try {
-      const next = await api<any[]>(`/admin/events?limit=60&before=${last.id}`);
-      setExtra((prev) => [...prev, ...next]);
+      const r = await api<{ total: number; events: any[] }>(
+        `/admin/events?limit=200${before ? `&before=${before}` : ''}`,
+      );
+      setTotal(r.total);
+      setRows((prev) => (before ? [...prev, ...r.events] : r.events));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
+  // 열 때 한 번만. 의존성이 비어 있는 것이 의도다 — 이 표는 흐르지 않는다.
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const shown = rows.length;
+
   return (
     <Panel
-      title="시스템 이벤트"
-      right={<span className="cnote">{rows.length}건 · 모든 사용자</span>}
-      note="상태 전이를 일어난 순서대로 보존합니다. 온체인 흔적이 있는 이벤트는 트랜잭션을 바로 열 수 있습니다."
+      title="시스템 이벤트 이력"
+      right={
+        <button className="mini-btn" disabled={busy} onClick={() => void load()}>
+          {busy ? '불러오는 중…' : '새로고침'}
+        </button>
+      }
+      note="지금까지 일어난 모든 사용자의 상태 전이입니다. 온체인 흔적이 있는 이벤트는 트랜잭션을 바로 열 수 있습니다."
     >
+      <div className="cnote" style={{ marginBottom: 10 }}>
+        전체 {num(total)}건 중 {num(shown)}건 표시
+      </div>
       <div className="tablescroll">
         <table className="ctable">
           <thead>
@@ -195,16 +203,18 @@ function EventTable({ refreshKey }: { refreshKey: number }) {
             ))}
             {!rows.length && (
               <tr>
-                <td colSpan={6} className="cnote">아직 기록된 이벤트가 없습니다</td>
+                <td colSpan={6} className="cnote">
+                  {busy ? '불러오는 중…' : '아직 기록된 이벤트가 없습니다'}
+                </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
-      {rows.length >= 60 && (
+      {shown < total && (
         <div style={{ marginTop: 12 }}>
-          <button className="mini-btn" disabled={loading} onClick={() => void more()}>
-            {loading ? '불러오는 중…' : '이전 이벤트 더 보기'}
+          <button className="mini-btn" disabled={busy} onClick={() => void load(rows[rows.length - 1]?.id)}>
+            {busy ? '불러오는 중…' : `이전 ${num(total - shown)}건 더 보기`}
           </button>
         </div>
       )}
@@ -530,7 +540,7 @@ function Gauge({ label, color, value, max }: { label: string; color: string; val
 
 // ─── 대시보드 ──────────────────────────────────────────────────────
 
-function Dash({ m, snapshot, events }: any) {
+function Dash({ m, snapshot }: any) {
   if (!m) return <div className="cnote">불러오는 중…</div>;
 
   const col = m.collateral;
@@ -683,7 +693,7 @@ function Dash({ m, snapshot, events }: any) {
         </div>
       </Panel>
 
-      <EventTable refreshKey={events.length} />
+      <EventTable />
 
     </section>
   );

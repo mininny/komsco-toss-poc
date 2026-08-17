@@ -503,7 +503,7 @@ app.get('/admin/events', async (req) => {
     z.object({ limit: z.coerce.number().int().positive().max(200).optional(), before: z.string().optional() }),
     req.query,
   );
-  return Admin.eventHistory(limit ?? 60, before);
+  return Admin.eventHistory(limit ?? 200, before);
 });
 
 app.get('/admin/snapshot', async (req) => {
