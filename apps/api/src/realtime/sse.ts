@@ -1,6 +1,7 @@
 import type { FastifyReply } from 'fastify';
 import type { SseEvent } from '@chak/shared';
 import { exec, q } from '../db/index.ts';
+import { sseHeaders } from './sseHeaders.ts';
 import { logger } from '../lib/logger.ts';
 
 /**
@@ -51,12 +52,7 @@ export async function subscribe(
   lastEventId?: string,
 ): Promise<void> {
   if (lastEventId && !/^\d+$/.test(lastEventId)) lastEventId = undefined;
-  reply.raw.writeHead(200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache, no-transform',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-  });
+  reply.raw.writeHead(200, sseHeaders(reply.request.headers.origin));
   reply.raw.write(': connected\n\n');
 
   // 먼저 구독 목록에 넣고 replay 중 들어오는 live 이벤트는 잠시 큐에 둔다.

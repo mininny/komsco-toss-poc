@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify';
+import { sseHeaders } from './sseHeaders.ts';
 
 export type ActivityLevel = 'debug' | 'info' | 'warn' | 'error';
 export type ActivitySource =
@@ -128,13 +129,8 @@ function fanout(entry: ActivityEntry): void {
  * transient reconnects useful; clients deduplicate on entry id.
  */
 export function subscribeActivity(reply: FastifyReply): void {
-  reply.raw.writeHead(200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache, no-transform',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no',
-    'Access-Control-Allow-Origin': '*',
-  });
+  // 와일드카드였다 — 허용 목록에 있는 오리진만 반사하도록 좁힌다
+  reply.raw.writeHead(200, sseHeaders(reply.request.headers.origin));
   reply.raw.write(': connected\n\n');
 
   subscribers.add(reply);
