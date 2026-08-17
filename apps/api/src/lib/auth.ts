@@ -21,6 +21,8 @@ export interface ActorWallets {
   status: string;
   personal: Address;
   gov: Address;
+  /** 계정 등록일 — 계좌관리 화면이 지갑 등록 시점으로 보여 준다 */
+  createdAt: string;
 }
 
 export function signToken(s: Session): string {
@@ -49,7 +51,7 @@ export function requireRole(req: FastifyRequest, ...roles: ActorRole[]): Session
 
 export async function loadActor(actorId: string): Promise<ActorWallets> {
   const r = await q1<any>(
-    `SELECT a.id, a.role, a.display_name, a.slug, a.region_code, a.business_code, a.status,
+    `SELECT a.id, a.role, a.display_name, a.slug, a.region_code, a.business_code, a.status, a.created_at,
             MAX(CASE WHEN w.kind='personal' THEN w.address END) AS personal,
             MAX(CASE WHEN w.kind='gov'      THEN w.address END) AS gov
      FROM actors a LEFT JOIN wallets w ON w.actor_id = a.id
@@ -68,5 +70,6 @@ export async function loadActor(actorId: string): Promise<ActorWallets> {
     status: r.status,
     personal: r.personal,
     gov: r.gov,
+    createdAt: r.created_at,
   };
 }

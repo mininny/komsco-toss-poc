@@ -24,7 +24,7 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
  *
  *   탭바   홈 · 충전하기 · QR 결제 · 이용내역 · 전체메뉴
  *   홈     보유금액 → 상품권 카드 → 흰 시트의 8칸 퀵메뉴
- *   하위   내 지갑 상세 · 계좌관리 · 마이페이지 · 이용안내 · 환불받기
+ *   하위   내 지갑 상세 · 계좌관리 · 마이페이지 · 환불받기
  *
  * 실제 앱에 있지만 이 PoC가 구현하지 않는 자리(선물하기·현금영수증·수당·제휴몰
  * …)는 지우지 않고 **누를 수 없게** 둔다. 화면 구조가 실제 앱과 같아야 무엇이
@@ -54,8 +54,7 @@ type Scr =
   // 그 밖
   | { s: 'wallet' }
   | { s: 'accounts' }
-  | { s: 'mypage' }
-  | { s: 'guide' };
+  | { s: 'mypage' };
 
 const TABS: TabDef[] = [
   { id: 'home', label: '홈', icon: 'home' },
@@ -80,7 +79,10 @@ const LIVE_CANCEL = ['pending_approval', 'approved', 'executing', 'post_shield']
 export function UserApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
-  const [scr, setScr] = useState<Scr>({ s: 'home' });
+  // 화면 스택. 뒤로는 '이전 화면'으로 돌아가야 한다 — 어디서 들어왔든 홈으로
+  // 보내면 전체메뉴에서 들어온 사용자에게는 뒤로가 동작하지 않는 것처럼 보인다.
+  const [stack, setStack] = useState<Scr[]>([{ s: 'home' }]);
+  const scr = stack[stack.length - 1]!;
   const { toasts, push } = useToasts();
 
   // 홈 화면에서 실행하거나 새로고침해도 로그인 화면을 다시 거치지 않는다
@@ -111,7 +113,7 @@ export function UserApp() {
   const logout = () => {
     clearAuth();
     setMe(null);
-    setScr({ s: 'home' });
+    setStack([{ s: 'home' }]);
   };
 
   const shell = (children: ReactNode) => <PhoneShell toasts={toasts}>{children}</PhoneShell>;
@@ -140,8 +142,12 @@ export function UserApp() {
     void balance.refresh();
     void history.refresh();
   };
-  const go = (s: Scr) => setScr(s);
-  const home = () => setScr({ s: 'home' });
+  const go = (s: Scr | 'back') =>
+    setStack((st) => {
+      if (s !== 'back') return [...st, s];
+      return st.length > 1 ? st.slice(0, -1) : [{ s: 'home' }];
+    });
+  const home = () => setStack([{ s: 'home' }]);
   const payments: any[] = history.data?.payments ?? [];
   const cancels: any[] = history.data?.cancels ?? [];
   const payment = (id: string) => payments.find((p) => p.id === id);
@@ -181,11 +187,9 @@ export function UserApp() {
       case 'wallet':
         return <Wallet me={me} balance={balance.data} go={go} />;
       case 'accounts':
-        return <Accounts balance={balance.data} go={go} />;
+        return <Accounts me={me} balance={balance.data} go={go} />;
       case 'mypage':
         return <MyPage me={me} balance={balance.data} go={go} onLogout={logout} />;
-      case 'guide':
-        return <Guide go={go} />;
     }
   })();
 
@@ -292,7 +296,6 @@ function Home({ balance, history, go }: any) {
             <Tile icon="cardCharge" label="충전하기" onClick={() => go({ s: 'charge' })} />
             <Tile icon="gift" label="선물하기" />
             <Tile icon="pin" label="가맹점 찾기" />
-            <Tile icon="receipt" label="이용안내" onClick={() => go({ s: 'guide' })} />
             <Tile icon="bank" label="계좌관리" onClick={() => go({ s: 'accounts' })} />
             <Tile icon="won" label="현금영수증" />
             <Tile icon="refund" label="환불받기" onClick={() => go({ s: 'refund-pick' })} />
@@ -352,7 +355,7 @@ function Charge({ me, balance, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="충전하기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="충전하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       {/* 실제 앱의 '계좌등록 후 설정 가능합니다' 자리 — 우리는 계정을 만들 때
           계좌가 이미 연결되므로, 그 계좌를 그대로 보여 준다 */}
       <AlertBar icon="bank" action="계좌관리" onAction={() => go({ s: 'accounts' })}>
@@ -365,14 +368,21 @@ function Charge({ me, balance, go }: any) {
           <KRow k="연결 계좌 잔액">{won(balance?.mkrwPersonal)}</KRow>
         </div>
 
-        <input
-          className="amt-input"
-          inputMode="numeric"
-          aria-label="충전 금액"
-          placeholder="금액입력(원)"
-          value={gross > 0n ? num(gross) : ''}
-          onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
-        />
+        <div className="amt-field">
+          <input
+            className="amt-input"
+            inputMode="numeric"
+            aria-label="충전 금액"
+            placeholder="금액입력(원)"
+            value={gross > 0n ? num(gross) : ''}
+            onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
+          />
+          {gross > 0n && (
+            <button className="amt-clear" aria-label="금액 지우기" onClick={() => setAmount('')}>
+              <Ic n="close" className="ic sm" />
+            </button>
+          )}
+        </div>
         <div className="addrow">
           {[5000, 10000, 50000].map((v) => (
             <button key={v} className="addbtn" onClick={() => add(v)}>
@@ -460,7 +470,7 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar title="충전 확인" onBack={() => go({ s: 'charge' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="충전 확인" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="amt-display">
           <div className="big tnum">{num(gross)}원</div>
@@ -469,11 +479,6 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
         <FieldCard>
           <FRow k="내가 내는 금액 (연결 계좌)">
             <span className="tnum">{preview ? won(preview.payerAmount) : '-'}</span>
-          </FRow>
-          <FRow k="지자체 할인 보전">
-            <span className="tnum" style={{ color: 'var(--p-primary)' }}>
-              {preview ? `+${won(preview.subsidyAmount)}` : '-'}
-            </span>
           </FRow>
           <FRow k="충전 후 보유 상품권">
             <span className="tnum">{won(after)}</span>
@@ -499,9 +504,6 @@ function ChargeDone({ charge, go }: any) {
     <Screen>
       <Success title="충전 완료" amount={charge.grossAmount} note="지역사랑상품권이 충전되었어요">
         <RR k="결제 금액 (연결 계좌)">{won(charge.payerAmount)}</RR>
-        <RR k="할인 지원 (지자체)" em>
-          +{won(charge.subsidyAmount)}
-        </RR>
         <RR k="충전된 상품권" total>
           {won(charge.grossAmount)}
         </RR>
@@ -547,7 +549,7 @@ function PayScan({ go, push }: any) {
 
   return (
     <Screen>
-      <NavBar title="QR 결제" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="QR 결제" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll grow>
         {busy ? (
           <div className="li__empty" style={{ padding: '60px 0' }}>
@@ -568,20 +570,27 @@ function PayAmount({ scr, go, balance }: any) {
 
   return (
     <Screen>
-      <NavBar title="결제 금액 입력" onBack={() => go({ s: 'pay' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="결제 금액 입력" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="amt-display">
           <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
           <div className="hint">{scr.merchantName} · 결제할 금액을 입력하세요</div>
         </div>
-        <input
-          className="amt-input"
-          inputMode="numeric"
-          aria-label="결제 금액"
-          placeholder="금액입력(원)"
-          value={gross > 0n ? num(gross) : ''}
-          onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
-        />
+        <div className="amt-field">
+          <input
+            className="amt-input"
+            inputMode="numeric"
+            aria-label="결제 금액"
+            placeholder="금액입력(원)"
+            value={gross > 0n ? num(gross) : ''}
+            onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
+          />
+          {gross > 0n && (
+            <button className="amt-clear" aria-label="금액 지우기" onClick={() => setAmount('')}>
+              <Ic n="close" className="ic sm" />
+            </button>
+          )}
+        </div>
         <div className="addrow">
           {[1000, 5000, 10000].map((v) => (
             <button key={v} className="addbtn" onClick={() => setAmount(String(gross + BigInt(v)))}>
@@ -647,7 +656,7 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar title="결제 확인" onBack={() => go({ s: 'pay' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="결제 확인" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="merchant-head" style={{ margin: '10px 0 18px' }}>
           <div className="mi">
@@ -782,7 +791,7 @@ function Hist({ history, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="이용내역" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="이용내역" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <UTabs tabs={HIST_TABS} value={tab} onChange={setTab} />
       <MonthNav value={month} onChange={setMonth} />
       <Scroll white>
@@ -802,7 +811,7 @@ function AllMenu({ go, onLogout }: any) {
   const leave = leaveApp();
   return (
     <Screen>
-      <NavBar title="전체메뉴" onBack={() => go({ s: 'home' })} />
+      <NavBar title="전체메뉴" onBack={() => go('back')} />
       <div className="menu-card-wrap">
         <div className="menu-card">
           <VoucherThumb />
@@ -834,7 +843,6 @@ function AllMenu({ go, onLogout }: any) {
         <MenuGroup>
           <MenuRow icon="bank" label="계좌관리" onClick={() => go({ s: 'accounts' })} />
           <MenuRow icon="user" label="마이페이지" onClick={() => go({ s: 'mypage' })} />
-          <MenuRow icon="info" label="이용안내" onClick={() => go({ s: 'guide' })} />
         </MenuGroup>
 
         <TriRow
@@ -865,7 +873,7 @@ const WALLET_TABS = [
 function Wallet({ me, balance, go }: any) {
   return (
     <Screen>
-      <NavBar title="내 지갑 상세" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="내 지갑 상세" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <div className="wdhead">
         <VoucherThumb />
         <div className="wd-r">
@@ -930,19 +938,24 @@ function Wallet({ me, balance, go }: any) {
 
 // ─── 계좌관리 ──────────────────────────────────────────────────────
 
-function Accounts({ balance, go }: any) {
+function Accounts({ me, balance, go }: any) {
   return (
     <Screen>
-      <NavBar title="계좌관리" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="계좌관리" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll>
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">연결 계좌</span>
+            <span className="fh-name">연결 지갑</span>
+            {/* 실제 앱의 삭제 버튼 자리. 지갑은 계정에 묶여 있어 지울 수 없다 */}
+            <button className="fc-del" disabled aria-label="연결 해제">
+              <Ic n="trash" className="ic sm" />
+            </button>
           </div>
           <FRow k="잔액">{won(balance?.mkrwPersonal)}</FRow>
-          <FRow k="쓰임" sub>
-            상품권 충전
+          <FRow k="등록일">{me?.createdAt ? ymd(me.createdAt) : '-'}</FRow>
+          <FRow k="지갑 주소" mono>
+            {me?.personal ?? '-'}
           </FRow>
         </FieldCard>
 
@@ -952,9 +965,6 @@ function Accounts({ balance, go }: any) {
             계좌등록
           </button>
         </div>
-        <p className="cnote center" style={{ marginTop: 12 }}>
-          계정을 만들 때 계좌가 자동으로 연결됩니다.
-        </p>
       </Scroll>
     </Screen>
   );
@@ -967,7 +977,7 @@ function MyPage({ me, balance, go, onLogout }: any) {
   return (
     <Screen>
       {/* 톱니바퀴(환경 설정)는 실제 앱과 같은 자리에 두되 누를 수 없다 */}
-      <NavBar title="마이페이지" onBack={() => go({ s: 'home' })} rightIcon="gear" rightLabel="환경 설정" />
+      <NavBar title="마이페이지" onBack={() => go('back')} rightIcon="gear" rightLabel="환경 설정" />
       <Hello name={me.name} />
       <Scroll>
         <MenuGroup>
@@ -1007,51 +1017,6 @@ function MyPage({ me, balance, go, onLogout }: any) {
   );
 }
 
-// ─── 이용안내 ──────────────────────────────────────────────────────
-
-function Guide({ go }: any) {
-  return (
-    <Screen>
-      <NavBar title="이용안내" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
-      <Scroll white>
-        <div style={{ paddingTop: 14 }}>
-          <NoteCard title="충전">
-            <p>
-              연결 계좌에서 결제하면 그 금액이 상품권 잔액으로 들어옵니다. 충전 금액의 일부는
-              지자체가 지원하므로, 실제로 내는 금액은 충전액보다 적습니다.
-            </p>
-          </NoteCard>
-        </div>
-        <div style={{ marginTop: 12 }}>
-          <NoteCard title="QR 결제">
-            <p>
-              가맹점 QR을 스캔하고 금액을 확인한 뒤 결제하면 그 자리에서 끝납니다. 이용 내역은
-              나와 가맹점만 볼 수 있습니다.
-            </p>
-          </NoteCard>
-        </div>
-        <div style={{ marginTop: 12 }}>
-          <NoteCard title="환불받기">
-            <p>
-              결제 취소는 가맹점이 승인해야 최종 환불됩니다. 승인하면 그 자리에서 환급되며,
-              가맹점이 기한 내 응답하지 않으면 자동으로 실패 처리됩니다.
-            </p>
-          </NoteCard>
-        </div>
-        <div style={{ marginTop: 12 }}>
-          <NoteCard tone="grey" title="상품권과 계좌">
-            <ul>
-              <li>지역사랑상품권 — 등록 가맹점에서 결제할 때 쓰는 잔액입니다.</li>
-              <li>연결 계좌 — 상품권을 충전할 때 쓰는 계좌입니다.</li>
-              <li>상품권 잔액은 연결 계좌로 되돌릴 수 없습니다.</li>
-            </ul>
-          </NoteCard>
-        </div>
-      </Scroll>
-    </Screen>
-  );
-}
-
 // ─── 환불받기 ──────────────────────────────────────────────────────
 
 const cancelable = (p: any) =>
@@ -1061,7 +1026,7 @@ function RefundPick({ payments, cancels, go }: any) {
   const open = payments.filter((p: any) => cancelable(p) > 0n);
   return (
     <Screen>
-      <NavBar title="환불받기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="환불받기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="sec-row" style={{ marginTop: 6 }}>
           <b>취소를 요청할 결제</b>
@@ -1117,7 +1082,7 @@ function Detail({ p, cancels, go }: any) {
   if (!p) {
     return (
       <Screen>
-        <NavBar title="결제 상세" onBack={() => go({ s: 'hist' })} onHome={() => go({ s: 'home' })} />
+        <NavBar title="결제 상세" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
         <Scroll white>
           <Empty icon="receipt" text="거래를 찾을 수 없습니다." />
         </Scroll>
@@ -1130,7 +1095,7 @@ function Detail({ p, cancels, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="결제 상세" onBack={() => go({ s: 'hist' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="결제 상세" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="merchant-head" style={{ margin: '10px 0 14px' }}>
           <div className="mi">
@@ -1201,7 +1166,7 @@ function RefundReq({ p, go, push, onDone }: any) {
   if (!p) {
     return (
       <Screen>
-        <NavBar title="결제 취소 요청" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+        <NavBar title="결제 취소 요청" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
         <Scroll white>
           <Empty icon="receipt" text="거래를 찾을 수 없습니다." />
         </Scroll>
@@ -1230,7 +1195,7 @@ function RefundReq({ p, go, push, onDone }: any) {
     <Screen>
       <NavBar
         title="결제 취소 요청"
-        onBack={() => go({ s: 'detail', paymentId: p.id })}
+        onBack={() => go('back')}
         onHome={() => go({ s: 'home' })}
       />
       <Scroll white>
@@ -1319,7 +1284,7 @@ function RefundStatus({ c, go }: any) {
   if (!c) {
     return (
       <Screen>
-        <NavBar title="취소 요청 상태" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+        <NavBar title="취소 요청 상태" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
         <Scroll white>
           <Empty icon="refund" text="요청을 찾을 수 없습니다." />
         </Scroll>
@@ -1351,7 +1316,7 @@ function RefundStatus({ c, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="취소 요청 상태" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="취소 요청 상태" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="merchant-head" style={{ margin: '10px 0 14px' }}>
           <div className="mi">

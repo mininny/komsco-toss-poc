@@ -225,6 +225,7 @@ export interface Persona {
   businessCode: number | null;
   personal: string;
   gov: string;
+  createdAt?: string;
   explorer?: { personal: string | null; gov: string | null };
 }
 
@@ -287,6 +288,7 @@ export async function restoreSession(): Promise<Persona | null> {
       businessCode: me.businessCode ?? null,
       personal: me.personal,
       gov: me.gov,
+      createdAt: me.createdAt,
       explorer: me.explorer,
     };
   } catch {

@@ -383,6 +383,19 @@ svg.ic.thin { stroke-width: 1.6; }
   background: var(--p-surface); color: var(--p-text); font-size: 19px; font-weight: 700;
   letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .amt-input:focus { outline: none; border-color: var(--p-primary); }
+
+/* 금액 지우기 — 입력칸 오른쪽 안쪽에 겹쳐 놓는다 */
+.amt-field { position: relative; }
+.amt-field .amt-input { padding-right: 54px; }
+.amt-clear { position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+  width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--p-line-2); color: var(--p-sub); }
+.amt-clear:active { background: var(--p-line); }
+
+/* 필드 카드 머리의 오른쪽 액션 (계좌관리의 연결 해제 등) */
+.fc-del { margin-left: auto; width: 30px; height: 30px; border-radius: 8px;
+  display: grid; place-items: center; color: var(--p-sub); }
+.fc-del[disabled] { color: var(--p-off); }
 .amt-input::placeholder { color: var(--p-off); font-weight: 600; }
 .addrow { display: flex; gap: 10px; margin-top: 10px; }
 .addbtn { flex: 1; padding: 13px 0; border-radius: 8px; background: #7E8894; color: #fff;
