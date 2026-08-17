@@ -208,7 +208,7 @@ app.post('/auth/audit', async (req) => {
 
 app.get('/personas', async () => {
   const rows = await q<any>(
-    `SELECT a.id, a.slug, a.role, a.display_name, a.business_code,
+    `SELECT a.id, a.slug, a.role, a.display_name, a.business_code, a.created_at,
             MAX(CASE WHEN w.kind='personal' THEN w.address END) AS personal,
             MAX(CASE WHEN w.kind='gov' THEN w.address END) AS gov
      FROM actors a JOIN wallets w ON w.actor_id=a.id
@@ -217,6 +217,9 @@ app.get('/personas', async () => {
   return rows.map((r) => ({
     id: r.id, slug: r.slug, role: r.role, name: r.display_name,
     businessCode: r.business_code, personal: r.personal, gov: r.gov,
+    // 로그인 직후의 me는 이 목록에서 온다. 여기에 없으면 계좌관리의 등록일이
+    // 새로고침 전까지 비어 보인다(/me에는 있는데 목록에는 없던 상태).
+    createdAt: r.created_at,
   }));
 });
 
