@@ -314,6 +314,7 @@ const VALUE_LABEL: Record<string, string> = {
   pending_approval: '승인 대기',
   approved: '승인됨',
   executing: '실행 중',
+  pb_submitted: '은닉 전송 제출됨',
   chain_submitted: '체인 제출됨',
   chain_confirmed: '체인 확정',
   shield_submitted: '은닉 예치 제출됨',
