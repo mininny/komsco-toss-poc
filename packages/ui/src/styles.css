@@ -1116,3 +1116,7 @@ svg.ic.thin { stroke-width: 1.6; }
   *, *::before, *::after { animation-duration: .001s !important; transition-duration: .001s !important; }
   .scanner .laser { display: none; }
 }
+
+/* 표 아래 페이지 이동 */
+.pager { display: flex; align-items: center; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.pager .cnote { margin: 0 4px; }

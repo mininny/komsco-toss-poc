@@ -481,7 +481,7 @@ async function tryTransfer(from: Address, to: Address): Promise<void> {
  *   2) 온체인 흔적 — meta.chain_tx_id로 chain_txs를 이어 해시·블록·가스를 얹고
  *      익스플로러 링크까지 만들어 준다.
  */
-export async function eventHistory(limit = 200, before?: string) {
+export async function eventHistory(limit = 25, offset = 0) {
   // noUncheckedIndexedAccess 때문에 구조 분해로 꺼내면 undefined가 섞인다
   const counted = await q1<{ total: string }>(`SELECT count(*)::text AS total FROM state_events`);
   const total = Number(counted?.total ?? 0);
@@ -508,10 +508,9 @@ export async function eventHistory(limit = 200, before?: string) {
        LEFT JOIN cancel_requests x  ON e.entity_type = 'cancel_requests' AND x.id = e.entity_id
        LEFT JOIN actors  xu         ON xu.id = x.user_id
        LEFT JOIN actors  xm         ON xm.id = x.merchant_id
-      WHERE ($2::bigint IS NULL OR e.id < $2::bigint)
       ORDER BY e.id DESC
-      LIMIT $1`,
-    [Math.min(limit, 200), before ?? null],
+      LIMIT $1 OFFSET $2`,
+    [Math.min(limit, 200), Math.max(offset, 0)],
   );
 
   return {

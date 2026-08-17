@@ -499,11 +499,14 @@ app.get('/admin/metrics', async (req) => {
 
 app.get('/admin/events', async (req) => {
   requireRole(req, 'admin');
-  const { limit, before } = body(
-    z.object({ limit: z.coerce.number().int().positive().max(200).optional(), before: z.string().optional() }),
+  const { limit, offset } = body(
+    z.object({
+      limit: z.coerce.number().int().positive().max(200).optional(),
+      offset: z.coerce.number().int().min(0).optional(),
+    }),
     req.query,
   );
-  return Admin.eventHistory(limit ?? 200, before);
+  return Admin.eventHistory(limit ?? 25, offset ?? 0);
 });
 
 app.get('/admin/snapshot', async (req) => {

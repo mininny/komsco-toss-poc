@@ -18,12 +18,12 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
 /**
  * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.
  *
- * 화면 하나에 "발행과 담보가 맞는가(I1·I3)", "은닉된 거래를 감사자는 어떻게
+ * 화면 하나에 "무엇이 일어났는가", "은닉된 거래를 감사자는 어떻게
  * 보는가", "명부·예산을 어떻게 통제하는가", "현행 대비 비용이 얼마인가"를
  * 차례로 놓았다. 설계 문서의 12개 화면 밖에 있는 운영 도구다.
  */
 
-type Tab = 'dash' | 'logs' | 'audit' | 'members' | 'policy' | 'report';
+type Tab = 'dash' | 'logs' | 'audit' | 'members' | 'report';
 
 export function AdminApp() {
   const [me, setMe] = useState<Persona | null>(null);
@@ -49,7 +49,6 @@ export function AdminApp() {
     { id: 'logs', label: '실시간 로그', icon: 'blocks' },
     { id: 'audit', label: '감사 로그', icon: 'eye' },
     { id: 'members', label: '회원 · 가맹점', icon: 'members' },
-    { id: 'policy', label: '정책 차단', icon: 'ban' },
     { id: 'report', label: '비용 리포트', icon: 'chart' },
   ];
 
@@ -99,7 +98,6 @@ export function AdminApp() {
           }}
         />
       )}
-      {tab === 'policy' && <Policy />}
       {tab === 'report' && <Report />}
     </>,
   );
@@ -115,43 +113,49 @@ export function AdminApp() {
  * 줄을 잃는다. 이력은 훑고 짚는 화면이므로 가만히 있어야 한다. 새 사건을 보려면
  * 새로고침을 누르거나, 흐르는 것을 보고 싶으면 '실시간 로그' 탭을 쓴다.
  */
+const PAGE_SIZE = 25;
+
 function EventTable() {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
 
-  const load = async (before?: string) => {
+  const load = async (target: number) => {
     setBusy(true);
     try {
       const r = await api<{ total: number; events: any[] }>(
-        `/admin/events?limit=200${before ? `&before=${before}` : ''}`,
+        `/admin/events?limit=${PAGE_SIZE}&offset=${target * PAGE_SIZE}`,
       );
       setTotal(r.total);
-      setRows((prev) => (before ? [...prev, ...r.events] : r.events));
+      setRows(r.events);
+      setPage(target);
     } finally {
       setBusy(false);
     }
   };
 
-  // 열 때 한 번만. 의존성이 비어 있는 것이 의도다 — 이 표는 흐르지 않는다.
+  // 페이지가 바뀔 때만 읽는다. 스스로 흐르지 않는 표다.
   useEffect(() => {
-    void load();
+    void load(0);
   }, []);
 
-  const shown = rows.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const first = total === 0 ? 0 : page * PAGE_SIZE + 1;
+  const last = Math.min(total, page * PAGE_SIZE + rows.length);
 
   return (
     <Panel
       title="시스템 이벤트 이력"
       right={
-        <button className="mini-btn" disabled={busy} onClick={() => void load()}>
+        <button className="mini-btn" disabled={busy} onClick={() => void load(page)}>
           {busy ? '불러오는 중…' : '새로고침'}
         </button>
       }
       note="지금까지 일어난 모든 사용자의 상태 전이입니다. 온체인 흔적이 있는 이벤트는 트랜잭션을 바로 열 수 있습니다."
     >
       <div className="cnote" style={{ marginBottom: 10 }}>
-        전체 {num(total)}건 중 {num(shown)}건 표시
+        전체 {num(total)}건 중 {num(first)}–{num(last)}번째
       </div>
       <div className="tablescroll">
         <table className="ctable">
@@ -211,13 +215,25 @@ function EventTable() {
           </tbody>
         </table>
       </div>
-      {shown < total && (
-        <div style={{ marginTop: 12 }}>
-          <button className="mini-btn" disabled={busy} onClick={() => void load(rows[rows.length - 1]?.id)}>
-            {busy ? '불러오는 중…' : `이전 ${num(total - shown)}건 더 보기`}
-          </button>
-        </div>
-      )}
+      <div className="pager">
+        <button className="mini-btn" disabled={busy || page === 0} onClick={() => void load(0)}>
+          처음
+        </button>
+        <button className="mini-btn" disabled={busy || page === 0} onClick={() => void load(page - 1)}>
+          <Ic n="back" className="ic sm" />
+          이전
+        </button>
+        <span className="cnote">
+          {num(page + 1)} / {num(pages)} 페이지
+        </span>
+        <button className="mini-btn" disabled={busy || page + 1 >= pages} onClick={() => void load(page + 1)}>
+          다음
+          <Ic n="chevron" className="ic sm" />
+        </button>
+        <button className="mini-btn" disabled={busy || page + 1 >= pages} onClick={() => void load(pages - 1)}>
+          마지막
+        </button>
+      </div>
     </Panel>
   );
 }
@@ -508,46 +524,9 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
 }
 
 // ─── 게이지 ────────────────────────────────────────────────────────
-
-/** 마운트 직후 한 번 차오르게 한다 — 두 막대가 같은 길이로 멈추는 게 핵심 장면이다 */
-function Gauge({ label, color, value, max }: { label: string; color: string; value: bigint; max: bigint }) {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const r = requestAnimationFrame(() => setShown(true));
-    return () => cancelAnimationFrame(r);
-  }, []);
-  const pct = max > 0n ? Number((value * 1000n) / max) / 10 : 0;
-  return (
-    <div className="gauge__row">
-      <div className="gauge__lbl">
-        <span className="sw" style={{ background: color }} />
-        {label}
-      </div>
-      <div className="gauge__track">
-        <div
-          className="gauge__fill"
-          style={{
-            right: shown ? `${Math.max(0, 100 - pct)}%` : '100%',
-            background: `linear-gradient(90deg, ${color}, ${color}cc)`,
-          }}
-        >
-          <b>{won(value)}</b>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── 대시보드 ──────────────────────────────────────────────────────
-
 function Dash({ m, snapshot }: any) {
   if (!m) return <div className="cnote">불러오는 중…</div>;
 
-  const col = m.collateral;
-  const max = BigInt(col.exchangeMkrw) > BigInt(col.lctTotalSupply)
-    ? BigInt(col.exchangeMkrw)
-    : BigInt(col.lctTotalSupply);
-  const pool = m.pool;
   const pay = m.latency?.payment_preconfirm;
 
   return (
@@ -578,38 +557,6 @@ function Dash({ m, snapshot }: any) {
           tone={BigInt(m.subsidy.available) === 0n ? 'bad' : undefined}
         />
       </div>
-
-      <Panel
-        title="담보 일치 (중앙원장) · I1"
-        right={<span className={`badge ${col.ok ? 'locked' : 'bad'}`}>{col.ok ? '1 : 1 LOCKED' : '불일치'}</span>}
-      >
-        <Gauge label="예치 담보" color="#1E84E5" value={BigInt(col.exchangeMkrw)} max={max} />
-        <Gauge label="발행 지역화폐" color="#12A150" value={BigInt(col.lctTotalSupply)} max={max} />
-        <div className={`gauge__eq ${col.ok ? '' : 'bad'}`}>
-          발행량과 예치 담보가 <b>{col.ok ? '항상 일치' : `${num(col.delta)} 불일치`}</b>합니다. 장부가
-          하나뿐이라 대사 업무가 사라집니다. (차이 {num(col.delta)})
-        </div>
-      </Panel>
-
-      <Panel
-        title="프라이버시 풀 · I3"
-        right={<span className={`badge ${pool.ok ? 'good' : 'bad'}`}>{pool.ok ? '정상' : '불일치'}</span>}
-      >
-        <div className="cgrid">
-          <div className="stat">
-            <div className="k">풀 보유량 (온체인)</div>
-            <div className="v tnum">{won(pool.holdings)}</div>
-          </div>
-          <div className="stat">
-            <div className="k">은닉 잔액 합 (기장)</div>
-            <div className="v tnum">{won(pool.totalShielded)}</div>
-          </div>
-          <div className="stat">
-            <div className="k">차이</div>
-            <div className={`v tnum ${pool.ok ? 'good' : 'bad'}`}>{num(pool.delta)}</div>
-          </div>
-        </div>
-      </Panel>
 
       <div className="audit-split">
         <Panel title="거래량">
@@ -1194,67 +1141,6 @@ function Onramp({ snapshot, busy, call }: any) {
         {busy === 'onramp' ? <span className="spin dark" /> : 'mKRW 발행'}
       </button>
     </Panel>
-  );
-}
-
-// ─── 정책 차단 ─────────────────────────────────────────────────────
-
-function Policy() {
-  const demo = usePoll<any>(() => api('/admin/policy-demo'), 0, []);
-  const d = demo.data;
-
-  return (
-    <section className="cpage">
-      <div className="cpage__head">
-        <h3>정책 차단</h3>
-        <p>기획서 §5.1 위반 시나리오를 실제 체인에 시뮬레이션합니다</p>
-        <div className="head-actions">
-          <button className="mini-btn" onClick={() => void demo.refresh()}>
-            다시 실행
-          </button>
-        </div>
-      </div>
-
-      <Panel
-        title="시나리오 결과"
-        right={d && <span className={`badge ${d.allPass ? 'good' : 'bad'}`}>{d.allPass ? '전건 통과' : '실패 항목 있음'}</span>}
-        note="퍼블릭 체인에서 지역화폐 정책을 무력화하는 시나리오들입니다. 전송 훅이 컨트랙트 레벨에서 막으므로, 백엔드를 우회해 직접 트랜잭션을 제출해도 차단됩니다."
-        flush
-      >
-        {!d && <div className="arow empty">실행 중…</div>}
-        {d && (
-          <div className="tablescroll">
-            <table className="ctable">
-              <thead>
-                <tr>
-                  <th>시나리오</th>
-                  <th>결과</th>
-                  <th>리버트 사유</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.results.map((r: any) => (
-                  <tr key={r.id}>
-                    <td>{r.label}</td>
-                    <td>
-                      <Pill tone={r.pass ? 'on' : 'off'}>
-                        {r.blocked ? '차단됨' : '허용됨'} {r.pass ? '✓' : '✗'}
-                      </Pill>
-                    </td>
-                    <td className="mono cnote">{r.reason ?? '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      <div className="cnote">
-        나머지 시나리오(동결 계정·미가맹 업소·깡 경로)는 Foundry 정책 테스트 18건으로 검증됩니다 —{' '}
-        <code>pnpm contracts:test</code>
-      </div>
-    </section>
   );
 }
 
