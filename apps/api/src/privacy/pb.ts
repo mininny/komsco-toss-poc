@@ -273,7 +273,7 @@ function mappedPbError(error: unknown): AppError {
 
 export class PbPrivacyPort implements PrivacyPort {
   readonly kind = 'pb' as const;
-  private readonly sessions = new Map<string, Promise<PbSdk>>();
+  private readonly sessions = new Map<string, { sdk: Promise<PbSdk>; openedAt: number }>();
   private feeValidation: Promise<void> | null = null;
 
   /**
@@ -297,16 +297,49 @@ export class PbPrivacyPort implements PrivacyPort {
     return this.feeValidation;
   }
 
-  private session(owner: Address): Promise<PbSdk> {
+  /**
+   * PB 세션을 얼마나 오래 재사용할 것인가.
+   *
+   * 로그인으로 받는 JWT의 수명이 24시간이다(iat/exp 차이). 세션을 무기한 캐시하면
+   * 프로세스가 하루를 넘기는 순간 캐시된 세션이 통째로 죽고, SDK는 그 거절을
+   * 파싱하지 못해 'Cannot read properties of undefined' TypeError로 바꿔 던진다.
+   * 그러면 잔액을 읽는 모든 경로(/me/balance, /merchant/summary, /admin/metrics,
+   * /admin/snapshot)가 한꺼번에 500이 된다 — 실제로 그렇게 멈췄다.
+   *
+   * 컨테이너는 며칠씩 살아 있으므로 만료를 한참 앞두고 새로 맺는다.
+   */
+  private static readonly SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+
+  private session(owner: Address, { fresh = false } = {}): Promise<PbSdk> {
     const key = lower(owner);
     const existing = this.sessions.get(key);
-    if (existing) return existing;
+    const stale = existing && Date.now() - existing.openedAt >= PbPrivacyPort.SESSION_TTL_MS;
+    if (existing && !fresh && !stale) return existing.sdk;
+    if (existing) this.sessions.delete(key);
+
     const created = this.openSession(owner).catch((error) => {
       this.sessions.delete(key);
       throw error;
     });
-    this.sessions.set(key, created);
+    this.sessions.set(key, { sdk: created, openedAt: Date.now() });
     return created;
+  }
+
+  /**
+   * 세션이 죽었을 수 있는 실패는 한 번만 다시 맺고 재시도한다.
+   *
+   * TTL이 대부분을 막지만, 서버 쪽에서 세션을 먼저 끊는 경우(재배포·키 회전)까지
+   * 예방할 수는 없다. SDK가 인증 실패를 깔끔한 401로 주지 않고 파싱 오류로
+   * 바꿔 던지기 때문에 오류 모양으로 구분할 수 없어, 읽기 경로에서는 한 번
+   * 다시 시도한다 — 조회라 부작용이 없다.
+   */
+  private async withSession<T>(owner: Address, run: (sdk: PbSdk) => Promise<T>): Promise<T> {
+    try {
+      return await run(await this.session(owner));
+    } catch (error) {
+      recordActivity('privacy-boost', 'PB 세션 재인증 후 재시도', { owner, error }, 'warn');
+      return run(await this.session(owner, { fresh: true }));
+    }
   }
 
   private async openSession(owner: Address): Promise<PbSdk> {
@@ -777,10 +810,11 @@ export class PbPrivacyPort implements PrivacyPort {
   }
 
   async balanceOf(owner: Address): Promise<bigint> {
-    const sdk = await this.session(owner);
-    await sdk.vault.refreshBalance(config.addr.lct);
-    const balance = await sdk.vault.getBalance(config.addr.lct);
-    const available = balance.availableBalance ?? balance.shieldedBalance;
+    const available = await this.withSession(owner, async (sdk) => {
+      await sdk.vault.refreshBalance(config.addr.lct);
+      const balance = await sdk.vault.getBalance(config.addr.lct);
+      return balance.availableBalance ?? balance.shieldedBalance;
+    });
     recordActivity('privacy-boost', 'Privacy Boost 은닉 잔액 조회', {
       owner,
       availableBalance: available,
@@ -923,12 +957,12 @@ export class PbPrivacyPort implements PrivacyPort {
 
   async totalShielded(): Promise<bigint> {
     const owners = await q<{ owner: string }>(`SELECT owner FROM pb_accounts WHERE status='active'`);
-    const balances = await Promise.all(owners.map(async ({ owner }) => {
-      const sdk = await this.session(owner as Address);
-      await sdk.vault.refreshBalance(config.addr.lct);
-      const balance = await sdk.vault.getBalance(config.addr.lct);
-      return balance.totalBalance ?? balance.availableBalance ?? balance.shieldedBalance;
-    }));
+    const balances = await Promise.all(owners.map(({ owner }) =>
+      this.withSession(owner as Address, async (sdk) => {
+        await sdk.vault.refreshBalance(config.addr.lct);
+        const balance = await sdk.vault.getBalance(config.addr.lct);
+        return balance.totalBalance ?? balance.availableBalance ?? balance.shieldedBalance;
+      })));
     return balances.reduce((sum, value) => sum + value, 0n);
   }
 }
