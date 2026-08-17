@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   createPublicClient,
   createWalletClient,
@@ -17,6 +18,21 @@ import {
 } from '@chak/shared';
 import { config } from '../config.ts';
 import { recordActivity } from '../realtime/activity.ts';
+
+/**
+ * 이 범위 안의 RPC 실패는 '예상된 실패'다.
+ *
+ * 정책 차단 시연(domain/admin.ts policyDemo)은 금지된 전송을 일부러 시뮬레이션해
+ * revert되는 것을 확인한다 — 거기서는 revert가 곧 합격이다. 그것까지 경고로
+ * 남기면 아무 문제 없이 돌아가는데 실시간 로그에 빨간 줄이 네 개 뜬다.
+ *
+ * 플래그를 모듈 전역에 두면 그 사이 들어온 다른 요청의 진짜 실패까지 함께
+ * 묻히므로, 비동기 문맥별로 범위를 잡는다.
+ */
+const expectedRevert = new AsyncLocalStorage<true>();
+
+export const withExpectedRevert = <T>(fn: () => Promise<T>): Promise<T> =>
+  expectedRevert.run(true, fn);
 
 /** 정상 왕복은 200ms 안팎, 가스 추정이 1초 남짓이다. 그보다 한참 느리면 기록한다 */
 const SLOW_RPC_MS = 3_000;
@@ -71,7 +87,7 @@ const rpcTransport = () => {
             chainId: config.chain.chainId,
             durationMs: Date.now() - started,
             error,
-          }, isUnsupportedMethod(error) ? 'debug' : 'warn');
+          }, isUnsupportedMethod(error) || expectedRevert.getStore() ? 'debug' : 'warn');
           throw error;
         }
       },

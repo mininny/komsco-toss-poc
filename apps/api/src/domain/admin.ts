@@ -8,7 +8,9 @@ import { q, q1, exec } from '../db/index.ts';
 import { config } from '../config.ts';
 import { submit } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
-import { exchange, krw, lct, subsidy, publicClient, explorerAddress } from '../chain/client.ts';
+import {
+  exchange, krw, lct, subsidy, publicClient, explorerAddress, withExpectedRevert,
+} from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
 
 /**
@@ -454,12 +456,15 @@ export async function policyDemo() {
 }
 
 async function tryTransfer(from: Address, to: Address): Promise<void> {
-  await publicClient.simulateContract({
-    address: config.addr.lct,
-    abi: LocalCurrencyTokenAbi,
-    functionName: 'transfer',
-    args: [to, 1n],
-    account: from,
+  // 여기서 나는 revert는 시연의 합격 조건이다 — 경고로 남기지 않는다(client.ts)
+  await withExpectedRevert(async () => {
+    await publicClient.simulateContract({
+      address: config.addr.lct,
+      abi: LocalCurrencyTokenAbi,
+      functionName: 'transfer',
+      args: [to, 1n],
+      account: from,
+    });
   });
 }
 
