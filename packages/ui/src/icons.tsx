@@ -21,7 +21,9 @@ const P: Record<string, ReactNode> = {
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>,
   warn: <><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" /><path d="M12 9v4M12 17h.01" /></>,
   qr: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><path d="M14 14h3v3h-3zM20 20v.01" /></>,
-  refund: <path d="M3 7v6h6M3 13a9 9 0 1 0 3-7" />,
+  // 되돌리기(환불). 화살촉이 호의 끝에 붙어야 화살표로 읽힌다 — 예전 경로는
+  // 꺾쇠가 호의 시작점 안쪽에 있고 끝은 열려 있어, 원에 선이 박힌 모양이었다.
+  refund: <><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /></>,
   swap: <path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7" />,
   receipt: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>,
   store: <path d="M4 9l1.4-4h13.2L20 9M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M4 9h16" />,
