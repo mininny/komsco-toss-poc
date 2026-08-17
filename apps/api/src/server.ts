@@ -298,15 +298,28 @@ app.get('/me/balance', async (req) => {
 
 app.get('/me/history', async (req) => {
   const s = readSession(req);
-  const [payments, charges, cancels] = await Promise.all([
-    Payment.listHistory(s.actorId, s.role === 'merchant' ? 'merchant' : 'user'),
+  const isMerchant = s.role === 'merchant';
+  const [payments, charges, cancels, redemptions, withdrawals] = await Promise.all([
+    Payment.listHistory(s.actorId, isMerchant ? 'merchant' : 'user'),
     q<any>(`SELECT * FROM charges WHERE actor_id=$1 ORDER BY created_at DESC LIMIT 50`, [s.actorId]),
     Cancel.listForUser(s.actorId),
+    // 가맹점 매출내역의 '정산' 탭이 읽는다. 상환(상품권→원화)과 출금(정산계좌→
+    // 출금계좌)은 서로 다른 표에 있지만 화면에서는 한 줄기로 읽히는 편이 낫다.
+    isMerchant
+      ? q<any>(`SELECT * FROM redemptions WHERE merchant_id=$1 ORDER BY created_at DESC LIMIT 50`, [s.actorId])
+      : Promise.resolve([]),
+    isMerchant
+      ? q<any>(`SELECT * FROM withdrawals WHERE merchant_id=$1 ORDER BY created_at DESC LIMIT 50`, [s.actorId])
+      : Promise.resolve([]),
   ]);
   return {
     payments: payments.map(Payment.present),
     charges: charges.map(Charge.present),
     cancels,
+    settlements: [
+      ...redemptions.map((r) => ({ ...Settle.presentRedemption(r), kind: 'redeem' as const })),
+      ...withdrawals.map((w) => ({ ...Settle.presentWithdrawal(w), kind: 'withdraw' as const })),
+    ].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)),
   };
 });
 

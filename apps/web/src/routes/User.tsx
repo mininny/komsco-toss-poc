@@ -76,6 +76,30 @@ const CANCEL_BANNER: Record<string, string> = {
 
 const LIVE_CANCEL = ['pending_approval', 'approved', 'executing', 'post_shield'];
 
+/**
+ * 홈에 뜬 결과 알림(환불 완료·거절 등)을 이미 봤는지 기억한다.
+ *
+ * 한 번 눌러 상세까지 확인한 알림이 계속 떠 있으면, 홈에 갈 때마다 처리할 일이
+ * 남은 것처럼 보인다. 처리 중(LIVE_CANCEL)인 건은 여기서 지우지 않는다 —
+ * 그건 알림이 아니라 진행 상태다.
+ */
+const SEEN_KEY = 'chak.user.seenCancels';
+
+function seenCancels(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) ?? '[]'));
+  } catch {
+    return new Set();
+  }
+}
+
+function markCancelSeen(id: string) {
+  const seen = seenCancels();
+  seen.add(id);
+  // 오래된 것부터 버려 무한정 늘어나지 않게 한다
+  localStorage.setItem(SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+}
+
 export function UserApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
@@ -214,8 +238,16 @@ export function UserApp() {
 
 function Home({ balance, history, go }: any) {
   const cancels: any[] = history?.cancels ?? [];
+  const [seen, setSeen] = useState(seenCancels);
   const live = cancels.find((c) => LIVE_CANCEL.includes(c.status));
-  const recent = cancels[0];
+  const recent = cancels.find((c) => !seen.has(c.id));
+
+  /** 눌러서 상세를 본 알림은 홈에서 내린다 */
+  const openCancel = (id: string) => {
+    markCancelSeen(id);
+    setSeen(seenCancels());
+    go({ s: 'refund-status', cancelId: id });
+  };
   const wallet = () => go({ s: 'wallet' });
 
   return (
@@ -245,7 +277,6 @@ function Home({ balance, history, go }: any) {
             badge="잔액보기"
             hint={
               <>
-                상품권 <b>세부 잔액</b>을 확인할 수 있어요.
               </>
             }
             onClick={wallet}
@@ -270,7 +301,7 @@ function Home({ balance, history, go }: any) {
           ) : recent && ['completed', 'rejected', 'expired', 'failed'].includes(recent.status) ? (
             <button
               className={`rf-banner ${recent.status === 'completed' ? 'ok' : ''}`}
-              onClick={() => go({ s: 'refund-status', cancelId: recent.id })}
+              onClick={() => openCancel(recent.id)}
             >
               <span className="rfi">
                 <Ic n={recent.status === 'completed' ? 'check' : 'warn'} className="ic sm" />
@@ -285,10 +316,6 @@ function Home({ balance, history, go }: any) {
             </button>
           ) : null}
 
-          <button className="manage-link" onClick={wallet}>
-            <Ic n="wallet" className="ic sm" />
-            지역상품권 관리
-          </button>
         </div>
 
         <Sheet>
@@ -359,13 +386,13 @@ function Charge({ me, balance, go }: any) {
       {/* 실제 앱의 '계좌등록 후 설정 가능합니다' 자리 — 우리는 계정을 만들 때
           계좌가 이미 연결되므로, 그 계좌를 그대로 보여 준다 */}
       <AlertBar icon="bank" action="계좌관리" onAction={() => go({ s: 'accounts' })}>
-        연결 계좌에서 충전됩니다
+        연결 지갑에서 충전됩니다
       </AlertBar>
 
       <Scroll white>
         <div style={{ padding: '18px 0 16px' }}>
           <KRow k="보유 상품권">{won(balance?.lct)}</KRow>
-          <KRow k="연결 계좌 잔액">{won(balance?.mkrwPersonal)}</KRow>
+          <KRow k="연결 지갑 잔액">{won(balance?.mkrwPersonal)}</KRow>
         </div>
 
         <div className="amt-field">
@@ -407,7 +434,7 @@ function Charge({ me, balance, go }: any) {
             <p>
               {preview ? (
                 <>
-                  {won(gross)} 충전 시 연결 계좌에서 <b>{won(preview.payerAmount)}</b>만 빠져나가고,
+                  {won(gross)} 충전 시 연결 지갑에서 <b>{won(preview.payerAmount)}</b>만 빠져나가고,
                   차액 <b>{won(preview.subsidyAmount)}</b>은 지자체 예산이 보전합니다.
                 </>
               ) : (
@@ -423,7 +450,7 @@ function Charge({ me, balance, go }: any) {
         <div style={{ marginTop: 14 }}>
           <NoteCard tone="grey" title="이용안내">
             <ul>
-              <li>연결 계좌에서 결제되고, 충전 금액이 상품권 잔액에 바로 더해집니다.</li>
+              <li>연결 지갑에서 결제되고, 충전 금액이 상품권 잔액에 바로 더해집니다.</li>
               <li>충전 금액의 일부는 지자체가 지원합니다.</li>
               <li>상품권 잔액은 가맹점 결제에만 쓸 수 있고, 계좌로 되돌릴 수 없습니다.</li>
               <li>이용 내역은 나와 가맹점만 볼 수 있습니다.</li>
@@ -477,7 +504,7 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
           <div className="hint">충전할 상품권</div>
         </div>
         <FieldCard>
-          <FRow k="내가 내는 금액 (연결 계좌)">
+          <FRow k="내가 내는 금액 (연결 지갑)">
             <span className="tnum">{preview ? won(preview.payerAmount) : '-'}</span>
           </FRow>
           <FRow k="충전 후 보유 상품권">
@@ -486,7 +513,7 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
         </FieldCard>
         <div style={{ marginTop: 14 }}>
           <Banner>
-            연결 계좌에서 결제 금액이 빠져나가고, 충전 금액이 상품권 잔액에 바로 더해집니다.
+            연결 지갑에서 결제 금액이 빠져나가고, 충전 금액이 상품권 잔액에 바로 더해집니다.
           </Banner>
         </div>
       </Scroll>
@@ -503,7 +530,7 @@ function ChargeDone({ charge, go }: any) {
   return (
     <Screen>
       <Success title="충전 완료" amount={charge.grossAmount} note="지역사랑상품권이 충전되었어요">
-        <RR k="결제 금액 (연결 계좌)">{won(charge.payerAmount)}</RR>
+        <RR k="결제 금액 (연결 지갑)">{won(charge.payerAmount)}</RR>
         <RR k="충전된 상품권" total>
           {won(charge.grossAmount)}
         </RR>
@@ -884,7 +911,7 @@ function Wallet({ me, balance, go }: any) {
         </div>
       </div>
       <button className="wdrow" onClick={() => go({ s: 'accounts' })}>
-        <b>연결 계좌</b>
+        <b>연결 지갑</b>
         <span className="wd-link">
           계좌관리 <Ic n="chevron" className="ic sm" />
         </span>
@@ -918,7 +945,7 @@ function Wallet({ me, balance, go }: any) {
             <FieldCard style={{ marginTop: 12 }}>
               <div className="fc-head">
                 <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-                <span className="fh-name">연결 계좌</span>
+                <span className="fh-name">연결 지갑</span>
               </div>
               <FRow k="잔액">{won(balance.mkrwPersonal)}</FRow>
               <FRow k="쓰임" sub>
@@ -927,7 +954,7 @@ function Wallet({ me, balance, go }: any) {
             </FieldCard>
 
             <div style={{ marginTop: 14 }}>
-              <Banner>상품권 잔액은 연결 계좌로 되돌릴 수 없습니다.</Banner>
+              <Banner>상품권 잔액은 연결 지갑로 되돌릴 수 없습니다.</Banner>
             </div>
           </>
         )}
@@ -1217,7 +1244,7 @@ function RefundReq({ p, go, push, onDone }: any) {
           </div>
         </FieldCard>
         <div className="cnote" style={{ padding: '8px 4px 0' }}>
-          취소 가능 {won(max)} — 부분 취소도 됩니다
+          취소 가능 {won(max)}
         </div>
 
         <div className="sec-row" style={{ marginTop: 18 }}>
@@ -1284,7 +1311,7 @@ function RefundStatus({ c, go }: any) {
   if (!c) {
     return (
       <Screen>
-        <NavBar title="취소 요청 상태" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
+        <NavBar title="환불 요청 상태" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
         <Scroll white>
           <Empty icon="refund" text="요청을 찾을 수 없습니다." />
         </Scroll>
@@ -1316,7 +1343,7 @@ function RefundStatus({ c, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="취소 요청 상태" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
+      <NavBar title="환불 요청 상태" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="merchant-head" style={{ margin: '10px 0 14px' }}>
           <div className="mi">

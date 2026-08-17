@@ -260,7 +260,6 @@ function Home({ me, s, pending, history, go }: any) {
 
           <div className="sec-row" style={{ margin: '18px 8px 10px' }}>
             <b>당일 수령 내역</b>
-            <span className="more">고객 정보는 표시되지 않습니다</span>
           </div>
           <div className="list flat">
             {today.slice(0, 8).map((p) => (
@@ -332,23 +331,18 @@ function QrIssue({ go, push }: any) {
         </p>
 
         <div style={{ marginTop: 20 }}>
-          <NoteCard tone="grey" title="QR 두 가지">
+          <NoteCard tone="grey" title="결제 QR">
             <ul>
-              <li>결제 QR — 입력한 금액이 담긴 1회용 QR입니다. 5분 뒤 만료됩니다.</li>
-              <li>매장 QR — 금액 없이 가게에 붙여 두고, 손님이 금액을 입력합니다.</li>
+              <li>입력한 금액이 담긴 1회용 QR입니다. 5분 뒤 만료됩니다.</li>
+              <li>손님이 스캔하면 금액이 그대로 넘어가, 금액을 잘못 넣을 일이 없습니다.</li>
             </ul>
           </NoteCard>
         </div>
       </Scroll>
       <Foot>
-        <div className="foot-row">
-          <button className="btn-ghost" disabled={busy} onClick={() => void issue(false)}>
-            매장 QR
-          </button>
-          <button className="btn-block" disabled={busy || gross <= 0n} onClick={() => void issue(true)}>
-            {busy ? <span className="spin" /> : '결제 QR 발급'}
-          </button>
-        </div>
+        <button className="btn-block" disabled={busy || gross <= 0n} onClick={() => void issue(true)}>
+          {busy ? <span className="spin" /> : '결제 QR 발급'}
+        </button>
       </Foot>
     </Screen>
   );
@@ -365,7 +359,7 @@ function QrShow({ qr, me, go, push }: any) {
   return (
     <Screen>
       <NavBar
-        title={qr.nonce ? '결제 QR' : '매장 QR'}
+        title="결제 QR"
         onBack={() => go({ s: 'qr' })}
         onHome={() => go({ s: 'home' })}
       />
@@ -755,9 +749,6 @@ function Swap({ me, s, go, push, onDone }: any) {
               onChange={(e) => setAmount(e.target.value)}
             />
           </div>
-          <FRow k="처리" sub>
-            {mode === 'redeem' ? '상품권 매출 → 원화' : '정산 계좌 → 출금 계좌'}
-          </FRow>
           {BigInt(s?.softHold ?? '0') > 0n && (
             <FRow k="승인 대기 보류">
               <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
@@ -782,7 +773,7 @@ function Swap({ me, s, go, push, onDone }: any) {
         <div style={{ marginTop: 14 }}>
           <Banner>
             {mode === 'redeem'
-              ? '상품권 매출이 원화로 바뀌어 정산 계좌에 바로 들어옵니다 (당일 정산).'
+              ? '상품권 매출이 원화로 바뀌어 정산 계좌에 바로 들어옵니다.'
               : '출금한 금액은 자동 환불 대상에서 빠집니다. 이후 환불은 고객과 직접 협의해야 합니다.'}
           </Banner>
         </div>
@@ -834,7 +825,7 @@ function SwapDone({ scr, go }: any) {
 const SALES_TABS = [
   { id: 'pay', label: '결제' },
   { id: 'refund', label: '환불' },
-  { id: 'settle', label: '정산', off: true },
+  { id: 'settle', label: '정산' },
   { id: 'tax', label: '세금계산서', off: true },
 ];
 
@@ -843,8 +834,26 @@ function Sales({ history, go }: any) {
   const [month, setMonth] = useState(thisMonth);
   const payments: any[] = history?.payments ?? [];
 
+  const settlements: any[] = history?.settlements ?? [];
+
   const rows = useMemo(() => {
     const inMonth = payments.filter((p) => monthOf(p.createdAt) === month);
+    if (tab === 'settle') {
+      // 상환(상품권→원화)과 출금(정산계좌→출금계좌)을 한 줄기로 보여 준다.
+      // 가맹점 입장에서는 '돈이 어디까지 왔는가' 하나의 흐름이다.
+      return settlements
+        .filter((r) => monthOf(r.createdAt) === month)
+        .map((r) => (
+          <Li
+            key={r.id}
+            icon={<Ic n={r.kind === 'redeem' ? 'swap' : 'bank'} className="ic" />}
+            title={r.kind === 'redeem' ? '원화로 정산' : '계좌로 출금'}
+            tag={<StatusBadge status={r.status} />}
+            sub={mdhm(r.createdAt)}
+            amount={<>{num(r.amount)}원</>}
+          />
+        ));
+    }
     if (tab === 'refund') {
       return inMonth
         .filter((p) => BigInt(p.cancelledAmount ?? '0') > 0n || BigInt(p.pendingCancel ?? '0') > 0n)
@@ -880,13 +889,31 @@ function Sales({ history, go }: any) {
     ));
   }, [tab, month, history]);
 
-  const total = useMemo(
-    () =>
-      payments
-        .filter((p) => monthOf(p.createdAt) === month)
-        .reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n),
-    [payments, month],
-  );
+  // 합계는 지금 보고 있는 탭을 따라간다 — 정산 목록 위에 결제 합계가 떠 있으면
+  // 둘이 안 맞는 것처럼 읽힌다
+  const summary = useMemo(() => {
+    const inMonth = <T extends { createdAt: string }>(rows: T[]) =>
+      rows.filter((r) => monthOf(r.createdAt) === month);
+    if (tab === 'settle') {
+      return {
+        label: '이 달 정산 합계',
+        value: inMonth(settlements).reduce((a: bigint, r: any) => a + BigInt(r.amount), 0n),
+      };
+    }
+    if (tab === 'refund') {
+      return {
+        label: '이 달 환불 합계',
+        value: inMonth(payments).reduce(
+          (a: bigint, p: any) => a + BigInt(p.cancelledAmount ?? '0'),
+          0n,
+        ),
+      };
+    }
+    return {
+      label: '이 달 결제 합계',
+      value: inMonth(payments).reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n),
+    };
+  }, [tab, payments, settlements, month]);
 
   return (
     <Screen>
@@ -895,7 +922,7 @@ function Sales({ history, go }: any) {
       <MonthNav value={month} onChange={setMonth} />
       <Scroll white>
         <div style={{ padding: '0 0 14px' }}>
-          <KRow k="이 달 결제 합계">{won(total)}</KRow>
+          <KRow k={summary.label}>{won(summary.value)}</KRow>
         </div>
         {rows.length ? (
           <div className="list flat">{rows}</div>
