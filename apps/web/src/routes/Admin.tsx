@@ -112,6 +112,106 @@ export function AdminApp() {
   );
 }
 
+/**
+ * 시스템 이벤트 이력.
+ *
+ * 실시간 피드는 화면을 연 뒤의 일만 보여 줘서, 새로고침하면 그전 흐름이 사라졌다.
+ * 여기서는 서버에 남은 모든 사용자의 상태 전이를 그대로 읽어 표로 세운다 —
+ * 시연 중간에 합류한 사람도 처음부터 훑을 수 있다.
+ *
+ * refreshKey: 실시간 피드가 울릴 때마다 바뀌어 목록을 다시 읽게 한다.
+ */
+function EventTable({ refreshKey }: { refreshKey: number }) {
+  const [extra, setExtra] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const feed = usePoll<any[]>(() => api('/admin/events?limit=60'), 0, [refreshKey]);
+  const rows = [...(feed.data ?? []), ...extra];
+
+  const more = async () => {
+    const last = rows[rows.length - 1];
+    if (!last || loading) return;
+    setLoading(true);
+    try {
+      const next = await api<any[]>(`/admin/events?limit=60&before=${last.id}`);
+      setExtra((prev) => [...prev, ...next]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Panel
+      title="시스템 이벤트"
+      right={<span className="cnote">{rows.length}건 · 모든 사용자</span>}
+      note="상태 전이를 일어난 순서대로 보존합니다. 온체인 흔적이 있는 이벤트는 트랜잭션을 바로 열 수 있습니다."
+    >
+      <div className="tablescroll">
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th>시각</th>
+              <th>대상</th>
+              <th>상태 변화</th>
+              <th>주체</th>
+              <th style={{ textAlign: 'right' }}>금액</th>
+              <th>트랜잭션</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((e) => (
+              <tr key={e.id}>
+                <td className="cnote" style={{ whiteSpace: 'nowrap' }}>
+                  {new Date(e.at).toLocaleString('ko-KR', {
+                    month: '2-digit', day: '2-digit',
+                    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+                  })}
+                </td>
+                <td>{VALUE_LABEL[e.entity] ?? e.entity}</td>
+                <td className="cnote">
+                  {(e.from ?? '')
+                    .split('|')
+                    .map((f: string) => VALUE_LABEL[f] ?? f)
+                    .join(' · ')}
+                  {e.from ? ' → ' : ''}
+                  <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
+                  {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
+                </td>
+                <td>
+                  {e.actor ?? '-'}
+                  {e.party ? <span className="cnote"> → {e.party}</span> : null}
+                </td>
+                <td className="tnum" style={{ textAlign: 'right' }}>{e.amount ? won(e.amount) : '-'}</td>
+                <td>
+                  {e.tx ? (
+                    <ExplorerLink href={e.tx.explorer}>
+                      {shortAddr(e.tx.hash)}
+                      {e.tx.blockNumber ? <span className="cnote"> · #{e.tx.blockNumber}</span> : null}
+                    </ExplorerLink>
+                  ) : (
+                    <span className="cnote">—</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {!rows.length && (
+              <tr>
+                <td colSpan={6} className="cnote">아직 기록된 이벤트가 없습니다</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {rows.length >= 60 && (
+        <div style={{ marginTop: 12 }}>
+          <button className="mini-btn" disabled={loading} onClick={() => void more()}>
+            {loading ? '불러오는 중…' : '이전 이벤트 더 보기'}
+          </button>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 // ─── 백엔드 실시간 로그 ────────────────────────────────────────────
 
 type ActivitySource = 'api' | 'backend' | 'database' | 'contract' | 'privacy-boost' | 'system';
@@ -582,22 +682,8 @@ function Dash({ m, snapshot, events }: any) {
         </div>
       </Panel>
 
-      <Panel title="실시간 이벤트" right={<span className="badge good">SSE 연결</span>}>
-        <div className="event-log">
-          {events.map((e: any, i: number) => (
-            <div key={i} className={`arow ${i === 0 ? 'fresh' : ''}`}>
-              <div className="t">
-                <span className="badge brand">{e.type}</span>
-                {hhmm(e.at)}
-              </div>
-              <div className="mono cnote" style={{ marginTop: 4, wordBreak: 'break-all' }}>
-                {JSON.stringify(e.d)}
-              </div>
-            </div>
-          ))}
-          {!events.length && <div className="arow empty">이벤트 대기 중…</div>}
-        </div>
-      </Panel>
+      <EventTable refreshKey={events.length} />
+
     </section>
   );
 }

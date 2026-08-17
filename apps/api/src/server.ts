@@ -497,6 +497,15 @@ app.get('/admin/metrics', async (req) => {
   return Admin.metrics();
 });
 
+app.get('/admin/events', async (req) => {
+  requireRole(req, 'admin');
+  const { limit, before } = body(
+    z.object({ limit: z.coerce.number().int().positive().max(200).optional(), before: z.string().optional() }),
+    req.query,
+  );
+  return Admin.eventHistory(limit ?? 60, before);
+});
+
 app.get('/admin/snapshot', async (req) => {
   requireRole(req, 'admin');
   return Admin.onchainSnapshot();

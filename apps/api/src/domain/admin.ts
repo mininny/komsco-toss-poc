@@ -9,7 +9,7 @@ import { config } from '../config.ts';
 import { submit } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
 import {
-  exchange, krw, lct, subsidy, publicClient, explorerAddress, withExpectedRevert,
+  exchange, krw, lct, subsidy, publicClient, explorerAddress, explorerTx, withExpectedRevert,
 } from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
 
@@ -466,6 +466,71 @@ async function tryTransfer(from: Address, to: Address): Promise<void> {
       account: from,
     });
   });
+}
+
+/**
+ * 시스템 전체 이벤트 이력 (운영자 대시보드).
+ *
+ * 실시간 피드는 화면을 연 뒤에 벌어진 일만 보여 주므로, 새로고침하면 그전 일이
+ * 사라진다. 이 조회는 state_events에 남은 '모든 사용자'의 상태 전이를 그대로
+ * 읽는다 — 시연 중간에 들어온 사람도 지금까지의 흐름을 처음부터 볼 수 있다.
+ *
+ * 두 가지를 붙여 준다.
+ *   1) 누구의 일인가 — transition()은 actor_id를 남기지 않으므로 대상 엔티티에서
+ *      거슬러 올라가 이름을 찾는다(충전=본인, 결제·취소=사용자와 가맹점 양쪽).
+ *   2) 온체인 흔적 — meta.chain_tx_id로 chain_txs를 이어 해시·블록·가스를 얹고
+ *      익스플로러 링크까지 만들어 준다.
+ */
+export async function eventHistory(limit = 60, before?: string) {
+  const rows = await q<any>(
+    `SELECT e.id::text AS id, e.entity_type, e.entity_id::text AS entity_id,
+            e.from_status, e.to_status, e.created_at, e.meta,
+            t.hash AS tx_hash, t.block_number, t.gas_used,
+            -- 그 일의 주인. 정산·출금은 가맹점이 주체이므로 상대가 아니라 주체 칸에 온다
+            COALESCE(cu.display_name, pu.display_name, rm.display_name, wm.display_name, xu.display_name) AS actor_name,
+            -- 상대가 있는 흐름(결제·취소)만 채워진다
+            COALESCE(pm.display_name, xm.display_name) AS party_name,
+            COALESCE(c.gross_amount, p.amount, r.amount, w.amount, x.amount)::text AS amount
+       FROM state_events e
+       LEFT JOIN chain_txs t ON t.id = NULLIF(e.meta->>'chain_tx_id', '')::uuid
+       LEFT JOIN charges c          ON e.entity_type = 'charges'         AND c.id = e.entity_id
+       LEFT JOIN actors  cu         ON cu.id = c.actor_id
+       LEFT JOIN payments p         ON e.entity_type = 'payments'        AND p.id = e.entity_id
+       LEFT JOIN actors  pu         ON pu.id = p.user_id
+       LEFT JOIN actors  pm         ON pm.id = p.merchant_id
+       LEFT JOIN redemptions r      ON e.entity_type = 'redemptions'     AND r.id = e.entity_id
+       LEFT JOIN actors  rm         ON rm.id = r.merchant_id
+       LEFT JOIN withdrawals w      ON e.entity_type = 'withdrawals'     AND w.id = e.entity_id
+       LEFT JOIN actors  wm         ON wm.id = w.merchant_id
+       LEFT JOIN cancel_requests x  ON e.entity_type = 'cancel_requests' AND x.id = e.entity_id
+       LEFT JOIN actors  xu         ON xu.id = x.user_id
+       LEFT JOIN actors  xm         ON xm.id = x.merchant_id
+      WHERE ($2::bigint IS NULL OR e.id < $2::bigint)
+      ORDER BY e.id DESC
+      LIMIT $1`,
+    [Math.min(limit, 200), before ?? null],
+  );
+
+  return rows.map((r) => ({
+    id: r.id,
+    at: r.created_at,
+    entity: r.entity_type,
+    entityId: r.entity_id,
+    from: r.from_status,
+    to: r.to_status,
+    actor: r.actor_name,
+    party: r.party_name,
+    amount: r.amount,
+    failureCode: r.meta?.failure_code ?? null,
+    tx: r.tx_hash
+      ? {
+          hash: r.tx_hash,
+          blockNumber: r.block_number,
+          gasUsed: r.gas_used,
+          explorer: explorerTx(r.tx_hash),
+        }
+      : null,
+  }));
 }
 
 export async function onchainSnapshot() {
