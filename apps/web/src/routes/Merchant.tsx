@@ -473,7 +473,17 @@ function RefundList({ list, history, go }: any) {
 function RefundDetail({ c, s, go, push, onDone }: any) {
   const [busy, setBusy] = useState(false);
 
-  if (!c) {
+  // 승인·반려는 체인과 PB를 거쳐 몇 초가 걸린다. 서버는 그 시작과 동시에 요청을
+  // pending_approval에서 빼므로, 3초 폴링이 도는 사이 이 화면이 보고 있던 목록에서
+  // 행이 사라진다. 그때마다 다시 찾는 구조라 처리 중에 화면이 '이미 처리된
+  // 요청입니다'로 바뀌었다가 완료 화면으로 넘어갔다 — 사용자에게는 실패처럼 보인다.
+  //
+  // 열었을 때의 행을 붙들어 둔다. 빈 화면은 원래 의도대로 '남이 이미 처리한 요청을
+  // 열었을 때'만 나온다.
+  const [opened] = useState(c);
+  const shown = c ?? opened;
+
+  if (!shown) {
     return (
       <Screen>
         <NavBar title="환불 요청 상세" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
@@ -485,19 +495,19 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
   }
 
   const nowAmt = BigInt(s?.unsettledLct ?? '0');
-  const after = nowAmt - BigInt(c.amount);
+  const after = nowAmt - BigInt(shown.amount);
 
   const approve = async () => {
     setBusy(true);
     try {
-      const r = await api(`/merchant/refund-approvals/${c.id}`, {
+      const r = await api(`/merchant/refund-approvals/${shown.id}`, {
         method: 'POST',
         body: { approve: true, idempotencyKey: idem() },
       });
       onDone();
       go({
         s: 'refund-done',
-        amount: c.amount,
+        amount: shown.amount,
         branch: r.branch ?? null,
         after: String(after > 0n ? after : 0n),
       });
@@ -513,21 +523,21 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
       <NavBar title="환불 요청 상세" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="amt-display" style={{ padding: '12px 0 8px' }}>
-          <div className="big tnum">{num(c.amount)}원</div>
+          <div className="big tnum">{num(shown.amount)}원</div>
           <div className="hint">고객이 요청한 환불 금액</div>
         </div>
         <FieldCard>
           <FRow k="요청 번호" mono>
-            {String(c.id).slice(0, 8)}
+            {String(shown.id).slice(0, 8)}
           </FRow>
-          <FRow k="원 결제">{won(c.paymentAmount)}</FRow>
-          <FRow k="요청 시각">{hhmm(c.requestedAt)}</FRow>
-          <FRow k="취소 사유">{c.reason ?? '미기재'}</FRow>
-          <FRow k="요청 고객">{c.userName}</FRow>
+          <FRow k="원 결제">{won(shown.paymentAmount)}</FRow>
+          <FRow k="요청 시각">{hhmm(shown.requestedAt)}</FRow>
+          <FRow k="취소 사유">{shown.reason ?? '미기재'}</FRow>
+          <FRow k="요청 고객">{shown.userName}</FRow>
           <FRow k="고객 상세정보" sub>
             표시되지 않음
           </FRow>
-          <FRow k="응답 기한">{hhmm(c.expiresAt)} · 무응답 시 자동 실패</FRow>
+          <FRow k="응답 기한">{hhmm(shown.expiresAt)} · 무응답 시 자동 실패</FRow>
         </FieldCard>
 
         <FieldCard style={{ marginTop: 12 }}>
@@ -548,7 +558,7 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
       </Scroll>
       <Foot>
         <div className="foot-row">
-          <button className="btn-ghost" disabled={busy} onClick={() => go({ s: 'refund-reject', id: c.id })}>
+          <button className="btn-ghost" disabled={busy} onClick={() => go({ s: 'refund-reject', id: shown.id })}>
             반려
           </button>
           <button className="btn-block danger" disabled={busy} onClick={approve}>
@@ -563,7 +573,17 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
 function RefundReject({ c, go, push, onDone }: any) {
   const [busy, setBusy] = useState(false);
 
-  if (!c) {
+  // 승인·반려는 체인과 PB를 거쳐 몇 초가 걸린다. 서버는 그 시작과 동시에 요청을
+  // pending_approval에서 빼므로, 3초 폴링이 도는 사이 이 화면이 보고 있던 목록에서
+  // 행이 사라진다. 그때마다 다시 찾는 구조라 처리 중에 화면이 '이미 처리된
+  // 요청입니다'로 바뀌었다가 완료 화면으로 넘어갔다 — 사용자에게는 실패처럼 보인다.
+  //
+  // 열었을 때의 행을 붙들어 둔다. 빈 화면은 원래 의도대로 '남이 이미 처리한 요청을
+  // 열었을 때'만 나온다.
+  const [opened] = useState(c);
+  const shown = c ?? opened;
+
+  if (!shown) {
     return (
       <Screen>
         <NavBar title="요청 반려" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
@@ -577,12 +597,12 @@ function RefundReject({ c, go, push, onDone }: any) {
   const reject = async () => {
     setBusy(true);
     try {
-      await api(`/merchant/refund-approvals/${c.id}`, {
+      await api(`/merchant/refund-approvals/${shown.id}`, {
         method: 'POST',
         body: { approve: false, idempotencyKey: idem() },
       });
       onDone();
-      go({ s: 'refund-rejected', amount: c.amount });
+      go({ s: 'refund-rejected', amount: shown.amount });
     } catch (e: any) {
       push(e.message, 'err', 6000);
     } finally {
@@ -594,18 +614,18 @@ function RefundReject({ c, go, push, onDone }: any) {
     <Screen>
       <NavBar
         title="요청 반려"
-        onBack={() => go({ s: 'refund-detail', id: c.id })}
+        onBack={() => go({ s: 'refund-detail', id: shown.id })}
         onHome={() => go({ s: 'home' })}
       />
       <Scroll white>
         <FieldCard style={{ marginTop: 8 }}>
           <FRow k="요청 번호" mono>
-            {String(c.id).slice(0, 8)}
+            {String(shown.id).slice(0, 8)}
           </FRow>
           <FRow k="요청 금액">
-            <span className="tnum">{won(c.amount)}</span>
+            <span className="tnum">{won(shown.amount)}</span>
           </FRow>
-          <FRow k="고객 사유">{c.reason ?? '미기재'}</FRow>
+          <FRow k="고객 사유">{shown.reason ?? '미기재'}</FRow>
         </FieldCard>
 
         <div style={{ marginTop: 16 }}>
@@ -617,7 +637,7 @@ function RefundReject({ c, go, push, onDone }: any) {
       </Scroll>
       <Foot>
         <div className="foot-row">
-          <button className="btn-ghost" onClick={() => go({ s: 'refund-detail', id: c.id })}>
+          <button className="btn-ghost" onClick={() => go({ s: 'refund-detail', id: shown.id })}>
             돌아가기
           </button>
           <button className="btn-block danger" disabled={busy} onClick={reject}>
