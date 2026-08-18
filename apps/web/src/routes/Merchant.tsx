@@ -3,7 +3,7 @@ import {
   PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner,
   Success, RR, Li, Won, Ic, Qr, PersonaPicker, StatusBadge, statusLabel,
   AppHeader, HeadIcon, NavBar, TabBar, Sheet, BalanceRow, VoucherCard, VoucherThumb,
-  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, KRow, NoteCard, Hello,
+  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, KRow, Hello,
   Band, monthOf, thisMonth, type TabDef,
   api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
   useChime, useNow,
@@ -24,7 +24,7 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
  *
  *   탭바   홈 · 환불승인 · 결제받기(QR) · 매출내역 · 전체메뉴
  *   홈     오늘 매출 → 정산 카드 → 흰 시트의 퀵메뉴
- *   하위   정산·출금 · 정산계좌 · 가맹점 정보
+ *   하위   정산·출금 · 정산지갑 · 가맹점 정보
  *
  * 카운터에서 손님을 앞에 두고 보는 화면이라 홈은 "오늘 얼마 들어왔나"와
  * "승인할 게 있나" 두 가지를 가장 크게 둔다.
@@ -62,7 +62,7 @@ export function MerchantApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
   const [scr, setScr] = useState<Scr>({ s: 'home' });
-  const { toasts, push } = useToasts();
+  const { toasts, push, dismiss } = useToasts();
   const chime = useChime();
 
   useEffect(() => {
@@ -101,7 +101,11 @@ export function MerchantApp() {
     setScr({ s: 'home' });
   };
 
-  const shell = (children: ReactNode) => <PhoneShell toasts={toasts}>{children}</PhoneShell>;
+  const shell = (children: ReactNode) => (
+    <PhoneShell toasts={toasts} onDismissToast={dismiss}>
+      {children}
+    </PhoneShell>
+  );
 
   if (booting) {
     return shell(
@@ -235,7 +239,7 @@ function Home({ me, s, pending, history, go }: any) {
 
           <VoucherCard
             tone="merchant"
-            name="정산 계좌"
+            name="정산 지갑"
             lead={
               <>
                 미정산 금액
@@ -267,7 +271,7 @@ function Home({ me, s, pending, history, go }: any) {
 
           <button className="manage-link" onClick={() => go({ s: 'accounts' })}>
             <Ic n="wallet" className="ic sm" />
-            정산계좌 관리
+            정산지갑 관리
           </button>
         </div>
 
@@ -277,7 +281,7 @@ function Home({ me, s, pending, history, go }: any) {
             <Tile icon="refund" label="환불승인" badge={pending} onClick={() => go({ s: 'refunds' })} />
             <Tile icon="swap" label="정산·출금" onClick={() => go({ s: 'swap' })} />
             <Tile icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
-            <Tile icon="bank" label="정산계좌" onClick={() => go({ s: 'accounts' })} />
+            <Tile icon="bank" label="정산지갑" onClick={() => go({ s: 'accounts' })} />
             <Tile icon="store" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
             <Tile icon="chart" label="매출 분석" />
             <Tile icon="gear" label="환경설정" />
@@ -355,14 +359,6 @@ function QrIssue({ go, push }: any) {
           금액 클릭시 받을 금액에 증가됩니다.
         </p>
 
-        <div style={{ marginTop: 20 }}>
-          <NoteCard tone="grey" title="결제 QR">
-            <ul>
-              <li>입력한 금액이 담긴 1회용 QR입니다. 5분 뒤 만료됩니다.</li>
-              <li>손님이 스캔하면 금액이 그대로 넘어가, 금액을 잘못 넣을 일이 없습니다.</li>
-            </ul>
-          </NoteCard>
-        </div>
       </Scroll>
       <Foot>
         <button className="btn-block" disabled={busy || gross <= 0n} onClick={() => void issue(true)}>
@@ -407,12 +403,6 @@ function QrShow({ qr, me, go, push }: any) {
               </div>
             )}
             {left === 0 && <div className="warncheck">만료되었습니다 · 다시 발급하십시오</div>}
-          </div>
-          <div style={{ marginTop: 14 }}>
-            <Banner>
-              손님이 이 QR을 스캔하면 표시된 금액이 그대로 결제됩니다. 위조된 QR로는 결제되지
-              않습니다.
-            </Banner>
           </div>
         </div>
       </Scroll>
@@ -741,7 +731,7 @@ function Swap({ me, s, go, push, onDone }: any) {
         fill
         tabs={[
           { id: 'redeem', label: '원화로 정산' },
-          { id: 'withdraw', label: '계좌로 출금' },
+          { id: 'withdraw', label: '지갑으로 출금' },
         ]}
         value={mode}
         onChange={(v) => {
@@ -760,7 +750,9 @@ function Swap({ me, s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n="card" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">정산 계좌</span>
+            <span className="fh-name">
+              {mode === 'redeem' ? '정산 지갑 (상품권)' : '정산 지갑 (원화 스테이블코인)'}
+            </span>
           </div>
           <div className="frow">
             <span className="fk">{mode === 'redeem' ? '정산할 금액' : '출금할 금액'}</span>
@@ -790,18 +782,20 @@ function Swap({ me, s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n={mode === 'redeem' ? 'won' : 'bank'} className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">{mode === 'redeem' ? '정산 계좌 (원화)' : '출금 계좌'}</span>
+            <span className="fh-name">
+              {mode === 'redeem' ? '정산 지갑 (원화 스테이블코인)' : '출금 지갑'}
+            </span>
           </div>
           <FRow k="받는 금액">{won(amt)}</FRow>
         </FieldCard>
 
-        <div style={{ marginTop: 14 }}>
-          <Banner>
-            {mode === 'redeem'
-              ? '상품권 매출이 원화로 바뀌어 정산 계좌에 바로 들어옵니다.'
-              : '출금한 금액은 자동 환불 대상에서 빠집니다. 이후 환불은 고객과 직접 협의해야 합니다.'}
-          </Banner>
-        </div>
+        {mode === 'withdraw' && (
+          <div style={{ marginTop: 14 }}>
+            <Banner tone="warn">
+              출금한 금액은 자동 환불 대상에서 빠집니다. 이후 환불은 고객과 직접 협의해야 합니다.
+            </Banner>
+          </div>
+        )}
       </Scroll>
       <Foot>
         <div className="row" style={{ padding: '0 4px 10px' }}>
@@ -815,7 +809,7 @@ function Swap({ me, s, go, push, onDone }: any) {
           )}
         </div>
         <button className="btn-block" disabled={busy || amt <= 0n || amt > cap} onClick={run}>
-          {busy ? <span className="spin" /> : mode === 'redeem' ? '원화로 정산하기' : '계좌로 출금하기'}
+          {busy ? <span className="spin" /> : mode === 'redeem' ? '원화로 정산하기' : '출금 지갑으로 보내기'}
         </button>
       </Foot>
     </Screen>
@@ -829,9 +823,9 @@ function SwapDone({ scr, go }: any) {
       <Success
         title={redeem ? '정산 완료' : '출금 완료'}
         amount={scr.amount}
-        note={redeem ? '정산 계좌에 원화가 들어왔습니다' : '출금 계좌로 보냈습니다'}
+        note={redeem ? '정산 지갑에 원화 스테이블코인이 들어왔습니다' : '출금 지갑으로 보냈습니다'}
       >
-        <RR k="받는 곳">{redeem ? '정산 계좌' : '출금 계좌'}</RR>
+        <RR k="받는 곳">{redeem ? '정산 지갑 (원화 스테이블코인)' : '출금 지갑'}</RR>
         <RR k="처리" total>
           완료
         </RR>
@@ -864,7 +858,7 @@ function Sales({ history, go }: any) {
   const rows = useMemo(() => {
     const inMonth = payments.filter((p) => monthOf(p.createdAt) === month);
     if (tab === 'settle') {
-      // 상환(상품권→원화)과 출금(정산계좌→출금계좌)을 한 줄기로 보여 준다.
+      // 상환(상품권→원화)과 출금(정산지갑→출금지갑)을 한 줄기로 보여 준다.
       // 가맹점 입장에서는 '돈이 어디까지 왔는가' 하나의 흐름이다.
       return settlements
         .filter((r) => monthOf(r.createdAt) === month)
@@ -872,7 +866,7 @@ function Sales({ history, go }: any) {
           <Li
             key={r.id}
             icon={<Ic n={r.kind === 'redeem' ? 'swap' : 'bank'} className="ic" />}
-            title={r.kind === 'redeem' ? '원화로 정산' : '계좌로 출금'}
+            title={r.kind === 'redeem' ? '원화로 정산' : '지갑으로 출금'}
             tag={<StatusBadge status={r.status} />}
             sub={mdhm(r.createdAt)}
             amount={<>{num(r.amount)}원</>}
@@ -974,7 +968,7 @@ function AllMenu({ pending, go, onLogout }: any) {
       <div className="menu-card-wrap">
         <div className="menu-card">
           <VoucherThumb tone="merchant" />
-          <b>가맹점 정산 계좌</b>
+          <b>가맹점 정산 지갑</b>
           <Ic n="chevronDown" className="ic" />
         </div>
       </div>
@@ -993,7 +987,7 @@ function AllMenu({ pending, go, onLogout }: any) {
         </MenuGroup>
 
         <MenuGroup>
-          <MenuRow icon="bank" label="정산계좌" onClick={() => go({ s: 'accounts' })} />
+          <MenuRow icon="bank" label="정산지갑" onClick={() => go({ s: 'accounts' })} />
           <MenuRow icon="user" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
           <MenuRow icon="chart" label="매출 분석" />
           <MenuRow icon="store" label="제휴몰 입점" />
@@ -1018,12 +1012,12 @@ function AllMenu({ pending, go, onLogout }: any) {
   );
 }
 
-// ─── 정산계좌 · 가맹점 정보 ────────────────────────────────────────
+// ─── 정산지갑 · 가맹점 정보 ────────────────────────────────────────
 
 function Accounts({ me, s, go }: any) {
   return (
     <Screen>
-      <NavBar title="정산계좌" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="정산지갑" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       <div className="wdhead">
         <VoucherThumb tone="merchant" />
         <div className="wd-r">
@@ -1045,10 +1039,10 @@ function Accounts({ me, s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="won" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">정산 계좌</span>
+            <span className="fh-name">정산 지갑</span>
           </div>
           <FRow k="미정산 금액">{won(s?.unsettledLct)}</FRow>
-          <FRow k="정산 완료 (원화)">{won(s?.settledMkrw)}</FRow>
+          <FRow k="정산 완료 (원화 스테이블코인)">{won(s?.settledMkrw)}</FRow>
           {BigInt(s?.softHold ?? '0') > 0n && (
             <FRow k="승인 대기로 보류">
               <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
@@ -1059,7 +1053,7 @@ function Accounts({ me, s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">출금 계좌</span>
+            <span className="fh-name">출금 지갑</span>
           </div>
           <FRow k="출금 가능">{won(s?.withdrawable)}</FRow>
         </FieldCard>
@@ -1067,11 +1061,11 @@ function Accounts({ me, s, go }: any) {
         <div style={{ marginTop: 18 }}>
           <button className="btn-outline" disabled>
             <Ic n="plus" className="ic sm" />
-            정산계좌 추가
+            정산지갑 추가
           </button>
         </div>
         <p className="cnote center" style={{ marginTop: 12 }}>
-          가맹점 등록 시 정산 계좌와 출금 계좌가 자동으로 연결됩니다.
+          가맹점 등록 시 정산 지갑과 출금 지갑이 자동으로 연결됩니다.
         </p>
       </Scroll>
     </Screen>
@@ -1089,7 +1083,7 @@ function MyPage({ me, s, go, onLogout }: any) {
           <MenuRow icon="store" label="가맹점 정보 변경" />
           <MenuRow
             icon="wallet"
-            label="정산계좌"
+            label="정산지갑"
             note={won(s?.unsettledLct)}
             noteTone="plain"
             onClick={() => go({ s: 'accounts' })}
@@ -1101,9 +1095,6 @@ function MyPage({ me, s, go, onLogout }: any) {
           <MenuRow icon="gear" label="환경설정" />
         </MenuGroup>
 
-        <div style={{ marginBottom: 12 }}>
-          <Banner>결제 내역은 우리 가게와 손님만 볼 수 있습니다.</Banner>
-        </div>
 
         <button className="btn-ghost" onClick={onLogout}>
           로그아웃

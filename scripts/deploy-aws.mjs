@@ -75,7 +75,7 @@ const SSL_QUERY = 'sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pe
 const SECRET_KEYS = new Set([
   'DEPLOYER_PK', 'OPERATOR_PK', 'RELAYER_A_PK', 'RELAYER_B_PK', 'PB_RELAYER_PK',
   'AUDITOR_PK', 'WALLET_MNEMONIC', 'KEYSTORE_MASTER_KEY', 'JWT_SECRET',
-  'QR_HMAC_SECRET', 'PB_ADMIN_KEY', 'PB_CLIENT_SECRET',
+  'QR_HMAC_SECRET', 'PB_CLIENT_SECRET',
   'DATABASE_URL',
 ]);
 

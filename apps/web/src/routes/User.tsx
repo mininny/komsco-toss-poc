@@ -107,7 +107,7 @@ export function UserApp() {
   // 보내면 전체메뉴에서 들어온 사용자에게는 뒤로가 동작하지 않는 것처럼 보인다.
   const [stack, setStack] = useState<Scr[]>([{ s: 'home' }]);
   const scr = stack[stack.length - 1]!;
-  const { toasts, push } = useToasts();
+  const { toasts, push, dismiss } = useToasts();
 
   // 홈 화면에서 실행하거나 새로고침해도 로그인 화면을 다시 거치지 않는다
   useEffect(() => {
@@ -140,7 +140,11 @@ export function UserApp() {
     setStack([{ s: 'home' }]);
   };
 
-  const shell = (children: ReactNode) => <PhoneShell toasts={toasts}>{children}</PhoneShell>;
+  const shell = (children: ReactNode) => (
+    <PhoneShell toasts={toasts} onDismissToast={dismiss}>
+      {children}
+    </PhoneShell>
+  );
 
   if (booting) {
     return shell(
@@ -453,7 +457,6 @@ function Charge({ me, balance, go }: any) {
               <li>연결 지갑에서 결제되고, 충전 금액이 상품권 잔액에 바로 더해집니다.</li>
               <li>충전 금액의 일부는 지자체가 지원합니다.</li>
               <li>상품권 잔액은 가맹점 결제에만 쓸 수 있고, 계좌로 되돌릴 수 없습니다.</li>
-              <li>이용 내역은 나와 가맹점만 볼 수 있습니다.</li>
             </ul>
           </NoteCard>
         </div>
@@ -511,11 +514,6 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
             <span className="tnum">{won(after)}</span>
           </FRow>
         </FieldCard>
-        <div style={{ marginTop: 14 }}>
-          <Banner>
-            연결 지갑에서 결제 금액이 빠져나가고, 충전 금액이 상품권 잔액에 바로 더해집니다.
-          </Banner>
-        </div>
       </Scroll>
       <Foot>
         <button className="btn-block" disabled={busy} onClick={charge}>
@@ -705,11 +703,6 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
             <span className="tnum">{won(after > 0n ? after : 0n)}</span>
           </FRow>
         </FieldCard>
-        <div style={{ marginTop: 12 }}>
-          <Banner>
-            가맹점과 결제 금액을 확인한 뒤 결제하십시오. 결제 내역은 나와 가맹점만 볼 수 있습니다.
-          </Banner>
-        </div>
       </Scroll>
       <Foot>
         <button className="btn-block" disabled={busy} onClick={pay}>
@@ -953,9 +946,6 @@ function Wallet({ me, balance, go }: any) {
               </FRow>
             </FieldCard>
 
-            <div style={{ marginTop: 14 }}>
-              <Banner>상품권 잔액은 연결 지갑로 되돌릴 수 없습니다.</Banner>
-            </div>
           </>
         )}
       </Scroll>
@@ -1372,7 +1362,6 @@ function RefundStatus({ c, go }: any) {
             {FAILURE_GUIDE[c.failureCode] ?? '취소가 실패했습니다. 가맹점과 직접 협의해 주십시오.'}
           </Banner>
         )}
-        {done && <Banner>환불이 완료되어 상품권 잔액에 반영되었습니다.</Banner>}
       </Scroll>
       <Foot>
         <button className="btn-ghost" onClick={() => go({ s: 'home' })}>

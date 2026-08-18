@@ -111,12 +111,37 @@ export interface Toast {
 
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const push = useCallback((text: string, tone?: Toast['tone'], ms = 3600, sub?: string) => {
-    const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, text, tone, sub }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms);
+  // 자동으로 사라지는 타이머를 들고 있어야 손으로 닫은 뒤 뒤늦게 또 지우지 않는다
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+
+  const dismiss = useCallback((id: number) => {
+    const timer = timers.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      timers.current.delete(id);
+    }
+    setToasts((all) => all.filter((x) => x.id !== id));
   }, []);
-  return { toasts, push };
+
+  const push = useCallback(
+    (text: string, tone?: Toast['tone'], ms = 3600, sub?: string) => {
+      const id = Date.now() + Math.random();
+      setToasts((all) => [...all, { id, text, tone, sub }]);
+      timers.current.set(id, setTimeout(() => dismiss(id), ms));
+    },
+    [dismiss],
+  );
+
+  // 화면을 떠날 때 남은 타이머를 정리한다
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending.values()) clearTimeout(timer);
+      pending.clear();
+    };
+  }, []);
+
+  return { toasts, push, dismiss };
 }
 
 /**

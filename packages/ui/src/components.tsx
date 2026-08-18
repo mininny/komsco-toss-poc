@@ -53,15 +53,18 @@ export interface NavItem {
 /** 사용자·가맹점 앱 셸 — 최대 390×780의 제품 화면 */
 export function PhoneShell({
   toasts,
+  onDismissToast,
   children,
 }: {
   toasts?: Toast[];
+  /** 알림을 손으로 닫는 길 — useToasts()의 dismiss를 그대로 넘긴다 */
+  onDismissToast?: (id: number) => void;
   children: ReactNode;
 }) {
   return (
     <div className="app-shell app-shell--phone">
       <main className="phone-viewport">
-        {toasts && <Toasts toasts={toasts} />}
+        {toasts && <Toasts toasts={toasts} onDismiss={onDismissToast} />}
         {children}
       </main>
     </div>
@@ -76,6 +79,7 @@ export function ConsoleShell({
   onExit,
   onLeave,
   toasts,
+  onDismissToast,
   children,
 }: {
   nav: NavItem[];
@@ -86,6 +90,7 @@ export function ConsoleShell({
   /** 콘솔에서 나가 역할 선택 화면으로. 고정 오리진 배포에서는 넘기지 않는다 */
   onLeave?: () => void;
   toasts?: Toast[];
+  onDismissToast?: (id: number) => void;
   children: ReactNode;
 }) {
   const items = nav.map((n) => (
@@ -136,7 +141,7 @@ export function ConsoleShell({
             </nav>
             <div className="console-main">{children}</div>
           </div>
-          {toasts && <Toasts toasts={toasts} />}
+          {toasts && <Toasts toasts={toasts} onDismiss={onDismissToast} />}
         </div>
       </main>
     </div>
@@ -453,11 +458,27 @@ export function Pill({ tone, children }: { tone: 'on' | 'off' | 'warn' | 'info';
 
 // ═══ 공통 ═══════════════════════════════════════════════════════════
 
-export function Toasts({ toasts }: { toasts: Toast[] }) {
+/**
+ * 알림 띠.
+ *
+ * 시간이 지나면 저절로 사라지지만, 그때까지 화면 위쪽을 가린다 — 결제 화면에서는
+ * 금액이 가려지기도 한다. 그래서 아무 데나 눌러도, 오른쪽 ×를 눌러도 즉시 닫힌다.
+ */
+export function Toasts({
+  toasts,
+  onDismiss,
+}: {
+  toasts: Toast[];
+  onDismiss?: (id: number) => void;
+}) {
   return (
-    <div className="toast-wrap">
+    <div className="toast-wrap" role="status" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className={`toast ${t.tone ?? 'ok'}`}>
+        <div
+          key={t.id}
+          className={`toast ${t.tone ?? 'ok'}`}
+          onClick={onDismiss && (() => onDismiss(t.id))}
+        >
           <div className="ti">
             <Ic n={t.tone === 'err' ? 'close' : t.tone === 'warn' ? 'clock' : 'check'} className="ic" />
           </div>
@@ -465,6 +486,18 @@ export function Toasts({ toasts }: { toasts: Toast[] }) {
             <b>{t.text}</b>
             {t.sub && <span>{t.sub}</span>}
           </div>
+          {onDismiss && (
+            <button
+              className="tx"
+              aria-label="알림 닫기"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDismiss(t.id);
+              }}
+            >
+              <Ic n="close" className="ic sm" />
+            </button>
+          )}
         </div>
       ))}
     </div>

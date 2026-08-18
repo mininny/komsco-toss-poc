@@ -29,7 +29,7 @@ export function AdminApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
   const [tab, setTab] = useState<Tab>('dash');
-  const { toasts, push } = useToasts();
+  const { toasts, push, dismiss } = useToasts();
 
   useEffect(() => {
     restoreSession()
@@ -58,6 +58,7 @@ export function AdminApp() {
       active={tab}
       onNav={(t) => setTab(t as Tab)}
       toasts={toasts}
+      onDismissToast={dismiss}
       onExit={me ? () => {
         clearAuth();
         setMe(null);

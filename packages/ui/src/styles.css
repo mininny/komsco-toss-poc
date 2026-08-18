@@ -718,9 +718,16 @@ svg.ic.thin { stroke-width: 1.6; }
 
 .toast-wrap { position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 14px; right: 14px; z-index: 35;
   display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+/* 감싸개는 탭을 통과시키고(pointer-events:none) 알림 자체만 받는다 — 알림이 떠 있는
+   동안에도 그 옆의 화면은 그대로 눌린다 */
 .toast { background: #12171f; color: #fff; border-radius: 16px; padding: 13px 15px;
   display: flex; align-items: center; gap: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.35);
-  animation: toastIn .42s cubic-bezier(.32,1.4,.5,1); }
+  animation: toastIn .42s cubic-bezier(.32,1.4,.5,1);
+  pointer-events: auto; cursor: pointer; text-align: left; }
+.toast:active { transform: scale(.99); }
+.toast .tx { flex: none; margin: -6px -6px -6px auto; width: 32px; height: 32px; border-radius: 10px;
+  display: grid; place-items: center; color: #8994a6; }
+.toast .tx:hover, .toast .tx:active { background: rgba(255,255,255,.12); color: #fff; }
 @keyframes toastIn { from { transform: translateY(-130%); opacity: 0; } to { transform: none; opacity: 1; } }
 .toast .ti { width: 38px; height: 38px; border-radius: 12px; background: var(--p-primary);
   display: grid; place-items: center; flex: none; color: #fff; }

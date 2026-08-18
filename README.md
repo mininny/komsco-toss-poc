@@ -468,11 +468,19 @@ ERC-20 전송 훅을 우회하지 않습니다.
 사용자 EIP-2612 승인 → 허용 목록의 PB relayer가 LCT를 인수 → PB가 만든 deposit
 calldata를 같은 relayer가 제출하는 방식이라, 사용자 EOA가 직접 트랜잭션을 보내지
 않습니다. Send/unshield는 PB request ID와 결과를 `pb_operations`에 먼저 기록하고,
-응답이 유실되면 인덱서 이력으로 대조해 중복 제출을 막습니다. 감사 조회는 등록된
-감사자 EOA의 EIP-712 서명과 PB AuditGateway를 사용합니다.
+응답이 유실되면 인덱서 이력으로 대조해 중복 제출을 막습니다.
 
-PB 프로파일에 필요한 설정은 다음과 같습니다. PB 풀에 LCT를 토큰으로 등록하고,
-`AUDITOR_ADDR`도 AuditGateway에 등록해야 합니다. LCT는 이 설정으로 다시 배포해
+감사 조회는 PB의 감사 API를 쓰지 않고 `pb_operations` 저널을 되읽습니다. PB의
+`/api/v1/audit/*`는 서버 운영자의 superadmin key를 요구하는데(그 키 하나로 앱
+삭제·크리덴셜 발급까지 열립니다), 시연용 PoC가 들고 있을 자격이 아니기 때문입니다.
+따라서 감사 뷰가 보여 주는 것은 PB가 뷰잉 키로 복호화해 준 값이 아니라 **우리가
+제출한 기록**입니다 — 은닉 성질 자체는 그대로지만 신뢰 근거는 우리 원장입니다.
+PB가 superadmin이 아닌 감사자 전용 자격을 열어 주면 그때 PB 쪽으로 옮기면 됩니다.
+열람 증적은 종전대로 `audit_reads`와 온체인 `logAuditRead`에 남습니다.
+
+PB 프로파일에 필요한 설정은 다음과 같습니다. PB 풀에 LCT를 토큰으로 등록해야 합니다.
+`AUDITOR_ADDR`의 AuditGateway 등록은 부팅 검증용으로만 쓰입니다 — 감사 조회 자체는
+자체 저널에서 읽으므로 등록이 없어도 화면은 동작합니다. LCT는 이 설정으로 다시 배포해
 `privacyPool`과 `privacyRelayer`가 정확히 배선되어 있어야 합니다. 이 PoC의 I3는
 pool 보유량과 은닉 잔액 합의 등호이므로 PB 앱의 shield/transfer/unshield fee는 0으로
 설정합니다. 어댑터는 shield/unshield 완료 뒤 이 등호가 인덱서에 반영될 때까지 기다립니다.
@@ -481,7 +489,6 @@ pool 보유량과 은닉 잔액 합의 등호이므로 PB 앱의 shield/transfer
 PRIVACY_ADAPTER=pb
 PB_SERVER_URL=http://127.0.0.1:8080
 PB_APP_ID=app_...
-PB_ADMIN_KEY=...                 # 감사 API용; secret manager에서 주입
 PB_AUDIT_GATEWAY=0x...           # 지정 시 부팅 때 감사자 등록까지 검증
 PRIVACY_POOL_ADDR=0x...          # PB가 보고하는 실제 pool
 PB_RELAYER_PK=0x...              # shield calldata 제출자

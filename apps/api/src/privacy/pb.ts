@@ -90,10 +90,10 @@ const opFromRef = (ref: PbRef) => {
 
 function requiredPbConfig() {
   const pb = config.privacyBoost;
-  if (!pb.serverUrl || !pb.appId || !pb.adminKey) {
-    throw new Error('PB_SERVER_URL, PB_APP_ID and PB_ADMIN_KEY are required for PB mode');
+  if (!pb.serverUrl || !pb.appId) {
+    throw new Error('PB_SERVER_URL and PB_APP_ID are required for PB mode');
   }
-  return { ...pb, serverUrl: pb.serverUrl, appId: pb.appId, adminKey: pb.adminKey };
+  return { ...pb, serverUrl: pb.serverUrl, appId: pb.appId };
 }
 
 function toWirePayload(payload: LoginPayload): Record<string, unknown> {
@@ -878,72 +878,49 @@ export class PbPrivacyPort implements PrivacyPort {
     return { unsubscribe() { active = false; } };
   }
 
+  /**
+   * 감사 뷰 — 우리 운영 저널(pb_operations)을 되읽는다.
+   *
+   * PB의 감사 API(/api/v1/audit/*)는 서버 운영자의 superadmin key를 요구한다
+   * (privacy-boost-backend의 adminAuthMiddleware). 그 키 하나로 앱 삭제와
+   * 크리덴셜 발급까지 열리기 때문에, 시연용 PoC가 계속 들고 있을 물건이 아니다.
+   *
+   * 한계를 분명히 해 둔다. 이것은 PB가 뷰잉 키로 복호화해 준 값이 아니라
+   * "우리가 제출한 기록"이다. 체인 위에서 금액·상대가 보이지 않는다는 은닉
+   * 성질 자체는 그대로지만, 감사 경로의 신뢰 근거는 PB가 아니라 우리 원장이다.
+   * PB가 superadmin이 아닌 감사자 전용 자격을 열어 주면 그때 다시 옮기면 된다.
+   *
+   * 열람 증적은 종전과 같다 — audit_reads와 온체인 logAuditRead에 남는다.
+   */
   async auditDecrypt(
     auditor: Address,
     target: Address | null,
     range?: { from?: Date; to?: Date },
   ): Promise<PbEntry[]> {
-    recordActivity('privacy-boost', 'Privacy Boost 감사 조회 요청', {
+    recordActivity('privacy-boost', '감사 조회 요청', {
       auditor,
       target: target ?? '전체 활성 계정',
       from: range?.from,
       to: range?.to,
     });
-    const sdk = await this.session(auditor);
-    const pb = requiredPbConfig();
-    const owners = target
-      ? [lower(target)]
-      : (await q<{ owner: string }>(`SELECT owner FROM pb_accounts WHERE status='active' AND owner<>$1`, [lower(auditor)]))
-          .map((row) => row.owner);
-    const accounts = await q<{ owner: string; account_id: string }>(
-      `SELECT owner,account_id FROM pb_accounts WHERE status='active'`,
+
+    // 확정된 연산만 보여 준다. 제출 중이거나 실패한 것은 "일어난 일"이 아니다.
+    // 감사자 자신은 거래 당사자가 아니므로 제외한다(종전 동작과 같다).
+    const rows = await q<OperationRow>(
+      `SELECT * FROM pb_operations
+        WHERE status='completed'
+          AND ($1::text IS NULL OR from_addr=$1 OR to_addr=$1)
+          AND ($2::timestamptz IS NULL OR created_at >= $2)
+          AND ($3::timestamptz IS NULL OR created_at <= $3)
+          AND from_addr IS DISTINCT FROM $4
+          AND to_addr   IS DISTINCT FROM $4
+        ORDER BY created_at DESC
+        LIMIT 500`,
+      [target ? lower(target) : null, range?.from ?? null, range?.to ?? null, lower(auditor)],
     );
-    const ownerByAccount = new Map(accounts.map((row) => [row.account_id, row.owner as Address]));
-    const entries: PbEntry[] = [];
-    for (const owner of owners) {
-      let offset = 0;
-      do {
-        const page = await sdk.audit.queryTransactions({
-          adminKey: pb.adminKey,
-          auditGatewayAddress: pb.auditGateway,
-          chainId: config.chain.chainId,
-          target: { eoaAddress: owner },
-          createdFrom: range?.from ? Math.floor(range.from.getTime() / 1_000) : undefined,
-          createdTo: range?.to ? Math.floor(range.to.getTime() / 1_000) : undefined,
-          limit: 200,
-          offset,
-        });
-        page.transactions.forEach((record, index) => {
-          const counterparty = record.counterpartyType === 'account'
-            ? ownerByAccount.get(record.counterparty ?? '') ?? null
-            : (record.counterparty as Address | undefined) ?? null;
-          const kind = record.type === 'transfer' ? 'send' : record.type === 'shield' ? 'shield' : 'unshield';
-          let from: Address | null = null;
-          let to: Address | null = null;
-          if (kind === 'shield') from = owner as Address;
-          else if (kind === 'unshield') to = owner as Address;
-          else if (record.direction === 'out') { from = owner as Address; to = counterparty; }
-          else { from = counterparty; to = owner as Address; }
-          entries.push({
-            ref: `pb:audit:${page.accountId}:${record.createdAt}:${record.nullifier ?? index}`,
-            kind,
-            from,
-            to,
-            amount: BigInt(record.amount),
-            at: new Date(record.createdAt * 1_000),
-          });
-        });
-        offset += page.transactions.length;
-        if (!page.transactions.length || offset >= page.total) break;
-      } while (true);
-    }
-    const unique = new Map<string, PbEntry>();
-    for (const entry of entries) {
-      const parties = [entry.from ?? '', entry.to ?? ''].sort().join(':');
-      unique.set(`${entry.kind}:${entry.amount}:${entry.at.getTime()}:${parties}`, entry);
-    }
-    const result = [...unique.values()].sort((a, b) => b.at.getTime() - a.at.getTime());
-    recordActivity('privacy-boost', 'Privacy Boost 감사 조회 완료', {
+
+    const result = rows.map((row) => this.entryFromOperation(row));
+    recordActivity('privacy-boost', '감사 조회 완료', {
       auditor,
       target: target ?? '전체 활성 계정',
       entries: result.length,
