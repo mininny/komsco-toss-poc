@@ -41,6 +41,28 @@ const todayAt = (hour: number) => {
 
 const GATE_TOKEN = 'test-gate-token';
 
+/** 충전 한 건 = 상태 전이 네 번. 표에서는 한 줄로 접혀야 한다 */
+const at = (s: string) => `2026-08-12T${s}.000Z`;
+const chargeTx = {
+  hash: '0x2deb000000000000000000000000000000000000000000000000000000000af30',
+  blockNumber: '2188864', gasUsed: '121000', explorer: null,
+};
+const chargeEvent = [
+  {
+    id: 'charges:c1', entity: 'charges', entityId: 'c1',
+    at: at('07:04:13'), startedAt: at('07:04:01'),
+    from: 'created', to: 'completed', steps: 4,
+    actor: '김민수', party: null, amount: '50000', failureCode: null,
+    tx: chargeTx, txCount: 1,
+    timeline: [
+      { at: at('07:04:01'), from: 'created', to: 'chain_submitted', tx: null },
+      { at: at('07:04:03'), from: 'chain_submitted', to: 'chain_confirmed', tx: chargeTx },
+      { at: at('07:04:03'), from: 'chain_confirmed', to: 'shield_submitted', tx: null },
+      { at: at('07:04:13'), from: 'shield_submitted', to: 'completed', tx: null },
+    ],
+  },
+];
+
 const auditEntries = [
   {
     ref: '0xsend1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
@@ -139,6 +161,13 @@ async function mockPublicApi(page: Page) {
     }
     if (path.endsWith('/admin/snapshot')) {
       await route.fulfill({ json: [] });
+      return;
+    }
+    if (path.endsWith('/admin/events')) {
+      await route.fulfill({
+        json: chargeEvent,
+        headers: { 'x-total-count': '1', 'access-control-expose-headers': 'x-total-count' },
+      });
       return;
     }
     if (path.endsWith('/merchant/summary')) {
@@ -372,4 +401,33 @@ test('admin exposes a dedicated readable Korean live backend log page', async ({
   await expect(page.getByText(/키, 인증 헤더, 복구 문구/)).toBeVisible();
   await expect(page.getByText('정보', { exact: true })).toBeVisible();
   await expect(page.getByText(/작업=charge:test:shield/)).toBeVisible();
+});
+
+test('event history folds one charge into a single row that expands to its transitions', async ({ page }) => {
+  await page.goto('/admin');
+  await page.getByRole('button', { name: /운영자/ }).click();
+
+  const panel = page.locator('.panel', {
+    has: page.getByRole('heading', { name: '시스템 이벤트 이력' }),
+  });
+
+  // 전이는 네 번이지만 줄은 하나다 — 운영자가 보는 단위는 '전이'가 아니라 '건'
+  await expect(panel.locator('tbody tr')).toHaveCount(1);
+  await expect(panel.getByText('생성됨 → 완료')).toBeVisible();
+  await expect(panel.getByText('체인 제출됨 → 체인 확정')).toHaveCount(0);
+
+  // 펼치면 접혀 있던 전이가 하나도 빠짐없이 나온다 (감사 기록은 잃지 않는다)
+  await panel.getByRole('button', { name: /4단계/ }).click();
+  await expect(panel.locator('tr.substep')).toHaveCount(4);
+  for (const step of [
+    '생성됨 → 체인 제출됨',
+    '체인 제출됨 → 체인 확정',
+    '체인 확정 → 은닉 예치 제출됨',
+    '은닉 예치 제출됨 → 완료',
+  ]) {
+    await expect(panel.getByText(step)).toBeVisible();
+  }
+
+  await panel.getByRole('button', { name: /4단계/ }).click();
+  await expect(panel.locator('tr.substep')).toHaveCount(0);
 });
