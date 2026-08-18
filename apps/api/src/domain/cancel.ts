@@ -182,19 +182,32 @@ export async function executeCancel(cancelId: string): Promise<void> {
   const user = await loadActor(c.user_id);
   const amount = BigInt(c.amount);
 
-  if (c.status === 'approved') {
-    // 분기 판정은 요청 시점이 아니라 실행 시점에 한다 (D6).
+  // 분기 판정은 요청 시점이 아니라 실행 시점에 한다 (D6).
+  //
+  // 가맹점에 지금 돈이 없다면(S4) 예전에는 여기서 영구 실패로 끝냈다. 하지만 그건
+  // '영영 못 준다'가 아니라 '아직 없다'일 뿐이다 — 다음 결제 한 건만 들어와도 줄 수
+  // 있다. 그래서 실패 대신 자금 대기(awaiting_funds)에 세워 두고, 복구 스윕이 5초마다
+  // 다시 분기를 재 보다가 돈이 생긴 순간 그대로 실행한다. 그동안 그 금액은
+  // pendingCancelTotal의 보류분에 잡혀 가맹점이 먼저 빼 갈 수 없다.
+  if (c.status === 'approved' || c.status === 'awaiting_funds') {
     const { branch } = await resolveBranch(merchant, amount);
-    await transition('cancel_requests', cancelId, 'approved', 'executing', { branch });
+    if (branch === 'S4') {
+      if (c.status === 'approved') {
+        await transition('cancel_requests', cancelId, 'approved', 'awaiting_funds', { branch });
+      }
+      return;
+    }
+    await transition('cancel_requests', cancelId, ['approved', 'awaiting_funds'], 'executing', {
+      branch,
+    });
     c = await q1<any>(`SELECT * FROM cancel_requests WHERE id=$1`, [cancelId]);
   }
 
   if (c?.status === 'executing') {
     const branch = c.branch as CancelBranch;
     if (branch === 'S4') {
-      if (await fail('cancel_requests', cancelId, 'executing', 'FUNDS_UNAVAILABLE')) {
-        await notifyResolved(cancelId);
-      }
+      // 재분기 끝에 다시 돈이 비었다 — 끝내지 말고 자금 대기로 돌려보낸다
+      await transition('cancel_requests', cancelId, 'executing', 'awaiting_funds');
       return;
     }
 

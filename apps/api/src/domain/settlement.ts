@@ -27,7 +27,8 @@ import { crashPoint } from '../lib/chaos.ts';
 export async function pendingCancelTotal(merchantId: string): Promise<bigint> {
   const r = await q1<{ sum: string }>(
     `SELECT COALESCE(SUM(amount),0)::text AS sum FROM cancel_requests
-     WHERE merchant_id=$1 AND status IN ('pending_approval','approved','executing','post_shield')`,
+     WHERE merchant_id=$1
+       AND status IN ('pending_approval','approved','awaiting_funds','executing','post_shield')`,
     [merchantId],
   );
   return BigInt(r?.sum ?? '0');

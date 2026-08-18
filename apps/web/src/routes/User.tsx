@@ -76,7 +76,7 @@ const CANCEL_BANNER: Record<string, string> = {
   failed: '취소 처리 실패',
 };
 
-const LIVE_CANCEL = ['pending_approval', 'approved', 'executing', 'post_shield'];
+const LIVE_CANCEL = ['pending_approval', 'approved', 'awaiting_funds', 'executing', 'post_shield'];
 
 /**
  * 홈에 뜬 결과 알림(환불 완료·거절 등)을 이미 봤는지 기억한다.
@@ -1427,6 +1427,8 @@ function RefundStatus({ c, go }: any) {
   const failed = ['rejected', 'expired', 'failed'].includes(c.status);
   const done = c.status === 'completed';
   const approved = ['approved', 'executing', 'post_shield'].includes(c.status);
+  // 가맹점이 승인은 했지만 지금 줄 돈이 없는 상태. 실패가 아니라 대기다
+  const waitingFunds = c.status === 'awaiting_funds';
 
   const steps: Step[] = [
     { label: '취소 요청 접수', sub: hhmm(c.requestedAt), state: 'done' },
@@ -1437,12 +1439,16 @@ function RefundStatus({ c, go }: any) {
         : done || approved
           ? '승인 완료'
           : `기한 ${hhmm(c.expiresAt)}까지 · 무응답 시 자동 실패`,
-      state: failed ? 'bad' : done || approved ? 'done' : 'cur',
+      state: failed ? 'bad' : done || approved || waitingFunds ? 'done' : 'cur',
     },
     {
       label: '환급 완료',
-      sub: done ? '환급 완료' : '승인 즉시 자동 처리',
-      state: done ? 'done' : failed ? 'pend' : approved ? 'cur' : 'pend',
+      sub: done
+        ? '환급 완료'
+        : waitingFunds
+          ? '가맹점 잔액이 부족합니다 · 매출이 들어오면 자동으로 환급됩니다'
+          : '승인 즉시 자동 처리',
+      state: done ? 'done' : failed ? 'pend' : approved || waitingFunds ? 'cur' : 'pend',
     },
   ];
 

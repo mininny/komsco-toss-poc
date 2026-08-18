@@ -763,6 +763,7 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 
 const STATUS_LABEL: Record<string, string> = {
   pending_approval: '가맹점 승인 대기',
+  awaiting_funds: '가맹점 잔액 부족 · 대기',
   approved: '승인됨 · 처리 중',
   executing: '처리 중',
   post_shield: '처리 중',
@@ -786,7 +787,7 @@ export const statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
 
 export const statusTone = (s: string): 'ok' | 'no' | 'wait' | 'done' =>
   s === 'completed' ? 'done' : ['failed', 'rejected', 'expired'].includes(s) ? 'no'
-    : s === 'pending_approval' ? 'wait' : 'ok';
+    : ['pending_approval', 'awaiting_funds'].includes(s) ? 'wait' : 'ok';
 
 export function StatusBadge({ status }: { status: string }) {
   return <span className={`stag ${statusTone(status)}`}>{statusLabel(status)}</span>;
