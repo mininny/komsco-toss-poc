@@ -860,6 +860,7 @@ function Members({ snapshot, metrics, push, onDone }: any) {
                 <th>지갑</th>
                 <th className="tnum">지갑 (상품권)</th>
                 <th>실명확인</th>
+                <th style={{ textAlign: 'right' }}>관리</th>
               </tr>
             </thead>
             <tbody>
@@ -870,6 +871,29 @@ function Members({ snapshot, metrics, push, onDone }: any) {
                   <td className="tnum">{num(s.shieldedLct)}</td>
                   <td>
                     <Pill tone={s.kycValid ? 'on' : 'off'}>{s.kycValid ? '확인됨' : '미확인'}</Pill>
+                  </td>
+                  {/* 계정을 새로 만드는 자리는 없앴지만, 이미 있는 계정을 멈추고
+                      다시 여는 것은 운영자의 일이라 한 버튼으로 남긴다 */}
+                  <td className="acts">
+                    <button
+                      className={`mini-btn ${s.kycValid ? 'danger' : 'primary'}`}
+                      disabled={!!busy}
+                      onClick={() =>
+                        call(
+                          s.id + 'k',
+                          '/admin/kyc',
+                          s.kycValid ? { address: s.gov, revoke: true } : { address: s.gov },
+                        )
+                      }
+                    >
+                      {busy === s.id + 'k' ? (
+                        <span className="spin dark" />
+                      ) : s.kycValid ? (
+                        '해제'
+                      ) : (
+                        '재등록'
+                      )}
+                    </button>
                   </td>
                 </tr>
               ))}
