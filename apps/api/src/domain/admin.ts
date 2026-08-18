@@ -93,14 +93,16 @@ export async function metrics() {
 export async function auditView(target: Address | null, from?: Date, to?: Date) {
   const entries = await privacy.auditDecrypt(config.addr.auditor, target, { from, to });
 
-  // 모든 열람을 기록한다 — Mock profile도 감사자 EOA가 직접 온체인 증적을
-  // 남긴 뒤에만 평문 결과를 반환한다. 실제 PB profile은 AuditGateway가 수행한다.
+  // 모든 열람을 기록한다 — 감사자 EOA가 직접 온체인 증적을 남긴 뒤에만 평문
+  // 결과를 반환한다. 어댑터와 무관하게 항상 남긴다: 예전에는 PB profile일 때
+  // PB의 AuditGateway가 대신 기록해 준다고 보고 건너뛰었지만, 감사 조회를 자체
+  // 저널로 되돌린 뒤로는 아무도 기록하지 않아 onchain_tx가 비어 있었다.
   const read = await q1<{ id: string }>(
     `INSERT INTO audit_reads (auditor, target, range_from, range_to)
      VALUES ($1,$2,$3,$4) RETURNING id::text`,
     [config.addr.auditor, target, from ?? null, to ?? null],
   );
-  if (privacy.kind === 'mock') {
+  {
     const digest = keccak256(
       toHex(JSON.stringify(entries, (_key, value) =>
         typeof value === 'bigint' ? String(value) : value)),
@@ -379,6 +381,18 @@ export async function costReport(inputs?: {
  * 사라진다. 이 조회는 state_events에 남은 '모든 사용자'의 상태 전이를 그대로
  * 읽는다 — 시연 중간에 들어온 사람도 지금까지의 흐름을 처음부터 볼 수 있다.
  *
+ * ── 한 건은 한 줄로
+ *
+ * 상태머신은 외부 호출(체인·프라이버시 풀)마다 '제출됨'을 먼저 적고 결과를
+ * 나중에 적는다. 복구 스윕이 어디서 끊겼는지 알아야 하기 때문인데(spec §8.5),
+ * 그 덕에 충전 한 건이 표에서는 네 줄이 된다. 운영자가 보고 싶은 단위는 '전이'가
+ * 아니라 '일' — 누가 얼마를 충전했고 지금 어디까지 왔는가 — 이므로 엔티티별로
+ * 접어서 첫 상태 → 현재 상태 한 줄로 준다. 접힌 단계는 timeline에 그대로 담아
+ * 보내므로 감사에 필요한 낱낱의 전이는 하나도 잃지 않는다.
+ *
+ * 접기는 SQL에서 한다. 페이지를 먼저 자르고 화면에서 묶으면 한 건의 전이가
+ * 페이지 경계에 걸쳐 반쪽짜리 줄이 생긴다.
+ *
  * 두 가지를 붙여 준다.
  *   1) 누구의 일인가 — transition()은 actor_id를 남기지 않으므로 대상 엔티티에서
  *      거슬러 올라가 이름을 찾는다(충전=본인, 결제·취소=사용자와 가맹점 양쪽).
@@ -387,58 +401,95 @@ export async function costReport(inputs?: {
  */
 export async function eventHistory(limit = 25, offset = 0) {
   // noUncheckedIndexedAccess 때문에 구조 분해로 꺼내면 undefined가 섞인다
-  const counted = await q1<{ total: string }>(`SELECT count(*)::text AS total FROM state_events`);
+  const counted = await q1<{ total: string }>(
+    `SELECT count(*)::text AS total
+       FROM (SELECT 1 FROM state_events GROUP BY entity_type, entity_id) s`,
+  );
   const total = Number(counted?.total ?? 0);
   const rows = await q<any>(
-    `SELECT e.id::text AS id, e.entity_type, e.entity_id::text AS entity_id,
-            e.from_status, e.to_status, e.created_at, e.meta,
-            t.hash AS tx_hash, t.block_number, t.gas_used,
+    `WITH grouped AS (
+       SELECT e.entity_type, e.entity_id,
+              MIN(e.created_at) AS started_at,
+              MAX(e.created_at) AS ended_at,
+              MAX(e.id)         AS last_id,
+              COUNT(*)::int     AS steps,
+              (ARRAY_AGG(e.from_status ORDER BY e.id))[1]                AS first_from,
+              (ARRAY_AGG(e.to_status   ORDER BY e.id DESC))[1]           AS last_to,
+              (ARRAY_AGG(e.meta->>'failure_code' ORDER BY e.id DESC))[1] AS failure_code,
+              JSONB_AGG(JSONB_BUILD_OBJECT(
+                'at', e.created_at, 'from', e.from_status, 'to', e.to_status,
+                'txHash', t.hash, 'blockNumber', t.block_number, 'gasUsed', t.gas_used
+              ) ORDER BY e.id) AS timeline
+         FROM state_events e
+         LEFT JOIN chain_txs t ON t.id = NULLIF(e.meta->>'chain_tx_id', '')::uuid
+        GROUP BY e.entity_type, e.entity_id
+     )
+     SELECT g.entity_type, g.entity_id::text AS entity_id,
+            g.started_at, g.ended_at, g.steps, g.first_from, g.last_to,
+            g.failure_code, g.timeline,
             -- 그 일의 주인. 정산·출금은 가맹점이 주체이므로 상대가 아니라 주체 칸에 온다
             COALESCE(cu.display_name, pu.display_name, rm.display_name, wm.display_name, xu.display_name) AS actor_name,
             -- 상대가 있는 흐름(결제·취소)만 채워진다
             COALESCE(pm.display_name, xm.display_name) AS party_name,
             COALESCE(c.gross_amount, p.amount, r.amount, w.amount, x.amount)::text AS amount
-       FROM state_events e
-       LEFT JOIN chain_txs t ON t.id = NULLIF(e.meta->>'chain_tx_id', '')::uuid
-       LEFT JOIN charges c          ON e.entity_type = 'charges'         AND c.id = e.entity_id
+       FROM grouped g
+       LEFT JOIN charges c          ON g.entity_type = 'charges'         AND c.id = g.entity_id
        LEFT JOIN actors  cu         ON cu.id = c.actor_id
-       LEFT JOIN payments p         ON e.entity_type = 'payments'        AND p.id = e.entity_id
+       LEFT JOIN payments p         ON g.entity_type = 'payments'        AND p.id = g.entity_id
        LEFT JOIN actors  pu         ON pu.id = p.user_id
        LEFT JOIN actors  pm         ON pm.id = p.merchant_id
-       LEFT JOIN redemptions r      ON e.entity_type = 'redemptions'     AND r.id = e.entity_id
+       LEFT JOIN redemptions r      ON g.entity_type = 'redemptions'     AND r.id = g.entity_id
        LEFT JOIN actors  rm         ON rm.id = r.merchant_id
-       LEFT JOIN withdrawals w      ON e.entity_type = 'withdrawals'     AND w.id = e.entity_id
+       LEFT JOIN withdrawals w      ON g.entity_type = 'withdrawals'     AND w.id = g.entity_id
        LEFT JOIN actors  wm         ON wm.id = w.merchant_id
-       LEFT JOIN cancel_requests x  ON e.entity_type = 'cancel_requests' AND x.id = e.entity_id
+       LEFT JOIN cancel_requests x  ON g.entity_type = 'cancel_requests' AND x.id = g.entity_id
        LEFT JOIN actors  xu         ON xu.id = x.user_id
        LEFT JOIN actors  xm         ON xm.id = x.merchant_id
-      ORDER BY e.id DESC
+      ORDER BY g.last_id DESC
       LIMIT $1 OFFSET $2`,
     [Math.min(limit, 200), Math.max(offset, 0)],
   );
 
+  const withTx = (step: any) =>
+    step.txHash
+      ? {
+          hash: step.txHash,
+          blockNumber: step.blockNumber,
+          gasUsed: step.gasUsed,
+          explorer: explorerTx(step.txHash),
+        }
+      : null;
+
   return {
     total,
-    events: rows.map((r) => ({
-    id: r.id,
-    at: r.created_at,
-    entity: r.entity_type,
-    entityId: r.entity_id,
-    from: r.from_status,
-    to: r.to_status,
-    actor: r.actor_name,
-    party: r.party_name,
-    amount: r.amount,
-    failureCode: r.meta?.failure_code ?? null,
-    tx: r.tx_hash
-      ? {
-          hash: r.tx_hash,
-          blockNumber: r.block_number,
-          gasUsed: r.gas_used,
-          explorer: explorerTx(r.tx_hash),
-        }
-      : null,
-    })),
+    events: rows.map((r) => {
+      const timeline = (r.timeline ?? []).map((step: any) => ({
+        at: step.at,
+        from: step.from,
+        to: step.to,
+        tx: withTx(step),
+      }));
+      // 접힌 줄에는 마지막 온체인 흔적을 세운다 — 결제·취소처럼 체인 트랜잭션이
+      // 여러 번인 흐름에서도 가장 최근 것이 그 건의 현재 상태를 가리킨다
+      const lastTx = [...timeline].reverse().find((step: any) => step.tx)?.tx ?? null;
+      return {
+        id: `${r.entity_type}:${r.entity_id}`,
+        entity: r.entity_type,
+        entityId: r.entity_id,
+        at: r.ended_at,
+        startedAt: r.started_at,
+        from: r.first_from,
+        to: r.last_to,
+        steps: r.steps,
+        actor: r.actor_name,
+        party: r.party_name,
+        amount: r.amount,
+        failureCode: r.failure_code ?? null,
+        tx: lastTx,
+        txCount: timeline.filter((step: any) => step.tx).length,
+        timeline,
+      };
+    }),
   };
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
   api, apiList, idem, clearAuth, embedded, getToken, pinnedRole,
@@ -116,11 +116,31 @@ export function AdminApp() {
  */
 const PAGE_SIZE = 25;
 
+const stamp = (at: string) =>
+  new Date(at).toLocaleString('ko-KR', {
+    month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  });
+
+/** transition()은 여러 출발 상태를 '|'로 이어 붙인다 (spec §8.4) */
+const statusPath = (from: string | null) =>
+  (from ?? '').split('|').map((f) => VALUE_LABEL[f] ?? f).join(' · ');
+
+/** 첫 전이부터 마지막 전이까지 걸린 시간 — 어느 단계가 오래 걸렸는지 짐작하게 한다 */
+function took(from: string, to: string): string | null {
+  const ms = +new Date(to) - +new Date(from);
+  if (!Number.isFinite(ms) || ms < 1000) return null;
+  const sec = Math.round(ms / 1000);
+  return sec < 60 ? `${sec}초` : `${Math.floor(sec / 60)}분 ${sec % 60}초`;
+}
+
 function EventTable() {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
+  // 펼쳐 둔 줄. 페이지를 넘기면 접힌 상태로 돌아간다
+  const [open, setOpen] = useState<Set<string>>(new Set());
 
   const load = async (target: number) => {
     setBusy(true);
@@ -129,6 +149,7 @@ function EventTable() {
       setTotal(r.total);
       setRows(r.items);
       setPage(target);
+      setOpen(new Set());
     } finally {
       setBusy(false);
     }
@@ -151,7 +172,7 @@ function EventTable() {
           {busy ? '불러오는 중…' : '새로고침'}
         </button>
       }
-      note="지금까지 일어난 모든 사용자의 상태 전이입니다. 온체인 흔적이 있는 이벤트는 트랜잭션을 바로 열 수 있습니다."
+      note="지금까지 일어난 모든 사용자의 일입니다. 한 건이 거치는 상태 전이는 한 줄로 접혀 있고, 단계 수를 누르면 낱낱이 펼쳐집니다."
     >
       <div className="cnote" style={{ marginBottom: 10 }}>
         전체 {num(total)}건 중 {num(first)}–{num(last)}번째
@@ -169,41 +190,81 @@ function EventTable() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((e) => (
-              <tr key={e.id}>
-                <td className="cnote" style={{ whiteSpace: 'nowrap' }}>
-                  {new Date(e.at).toLocaleString('ko-KR', {
-                    month: '2-digit', day: '2-digit',
-                    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-                  })}
-                </td>
-                <td>{VALUE_LABEL[e.entity] ?? e.entity}</td>
-                <td className="cnote">
-                  {(e.from ?? '')
-                    .split('|')
-                    .map((f: string) => VALUE_LABEL[f] ?? f)
-                    .join(' · ')}
-                  {e.from ? ' → ' : ''}
-                  <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
-                  {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
-                </td>
-                <td>
-                  {e.actor ?? '-'}
-                  {e.party ? <span className="cnote"> → {e.party}</span> : null}
-                </td>
-                <td className="tnum" style={{ textAlign: 'right' }}>{e.amount ? won(e.amount) : '-'}</td>
-                <td>
-                  {e.tx ? (
-                    <ExplorerLink href={e.tx.explorer}>
-                      {shortAddr(e.tx.hash)}
-                      {e.tx.blockNumber ? <span className="cnote"> · #{e.tx.blockNumber}</span> : null}
-                    </ExplorerLink>
-                  ) : (
-                    <span className="cnote">—</span>
-                  )}
-                </td>
-              </tr>
-            ))}
+            {rows.map((e) => {
+              const expanded = open.has(e.id);
+              return (
+                <Fragment key={e.id}>
+                  <tr>
+                    <td className="cnote" style={{ whiteSpace: 'nowrap' }}>
+                      {stamp(e.at)}
+                    </td>
+                    <td>{VALUE_LABEL[e.entity] ?? e.entity}</td>
+                    <td className="cnote">
+                      {statusPath(e.from)}
+                      {e.from ? ' → ' : ''}
+                      <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
+                      {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
+                      {e.steps > 1 && (
+                        <button
+                          className="steps"
+                          aria-expanded={expanded}
+                          onClick={() =>
+                            setOpen((prev) => {
+                              const next = new Set(prev);
+                              if (!next.delete(e.id)) next.add(e.id);
+                              return next;
+                            })
+                          }
+                        >
+                          <Ic n={expanded ? 'chevronDown' : 'chevron'} className="ic sm" />
+                          {e.steps}단계
+                          {took(e.startedAt, e.at) && <span> · {took(e.startedAt, e.at)}</span>}
+                        </button>
+                      )}
+                    </td>
+                    <td>
+                      {e.actor ?? '-'}
+                      {e.party ? <span className="cnote"> → {e.party}</span> : null}
+                    </td>
+                    <td className="tnum" style={{ textAlign: 'right' }}>{e.amount ? won(e.amount) : '-'}</td>
+                    <td className="txcell">
+                      {e.tx ? (
+                        <ExplorerLink href={e.tx.explorer}>
+                          {shortAddr(e.tx.hash)}
+                          {e.tx.blockNumber ? <span className="cnote"> · #{e.tx.blockNumber}</span> : null}
+                        </ExplorerLink>
+                      ) : (
+                        <span className="cnote">—</span>
+                      )}
+                    </td>
+                  </tr>
+                  {expanded &&
+                    e.timeline.map((step: any, i: number) => (
+                      <tr key={`${e.id}-${i}`} className="substep">
+                        <td className="cnote" style={{ whiteSpace: 'nowrap' }}>{stamp(step.at)}</td>
+                        <td />
+                        <td className="cnote">
+                          {statusPath(step.from)}
+                          {step.from ? ' → ' : ''}
+                          {VALUE_LABEL[step.to] ?? step.to}
+                        </td>
+                        <td />
+                        <td />
+                        <td className="txcell">
+                          {step.tx ? (
+                            <ExplorerLink href={step.tx.explorer}>
+                              {shortAddr(step.tx.hash)}
+                              {step.tx.blockNumber ? <span className="cnote"> · #{step.tx.blockNumber}</span> : null}
+                            </ExplorerLink>
+                          ) : (
+                            <span className="cnote">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </Fragment>
+              );
+            })}
             {!rows.length && (
               <tr>
                 <td colSpan={6} className="cnote">

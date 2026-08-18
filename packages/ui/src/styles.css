@@ -863,6 +863,18 @@ svg.ic.thin { stroke-width: 1.6; }
 .ctable tr:last-child td { border-bottom: 0; }
 .ctable .tnum, .ctable th.tnum { text-align: right; font-variant-numeric: tabular-nums; }
 .ctable .acts { text-align: right; white-space: nowrap; }
+/* 이벤트 이력: 한 건을 한 줄로 접고, 펼치면 낱낱의 전이가 아래에 붙는다 */
+.ctable .steps { margin-left: 8px; padding: 2px 8px 2px 5px; border-radius: 999px;
+  background: var(--p-bg2); border: 1px solid var(--p-line); color: var(--p-sub);
+  font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px;
+  vertical-align: 1px; }
+.ctable .steps:hover { border-color: var(--p-primary); color: var(--p-primary-d); }
+.ctable .steps span { font-weight: 600; }
+.ctable tr.substep td { background: var(--p-bg2); border-bottom-color: var(--p-bg2);
+  padding-top: 7px; padding-bottom: 7px; }
+.ctable tr.substep + tr:not(.substep) td { border-top: 1px solid var(--p-line); }
+/* 해시·블록은 한 덩어리다 — 좁다고 줄을 접으면 '#2188 864'처럼 읽힌다 */
+.ctable .txcell { white-space: nowrap; }
 .ctable .acts > * + * { margin-left: 6px; }
 
 .pill { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
