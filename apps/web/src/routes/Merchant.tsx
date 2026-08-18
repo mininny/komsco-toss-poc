@@ -23,8 +23,8 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
  * 가맹점 앱 — 사용자 앱과 같은 chak 셸(ref-images/) 위에 가맹점 기능을 얹었다.
  *
  *   탭바   홈 · 환불승인 · 결제받기(QR) · 매출내역 · 전체메뉴
- *   홈     오늘 매출 → 정산 카드 → 흰 시트의 퀵메뉴
- *   하위   정산·출금 · 정산지갑 · 가맹점 정보
+ *   홈     오늘 매출 → 지갑 카드 → 흰 시트의 퀵메뉴
+ *   하위   출금하기 · 가맹점 지갑 · 가맹점 정보
  *
  * 카운터에서 손님을 앞에 두고 보는 화면이라 홈은 "오늘 얼마 들어왔나"와
  * "승인할 게 있나" 두 가지를 가장 크게 둔다.
@@ -43,10 +43,11 @@ type Scr =
   | { s: 'refund-detail'; id: string }
   | { s: 'refund-reject'; id: string }
   | { s: 'refund-done'; amount: string; branch: string | null; after: string }
+  | { s: 'refund-waiting'; amount: string }
   | { s: 'refund-rejected'; amount: string }
-  // 정산
+  // 출금
   | { s: 'swap' }
-  | { s: 'swap-done'; kind: 'redeem' | 'withdraw'; amount: string }
+  | { s: 'swap-done'; amount: string }
   | { s: 'accounts' }
   | { s: 'mypage' };
 
@@ -152,12 +153,14 @@ export function MerchantApp() {
         return <RefundDetail c={req(scr.id)} s={summary.data} go={go} push={push} onDone={refreshAll} />;
       case 'refund-reject':
         return <RefundReject c={req(scr.id)} go={go} push={push} onDone={refreshAll} />;
+      case 'refund-waiting':
+        return <RefundWaiting scr={scr} go={go} />;
       case 'refund-done':
         return <RefundDone scr={scr} go={go} />;
       case 'refund-rejected':
         return <RefundRejected scr={scr} go={go} />;
       case 'swap':
-        return <Swap me={me} s={summary.data} go={go} push={push} onDone={refreshAll} />;
+        return <Swap s={summary.data} go={go} push={push} onDone={refreshAll} />;
       case 'swap-done':
         return <SwapDone scr={scr} go={go} />;
       case 'sales':
@@ -239,15 +242,15 @@ function Home({ me, s, pending, history, go }: any) {
 
           <VoucherCard
             tone="merchant"
-            name="정산 지갑"
+            name="가맹점 지갑"
             lead={
               <>
-                미정산 금액
+                지갑 잔액
                 <br />
                 {won(s?.unsettledLct)}
               </>
             }
-            badge="정산·출금"
+            badge="출금하기"
             hint={
               <>
                 결제 <b>{today.length}건</b> · 환불 <b>{refundCount}건</b> · 오늘
@@ -271,7 +274,7 @@ function Home({ me, s, pending, history, go }: any) {
 
           <button className="manage-link" onClick={() => go({ s: 'accounts' })}>
             <Ic n="wallet" className="ic sm" />
-            정산지갑 관리
+            지갑 관리
           </button>
         </div>
 
@@ -279,9 +282,9 @@ function Home({ me, s, pending, history, go }: any) {
           <TileGrid>
             <Tile icon="scan" label="결제받기" onClick={() => go({ s: 'qr' })} />
             <Tile icon="refund" label="환불승인" badge={pending} onClick={() => go({ s: 'refunds' })} />
-            <Tile icon="swap" label="정산·출금" onClick={() => go({ s: 'swap' })} />
+            <Tile icon="swap" label="출금하기" onClick={() => go({ s: 'swap' })} />
             <Tile icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
-            <Tile icon="bank" label="정산지갑" onClick={() => go({ s: 'accounts' })} />
+            <Tile icon="bank" label="가맹점 지갑" onClick={() => go({ s: 'accounts' })} />
             <Tile icon="store" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
             <Tile icon="chart" label="매출 분석" />
             <Tile icon="gear" label="환경설정" />
@@ -514,6 +517,13 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         body: { approve: true, idempotencyKey: idem() },
       });
       onDone();
+      // 승인은 받았지만 지금 줄 돈이 없는 경우. 실패로 끝내지 않고 매출이 들어오면
+      // 자동으로 환급되므로, 가맹점에게는 '지금은 못 준다'는 사실만 분명히 알린다
+      if (r.status === 'awaiting_funds') {
+        push('지갑 잔액이 부족합니다', 'err', 6000, '매출이 들어오면 자동으로 환불됩니다');
+        go({ s: 'refund-waiting', amount: shown.amount });
+        return;
+      }
       go({
         s: 'refund-done',
         amount: shown.amount,
@@ -550,18 +560,17 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         </FieldCard>
 
         <FieldCard style={{ marginTop: 12 }}>
-          <FRow k="현재 미정산액">
+          <FRow k="현재 지갑 잔액">
             <span className="tnum">{won(nowAmt)}</span>
           </FRow>
-          <FRow k="승인 후 미정산액">
+          <FRow k="승인 후 지갑 잔액">
             <span className="tnum">{won(after > 0n ? after : 0n)}</span>
           </FRow>
         </FieldCard>
 
         <div style={{ marginTop: 12 }}>
           <Banner tone="warn">
-            승인하면 <b>정산 잔액에서 즉시 차감</b>되어 고객에게 환급됩니다. 그 자리에서 끝나고
-            따로 정산할 것이 없습니다.
+            승인하면 <b>지갑에서 즉시 차감</b>되어 고객에게 환급됩니다. 그 자리에서 끝납니다.
           </Banner>
         </div>
       </Scroll>
@@ -662,10 +671,34 @@ function RefundDone({ scr, go }: any) {
   return (
     <Screen>
       <Success title="환불 승인 완료" amount={scr.amount} note="고객에게 즉시 환급되었습니다">
-        <RR k="정산 잔액 차감">-{won(scr.amount)}</RR>
-        <RR k="처리 방식">승인 즉시 정산</RR>
-        <RR k="남은 미정산액" total>
+        <RR k="지갑에서 차감">-{won(scr.amount)}</RR>
+        <RR k="처리 방식">승인 즉시 처리</RR>
+        <RR k="남은 지갑 잔액" total>
           {won(scr.after)}
+        </RR>
+      </Success>
+      <Foot>
+        <button className="btn-block" onClick={() => go({ s: 'home' })}>
+          확인
+        </button>
+      </Foot>
+    </Screen>
+  );
+}
+
+function RefundWaiting({ scr, go }: any) {
+  return (
+    <Screen>
+      <Success
+        tone="wait"
+        title="지금은 환불할 수 없습니다"
+        amount={scr.amount}
+        note="지갑 잔액이 부족합니다"
+      >
+        <RR k="승인">완료 — 취소는 되돌리지 않습니다</RR>
+        <RR k="환불 시점">매출이 들어오는 즉시 자동 처리</RR>
+        <RR k="그때까지" total>
+          이 금액은 출금할 수 없습니다
         </RR>
       </Success>
       <Foot>
@@ -702,21 +735,21 @@ function RefundRejected({ scr, go }: any) {
 
 // ─── 스왑 · 출금 ───────────────────────────────────────────────────
 
-function Swap({ me, s, go, push, onDone }: any) {
-  const [mode, setMode] = useState<'redeem' | 'withdraw'>('redeem');
+function Swap({ s, go, push, onDone }: any) {
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const cap = BigInt((mode === 'redeem' ? s?.redeemable : s?.withdrawable) ?? '0');
+  // 뺄 수 있는 상한은 상품권 잔액이다. 원화로 바꾸는 일과 지갑으로 보내는 일이
+  // 한 번에 일어나므로 가맹점이 고를 것은 금액 하나뿐이다.
+  const cap = BigInt(s?.redeemable ?? '0');
   const amt = BigInt(amount || '0');
 
   const run = async () => {
     setBusy(true);
     try {
-      const path = mode === 'redeem' ? '/redemptions' : '/merchant/withdrawals';
-      await api(path, { method: 'POST', body: { amount, idempotencyKey: idem() } });
+      await api('/merchant/payouts', { method: 'POST', body: { amount, idempotencyKey: idem() } });
       onDone();
-      go({ s: 'swap-done', kind: mode, amount });
+      go({ s: 'swap-done', amount });
     } catch (e: any) {
       push(e.message, 'err', 6000);
     } finally {
@@ -726,22 +759,10 @@ function Swap({ me, s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar title="정산·출금" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
-      <UTabs
-        fill
-        tabs={[
-          { id: 'redeem', label: '원화로 정산' },
-          { id: 'withdraw', label: '지갑으로 출금' },
-        ]}
-        value={mode}
-        onChange={(v) => {
-          setMode(v as 'redeem' | 'withdraw');
-          setAmount('');
-        }}
-      />
+      <NavBar title="출금하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="bal-row" style={{ paddingTop: 12 }}>
-          <span className="lbl">{mode === 'redeem' ? '정산 가능' : '출금 가능'}</span>
+          <span className="lbl">출금 가능</span>
           <span className="amt tnum">
             <Won v={cap} />
           </span>
@@ -750,24 +771,22 @@ function Swap({ me, s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n="card" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">
-              {mode === 'redeem' ? '정산 지갑 (상품권)' : '정산 지갑 (원화 스테이블코인)'}
-            </span>
+            <span className="fh-name">가맹점 지갑 (상품권)</span>
           </div>
           <div className="frow">
-            <span className="fk">{mode === 'redeem' ? '정산할 금액' : '출금할 금액'}</span>
+            <span className="fk">출금할 금액</span>
             <input
               className="fv-input tnum"
               type="number"
               inputMode="numeric"
-              aria-label={mode === 'redeem' ? '정산할 금액' : '출금할 금액'}
+              aria-label="출금할 금액"
               placeholder="0"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />
           </div>
           {BigInt(s?.softHold ?? '0') > 0n && (
-            <FRow k="승인 대기 보류">
+            <FRow k="환불 대기로 보류">
               <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
             </FRow>
           )}
@@ -781,21 +800,17 @@ function Swap({ me, s, go, push, onDone }: any) {
 
         <FieldCard>
           <div className="fc-head">
-            <Ic n={mode === 'redeem' ? 'won' : 'bank'} className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">
-              {mode === 'redeem' ? '정산 지갑 (원화 스테이블코인)' : '출금 지갑'}
-            </span>
+            <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
+            <span className="fh-name">출금 지갑 (원화 스테이블코인)</span>
           </div>
           <FRow k="받는 금액">{won(amt)}</FRow>
         </FieldCard>
 
-        {mode === 'withdraw' && (
-          <div style={{ marginTop: 14 }}>
-            <Banner tone="warn">
-              출금한 금액은 자동 환불 대상에서 빠집니다. 이후 환불은 고객과 직접 협의해야 합니다.
-            </Banner>
-          </div>
-        )}
+        <div style={{ marginTop: 14 }}>
+          <Banner tone="warn">
+            출금한 금액은 자동 환불 대상에서 빠집니다. 이후 환불은 고객과 직접 협의해야 합니다.
+          </Banner>
+        </div>
       </Scroll>
       <Foot>
         <div className="row" style={{ padding: '0 4px 10px' }}>
@@ -809,7 +824,7 @@ function Swap({ me, s, go, push, onDone }: any) {
           )}
         </div>
         <button className="btn-block" disabled={busy || amt <= 0n || amt > cap} onClick={run}>
-          {busy ? <span className="spin" /> : mode === 'redeem' ? '원화로 정산하기' : '출금 지갑으로 보내기'}
+          {busy ? <span className="spin" /> : '출금하기'}
         </button>
       </Foot>
     </Screen>
@@ -817,15 +832,11 @@ function Swap({ me, s, go, push, onDone }: any) {
 }
 
 function SwapDone({ scr, go }: any) {
-  const redeem = scr.kind === 'redeem';
   return (
     <Screen>
-      <Success
-        title={redeem ? '정산 완료' : '출금 완료'}
-        amount={scr.amount}
-        note={redeem ? '정산 지갑에 원화 스테이블코인이 들어왔습니다' : '출금 지갑으로 보냈습니다'}
-      >
-        <RR k="받는 곳">{redeem ? '정산 지갑 (원화 스테이블코인)' : '출금 지갑'}</RR>
+      <Success title="출금 완료" amount={scr.amount} note="출금 지갑으로 보냈습니다">
+        <RR k="보낸 곳">가맹점 지갑 (상품권)</RR>
+        <RR k="받는 곳">출금 지갑 (원화 스테이블코인)</RR>
         <RR k="처리" total>
           완료
         </RR>
@@ -844,7 +855,7 @@ function SwapDone({ scr, go }: any) {
 const SALES_TABS = [
   { id: 'pay', label: '결제' },
   { id: 'refund', label: '환불' },
-  { id: 'settle', label: '정산' },
+  { id: 'settle', label: '출금' },
   { id: 'tax', label: '세금계산서', off: true },
 ];
 
@@ -858,7 +869,7 @@ function Sales({ history, go }: any) {
   const rows = useMemo(() => {
     const inMonth = payments.filter((p) => monthOf(p.createdAt) === month);
     if (tab === 'settle') {
-      // 상환(상품권→원화)과 출금(정산지갑→출금지갑)을 한 줄기로 보여 준다.
+      // 상품권을 원화로 바꿔 출금 지갑까지 보낸 기록을 한 줄기로 보여 준다.
       // 가맹점 입장에서는 '돈이 어디까지 왔는가' 하나의 흐름이다.
       return settlements
         .filter((r) => monthOf(r.createdAt) === month)
@@ -866,7 +877,7 @@ function Sales({ history, go }: any) {
           <Li
             key={r.id}
             icon={<Ic n={r.kind === 'redeem' ? 'swap' : 'bank'} className="ic" />}
-            title={r.kind === 'redeem' ? '원화로 정산' : '지갑으로 출금'}
+            title={r.kind === 'redeem' ? '원화로 전환' : '지갑으로 출금'}
             tag={<StatusBadge status={r.status} />}
             sub={mdhm(r.createdAt)}
             amount={<>{num(r.amount)}원</>}
@@ -912,14 +923,14 @@ function Sales({ history, go }: any) {
     ));
   }, [tab, month, history]);
 
-  // 합계는 지금 보고 있는 탭을 따라간다 — 정산 목록 위에 결제 합계가 떠 있으면
+  // 합계는 지금 보고 있는 탭을 따라간다 — 출금 목록 위에 결제 합계가 떠 있으면
   // 둘이 안 맞는 것처럼 읽힌다
   const summary = useMemo(() => {
     const inMonth = <T extends { createdAt: string }>(rows: T[]) =>
       rows.filter((r) => monthOf(r.createdAt) === month);
     if (tab === 'settle') {
       return {
-        label: '이 달 정산 합계',
+        label: '이 달 출금 합계',
         value: inMonth(settlements).reduce((a: bigint, r: any) => a + BigInt(r.amount), 0n),
       };
     }
@@ -968,7 +979,7 @@ function AllMenu({ pending, go, onLogout }: any) {
       <div className="menu-card-wrap">
         <div className="menu-card">
           <VoucherThumb tone="merchant" />
-          <b>가맹점 정산 지갑</b>
+          <b>가맹점 지갑</b>
           <Ic n="chevronDown" className="ic" />
         </div>
       </div>
@@ -983,11 +994,11 @@ function AllMenu({ pending, go, onLogout }: any) {
             onClick={() => go({ s: 'refunds' })}
           />
           <MenuRow icon="scan" label="결제받기" onClick={() => go({ s: 'qr' })} />
-          <MenuRow icon="swap" label="정산·출금" onClick={() => go({ s: 'swap' })} />
+          <MenuRow icon="swap" label="출금하기" onClick={() => go({ s: 'swap' })} />
         </MenuGroup>
 
         <MenuGroup>
-          <MenuRow icon="bank" label="정산지갑" onClick={() => go({ s: 'accounts' })} />
+          <MenuRow icon="bank" label="가맹점 지갑" onClick={() => go({ s: 'accounts' })} />
           <MenuRow icon="user" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
           <MenuRow icon="chart" label="매출 분석" />
           <MenuRow icon="store" label="제휴몰 입점" />
@@ -1012,23 +1023,23 @@ function AllMenu({ pending, go, onLogout }: any) {
   );
 }
 
-// ─── 정산지갑 · 가맹점 정보 ────────────────────────────────────────
+// ─── 가맹점 지갑 · 가맹점 정보 ────────────────────────────────────────
 
 function Accounts({ me, s, go }: any) {
   return (
     <Screen>
-      <NavBar title="정산지갑" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="가맹점 지갑" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       <div className="wdhead">
         <VoucherThumb tone="merchant" />
         <div className="wd-r">
-          <div className="wd-name">미정산 금액</div>
+          <div className="wd-name">지갑 잔액</div>
           <div className="wd-amt tnum">
             <Won v={s?.unsettledLct} />
           </div>
         </div>
       </div>
       <button className="wdrow" onClick={() => go({ s: 'swap' })}>
-        <b>정산·출금</b>
+        <b>출금하기</b>
         <span className="wd-link">
           바로가기 <Ic n="chevron" className="ic sm" />
         </span>
@@ -1039,10 +1050,10 @@ function Accounts({ me, s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="won" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">정산 지갑</span>
+            <span className="fh-name">가맹점 지갑</span>
           </div>
-          <FRow k="미정산 금액">{won(s?.unsettledLct)}</FRow>
-          <FRow k="정산 완료 (원화 스테이블코인)">{won(s?.settledMkrw)}</FRow>
+          <FRow k="지갑 잔액">{won(s?.unsettledLct)}</FRow>
+          <FRow k="원화 스테이블코인">{won(s?.settledMkrw)}</FRow>
           {BigInt(s?.softHold ?? '0') > 0n && (
             <FRow k="승인 대기로 보류">
               <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
@@ -1061,11 +1072,11 @@ function Accounts({ me, s, go }: any) {
         <div style={{ marginTop: 18 }}>
           <button className="btn-outline" disabled>
             <Ic n="plus" className="ic sm" />
-            정산지갑 추가
+            지갑 추가
           </button>
         </div>
         <p className="cnote center" style={{ marginTop: 12 }}>
-          가맹점 등록 시 정산 지갑과 출금 지갑이 자동으로 연결됩니다.
+          가맹점 등록 시 지갑 두 개가 자동으로 연결됩니다.
         </p>
       </Scroll>
     </Screen>
@@ -1083,12 +1094,12 @@ function MyPage({ me, s, go, onLogout }: any) {
           <MenuRow icon="store" label="가맹점 정보 변경" />
           <MenuRow
             icon="wallet"
-            label="정산지갑"
+            label="가맹점 지갑"
             note={won(s?.unsettledLct)}
             noteTone="plain"
             onClick={() => go({ s: 'accounts' })}
           />
-          <MenuRow icon="swap" label="정산·출금" onClick={() => go({ s: 'swap' })} />
+          <MenuRow icon="swap" label="출금하기" onClick={() => go({ s: 'swap' })} />
           <MenuRow icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
           <MenuRow icon="lock" label="간편비밀번호 재설정" />
           <MenuRow icon="monitor" label="PC로그인" />

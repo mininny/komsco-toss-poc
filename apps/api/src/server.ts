@@ -455,6 +455,40 @@ app.post('/merchant/withdrawals', async (req, reply) => {
   return reply.status(201).send(out);
 });
 
+/**
+ * 출금 — 상품권 매출을 원화로 바꿔 출금 지갑까지 한 번에 보낸다.
+ *
+ * 예전에는 '전환'과 '출금'이 따로였다. 가맹점이 하고 싶은 일은 하나뿐인데
+ * (받은 돈을 내 지갑으로 빼기) 화면과 API가 둘로 나뉘어, 전환만 해 두고 출금을
+ * 잊으면 돈이 중간에 서 있었다. 두 단계를 한 요청으로 묶는다.
+ *
+ * 두 단계 모두 요청 키에서 결정론적으로 파생된 id를 쓰므로, 중간에 끊겨 같은 키로
+ * 다시 불러도 이어서 끝난다 — 전환만 끝난 상태에서 재요청하면 출금부터 이어간다.
+ */
+app.post('/merchant/payouts', async (req, reply) => {
+  const s = requireRole(req, 'merchant');
+  const b = body(CreateRedemptionBody, req.body);
+  const out = await withIdempotency(
+    s.actorId,
+    b.idempotencyKey,
+    { amount: String(b.amount) },
+    async () => {
+      const redemption = await Settle.createRedemption(
+        s.actorId,
+        b.amount,
+        idempotencyEntityId(s.actorId, b.idempotencyKey, 'redemption'),
+      );
+      const withdrawal = await Settle.createWithdrawal(
+        s.actorId,
+        b.amount,
+        idempotencyEntityId(s.actorId, b.idempotencyKey, 'withdrawal'),
+      );
+      return { amount: String(b.amount), redemption, withdrawal };
+    },
+  );
+  return reply.status(201).send(out);
+});
+
 app.get('/merchant/feed', async (req, reply) => {
   const s = requireRole(req, 'merchant');
   await subscribe(reply, topics.merchant(s.actorId), req.headers['last-event-id'] as string | undefined);
