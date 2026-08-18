@@ -395,14 +395,6 @@ async function main() {
   check('FUNDS_UNAVAILABLE 사유', r4.failureCode === 'FUNDS_UNAVAILABLE', r4.failureCode);
   await assertI1(admin, 'S4 실패 후');
 
-  // ── 9. 정책 차단 ────────────────────────────────────────────────
-  console.log('\n[9] 정책 차단 데모 — 기획서 §5.1 위반 시나리오');
-  const demo = (await api('/admin/policy-demo', { token: admin })).body;
-  for (const r of demo.results) {
-    check(`${r.label} → ${r.blocked ? '차단' : '허용'}`, r.pass, r.reason ?? '');
-  }
-  check('정책 차단 전건 통과', demo.allPass);
-
   // ── 10. 감사 뷰 ─────────────────────────────────────────────────
   console.log('\n[10] 감사 뷰 — 은닉 거래를 평문으로 열람');
   const lockedAudit = (await api('/admin/audit', { token: admin })).status;

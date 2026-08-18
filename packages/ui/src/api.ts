@@ -133,10 +133,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(
+async function request<T>(
   path: string,
   opts: { method?: string; body?: unknown } = {},
-): Promise<T> {
+): Promise<{ data: T; res: Response }> {
   const r = await fetch(`${API_URL}${path}`, {
     method: opts.method ?? 'GET',
     headers: {
@@ -158,7 +158,28 @@ export async function api<T = any>(
     }
     throw new ApiError(e.code ?? 'INTERNAL', e.message ?? '오류가 발생했습니다', e.detail);
   }
-  return data as T;
+  return { data: data as T, res: r };
+}
+
+export async function api<T = any>(
+  path: string,
+  opts: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  return (await request<T>(path, opts)).data;
+}
+
+/**
+ * 목록 조회 — 본문은 배열, 전체 건수는 x-total-count 헤더에서 읽는다.
+ *
+ * 페이지네이션에는 전체 건수가 필요하지만 그렇다고 본문을 객체로 감싸면, 아직
+ * 옛 번들을 들고 있는 브라우저가 배열을 기대하다 터진다(실제로 그렇게 콘솔이
+ * 빈 화면이 됐다). 목록의 모양은 그대로 두고 부가 정보만 헤더로 받는다.
+ */
+export async function apiList<T = any>(path: string): Promise<{ items: T[]; total: number }> {
+  const { data, res } = await request<T[]>(path);
+  const items = Array.isArray(data) ? data : [];
+  const header = res.headers.get('x-total-count');
+  return { items, total: header === null ? items.length : Number(header) };
 }
 
 // ─── 게이트 API ─────────────────────────────────────────────────────

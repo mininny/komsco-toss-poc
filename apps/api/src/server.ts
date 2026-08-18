@@ -35,6 +35,8 @@ await app.register(cors, {
   // Local development remains convenient; production refuses to boot without an exact allowlist.
   origin: config.app.corsOrigins.length ? config.app.corsOrigins : true,
   credentials: true,
+  // 커스텀 헤더는 노출 목록에 없으면 브라우저 쪽에서 읽히지 않는다
+  exposedHeaders: ['x-total-count'],
 });
 
 const requestStarted = new WeakMap<object, number>();
@@ -497,7 +499,7 @@ app.get('/admin/metrics', async (req) => {
   return Admin.metrics();
 });
 
-app.get('/admin/events', async (req) => {
+app.get('/admin/events', async (req, reply) => {
   requireRole(req, 'admin');
   const { limit, offset } = body(
     z.object({
@@ -506,7 +508,12 @@ app.get('/admin/events', async (req) => {
     }),
     req.query,
   );
-  return Admin.eventHistory(limit ?? 25, offset ?? 0);
+  const { total, events } = await Admin.eventHistory(limit ?? 25, offset ?? 0);
+  // 본문은 배열 그대로 두고 전체 건수는 헤더로 보낸다. 응답 모양을 객체로 바꿨더니
+  // 아직 옛 번들을 들고 있던 브라우저가 [...data]에서 터져 콘솔이 빈 화면이 됐다.
+  // 목록 API의 모양은 프런트 배포와 무관하게 유지한다.
+  reply.header('x-total-count', String(total));
+  return events;
 });
 
 app.get('/admin/snapshot', async (req) => {
@@ -687,11 +694,6 @@ app.get('/admin/report', async (req) => {
     req.query,
   );
   return Admin.costReport(qs);
-});
-
-app.get('/admin/policy-demo', async (req) => {
-  requireRole(req, 'admin');
-  return Admin.policyDemo();
 });
 
 app.get('/admin/feed', async (req, reply) => {

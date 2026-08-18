@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AuditLock, ConsoleShell, Panel, Stat, Pill, Field, Ic, PersonaPicker, ExplorerLink,
-  AUDIT_EXPIRED_EVENT, api, clearAudit, idem, clearAuth, embedded, getToken, hasAudit, pinnedRole,
+  AUDIT_EXPIRED_EVENT, api, apiList, clearAudit, idem, clearAuth, embedded, getToken, hasAudit, pinnedRole,
   restoreSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
@@ -124,11 +124,9 @@ function EventTable() {
   const load = async (target: number) => {
     setBusy(true);
     try {
-      const r = await api<{ total: number; events: any[] }>(
-        `/admin/events?limit=${PAGE_SIZE}&offset=${target * PAGE_SIZE}`,
-      );
+      const r = await apiList<any>(`/admin/events?limit=${PAGE_SIZE}&offset=${target * PAGE_SIZE}`);
       setTotal(r.total);
-      setRows(r.events);
+      setRows(r.items);
       setPage(target);
     } finally {
       setBusy(false);

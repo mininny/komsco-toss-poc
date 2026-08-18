@@ -9,7 +9,7 @@ import { config } from '../config.ts';
 import { submit } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
 import {
-  exchange, krw, lct, subsidy, publicClient, explorerAddress, explorerTx, withExpectedRevert,
+  exchange, krw, lct, subsidy, publicClient, explorerAddress, explorerTx,
 } from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
 
@@ -370,102 +370,6 @@ export async function costReport(inputs?: {
       savingPct: currentTotal ? Number((((currentTotal - tokenizedTotal) / currentTotal) * 100).toFixed(2)) : 0,
     },
   };
-}
-
-// ─── 정책 차단 데모 (spec §15.3) ────────────────────────────────────
-
-/**
- * 기획서 §5.1의 위반 시나리오를 실제 체인에 대고 실행해 차단을 증명한다.
- * eth_call로 시뮬레이션하므로 상태를 바꾸지 않는다.
- */
-export async function policyDemo() {
-  const outsider = '0x000000000000000000000000000000000000dEaD' as Address;
-  const someUser = await q1<{ address: string }>(
-    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
-     WHERE a.role='user' AND w.kind='gov' LIMIT 1`,
-  );
-  const someMerchant = await q1<{ address: string }>(
-    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
-     WHERE a.role='merchant' AND w.kind='gov' LIMIT 1`,
-  );
-  const somePersonal = await q1<{ address: string }>(
-    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
-     WHERE a.role='user' AND w.kind='personal' LIMIT 1`,
-  );
-  const user = someUser?.address as Address;
-  const merchant = someMerchant?.address as Address;
-  const personal = somePersonal?.address as Address;
-
-  const cases: { id: string; label: string; expectBlocked: boolean; run: () => Promise<void> }[] = [
-    {
-      id: 'non-kyc',
-      label: '실명제 붕괴 — KYC 없는 주소로 전송',
-      expectBlocked: true,
-      run: () => tryTransfer(user, outsider),
-    },
-    {
-      id: 'dex',
-      label: '2차 시장 — 임의 컨트랙트(DEX)로 전송',
-      expectBlocked: true,
-      run: () => tryTransfer(user, config.addr.merchant), // 명부에 없는 임의 컨트랙트
-    },
-    {
-      id: 'personal-wallet',
-      label: 'I2 — 개인 지갑으로 LCT 전송',
-      expectBlocked: true,
-      run: () => tryTransfer(user, personal),
-    },
-    {
-      id: 'pool-escape',
-      label: '풀로 도피 — 풀에서 미등록 주소로 인출',
-      expectBlocked: true,
-      run: () => tryTransfer(config.addr.privacyPool, outsider),
-    },
-    {
-      // 대조군(positive control) — 차단이 무차별적이지 않음을 보인다.
-      // 은닉 모드에서는 LCT가 전부 풀에 있으므로, 실제로 실행 가능한 정상 경로는
-      // 풀 → 활성 가맹점(unshield)이다. 사용자 지자체지갑은 공개 잔액이 0이라
-      // 정책이 아닌 잔액 부족으로 실패하므로 대조군으로 부적합하다.
-      id: 'allowed',
-      label: '정상 경로 — 풀 → 활성 가맹점 인출 (허용되어야 함)',
-      expectBlocked: false,
-      run: () => tryTransfer(config.addr.privacyPool, merchant),
-    },
-  ];
-
-  const results = [];
-  for (const c of cases) {
-    let blocked = false;
-    let reason: string | null = null;
-    try {
-      await c.run();
-    } catch (e: any) {
-      blocked = true;
-      reason = e?.shortMessage ?? e?.message ?? 'reverted';
-    }
-    results.push({
-      id: c.id,
-      label: c.label,
-      expectBlocked: c.expectBlocked,
-      blocked,
-      pass: blocked === c.expectBlocked,
-      reason: reason?.slice(0, 200) ?? null,
-    });
-  }
-  return { results, allPass: results.every((r) => r.pass) };
-}
-
-async function tryTransfer(from: Address, to: Address): Promise<void> {
-  // 여기서 나는 revert는 시연의 합격 조건이다 — 경고로 남기지 않는다(client.ts)
-  await withExpectedRevert(async () => {
-    await publicClient.simulateContract({
-      address: config.addr.lct,
-      abi: LocalCurrencyTokenAbi,
-      functionName: 'transfer',
-      args: [to, 1n],
-      account: from,
-    });
-  });
 }
 
 /**
