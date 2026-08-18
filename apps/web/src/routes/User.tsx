@@ -54,6 +54,8 @@ type Scr =
   // 그 밖
   | { s: 'wallet' }
   | { s: 'accounts' }
+  | { s: 'deposit' }
+  | { s: 'deposit-done'; amount: string; bank: string; after: string }
   | { s: 'mypage' };
 
 const TABS: TabDef[] = [
@@ -216,6 +218,10 @@ export function UserApp() {
         return <Wallet me={me} balance={balance.data} go={go} />;
       case 'accounts':
         return <Accounts me={me} balance={balance.data} go={go} />;
+      case 'deposit':
+        return <Deposit balance={balance.data} go={go} push={push} onDone={refreshAll} />;
+      case 'deposit-done':
+        return <DepositDone scr={scr} go={go} />;
       case 'mypage':
         return <MyPage me={me} balance={balance.data} go={go} onLogout={logout} />;
     }
@@ -977,12 +983,121 @@ function Accounts({ me, balance, go }: any) {
         </FieldCard>
 
         <div style={{ marginTop: 18 }}>
+          <button className="btn-block" onClick={() => go({ s: 'deposit' })}>
+            입금하기
+          </button>
+        </div>
+        <div style={{ marginTop: 10 }}>
           <button className="btn-outline" disabled>
             <Ic n="plus" className="ic sm" />
             계좌등록
           </button>
         </div>
       </Scroll>
+    </Screen>
+  );
+}
+
+// ─── 입금 ──────────────────────────────────────────────────────────
+
+/**
+ * 은행에서 연결 지갑으로 입금.
+ *
+ * 상품권을 충전하려면 연결 지갑에 원화가 있어야 한다. 실제 서비스라면 오픈뱅킹으로
+ * 본인 은행 계좌에서 끌어오는 자리이고, 화면도 그 순서(은행 고르기 → 금액 → 입금)
+ * 를 그대로 따른다. PoC에는 은행이 없어 서버가 같은 자리에서 원화를 넣어 준다.
+ */
+const BANKS = ['국민은행', '신한은행', '하나은행', '우리은행', '농협은행', '카카오뱅크'];
+
+function Deposit({ balance, go, push, onDone }: any) {
+  const [bank, setBank] = useState<string | null>(null);
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+  const gross = BigInt(amount || '0');
+
+  const deposit = async () => {
+    setBusy(true);
+    try {
+      await api('/me/onramp', { method: 'POST', body: { amount, idempotencyKey: idem() } });
+      onDone();
+      go({
+        s: 'deposit-done',
+        amount,
+        bank: bank ?? '',
+        after: String(BigInt(balance?.mkrwPersonal ?? '0') + gross),
+      });
+    } catch (e: any) {
+      push(e.message, 'err', 6000);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Screen>
+      <NavBar title="입금하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
+      <Scroll white>
+        <div style={{ padding: '18px 0 4px' }}>
+          <KRow k="연결 지갑 잔액">{won(balance?.mkrwPersonal)}</KRow>
+        </div>
+
+        <div className="sec-row" style={{ marginTop: 14 }}>
+          <b>출금 은행</b>
+        </div>
+        <Chips options={BANKS} value={bank} onChange={setBank} />
+
+        <div className="sec-row" style={{ marginTop: 18 }}>
+          <b>입금 금액</b>
+        </div>
+        <input
+          className="amt-input"
+          inputMode="numeric"
+          aria-label="입금 금액"
+          placeholder="금액입력(원)"
+          value={gross > 0n ? num(gross) : ''}
+          onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
+        />
+        <div className="addrow">
+          {[100000, 500000, 1000000].map((v) => (
+            <button key={v} className="addbtn" onClick={() => setAmount(String(gross + BigInt(v)))}>
+              +{num(v)}원
+            </button>
+          ))}
+        </div>
+      </Scroll>
+      <Foot>
+        <button
+          className="btn-block"
+          disabled={busy || !bank || gross <= 0n}
+          onClick={deposit}
+        >
+          {busy ? <span className="spin" /> : !bank ? '출금 은행을 선택하십시오' : `${won(gross)} 입금하기`}
+        </button>
+      </Foot>
+    </Screen>
+  );
+}
+
+function DepositDone({ scr, go }: any) {
+  return (
+    <Screen>
+      <Success title="입금 완료" amount={scr.amount} note="연결 지갑에 바로 들어왔습니다">
+        <RR k="출금 은행">{scr.bank}</RR>
+        <RR k="입금한 곳">연결 지갑</RR>
+        <RR k="입금 후 잔액" total>
+          {won(scr.after)}
+        </RR>
+      </Success>
+      <Foot>
+        <div className="foot-row">
+          <button className="btn-ghost" onClick={() => go({ s: 'charge' })}>
+            충전하기
+          </button>
+          <button className="btn-block" onClick={() => go({ s: 'home' })}>
+            확인
+          </button>
+        </div>
+      </Foot>
     </Screen>
   );
 }

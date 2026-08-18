@@ -9,7 +9,8 @@ import { config } from '../config.ts';
 import { submit } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
 import {
-  exchange, krw, lct, subsidy, publicClient, explorerAddress, explorerTx,
+  exchange, krw, lct, subsidy, kycRegistry, merchantRegistry,
+  publicClient, explorerAddress, explorerTx,
 } from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
 
@@ -503,12 +504,22 @@ export async function onchainSnapshot() {
   );
   return Promise.all(
     rows.map(async (r) => {
-      const [mkrwPersonal, mkrwGov, openLct, shielded] = await Promise.all([
-        krw.read.balanceOf([r.personal]) as Promise<bigint>,
-        krw.read.balanceOf([r.gov]) as Promise<bigint>,
-        lct.read.balanceOf([r.gov]) as Promise<bigint>,
-        privacy.balanceOf(r.gov),
-      ]);
+      // 잔액과 함께 '지금 이 계정이 쓸 수 있는 상태인가'를 같이 읽는다. 콘솔은
+      // 명부를 바꾸는 곳이 아니라 상태를 보는 곳이므로 이 값들이 화면의 본문이다.
+      const [mkrwPersonal, mkrwGov, openLct, shielded, frozen, kycValid, merchantStatus] =
+        await Promise.all([
+          krw.read.balanceOf([r.personal]) as Promise<bigint>,
+          krw.read.balanceOf([r.gov]) as Promise<bigint>,
+          lct.read.balanceOf([r.gov]) as Promise<bigint>,
+          privacy.balanceOf(r.gov),
+          lct.read.frozen([r.gov]) as Promise<boolean>,
+          kycRegistry.read.isValid([r.gov]) as Promise<boolean>,
+          r.role === 'merchant'
+            ? (merchantRegistry.read.merchants([r.gov]) as Promise<
+                readonly [number, number, number, bigint]
+              >).then((m) => m[2])
+            : Promise.resolve(null),
+        ]);
       return {
         id: r.id,
         role: r.role,
@@ -522,6 +533,10 @@ export async function onchainSnapshot() {
         mkrwGov: String(mkrwGov),
         openLct: String(openLct),
         shieldedLct: String(shielded),
+        frozen,
+        kycValid,
+        // 0 None · 1 Active · 2 Suspended · 3 Terminated (MerchantRegistry)
+        merchantStatus,
       };
     }),
   );

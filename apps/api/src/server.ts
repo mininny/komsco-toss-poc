@@ -299,6 +299,40 @@ app.get('/me/history', async (req) => {
   };
 });
 
+/**
+ * 은행 입금 — 연결 지갑에 원화를 채운다.
+ *
+ * 실제 서비스라면 오픈뱅킹으로 사용자의 은행 계좌에서 돈을 끌어온다. PoC에는
+ * 은행이 없으므로 같은 자리에서 mKRW를 발행한다. 예전에는 운영자 콘솔에만 있어
+ * 시연자가 대신 눌러 줘야 했는데, 충전할 돈을 채우는 일은 사용자 자신의 일이라
+ * 사용자 앱으로 옮겼다. 한도는 사고를 막는 선에서만 둔다.
+ */
+app.post('/me/onramp', async (req, reply) => {
+  const s = requireRole(req, 'user');
+  const b = body(
+    z.object({
+      amount: z.coerce.bigint().positive().max(10_000_000n),
+      idempotencyKey: z.string().min(8),
+    }),
+    req.body,
+  );
+  const a = await loadActor(s.actorId);
+  const out = await withIdempotency(
+    s.actorId,
+    b.idempotencyKey,
+    { amount: String(b.amount) },
+    async () => {
+      const r = await Admin.mintMkrw(
+        a.personal as Address,
+        b.amount,
+        `onramp:${s.actorId}:${b.idempotencyKey}`,
+      );
+      return { amount: String(b.amount), hash: r.hash };
+    },
+  );
+  return reply.status(201).send(out);
+});
+
 app.get('/me/feed', async (req, reply) => {
   const s = readSession(req);
   const topic = s.role === 'merchant' ? topics.merchant(s.actorId) : topics.user(s.actorId);
