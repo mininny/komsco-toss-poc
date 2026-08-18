@@ -94,16 +94,15 @@ export async function metrics() {
 export async function auditView(target: Address | null, from?: Date, to?: Date) {
   const entries = await privacy.auditDecrypt(config.addr.auditor, target, { from, to });
 
-  // 모든 열람을 기록한다 — 감사자 EOA가 직접 온체인 증적을 남긴 뒤에만 평문
-  // 결과를 반환한다. 어댑터와 무관하게 항상 남긴다: 예전에는 PB profile일 때
-  // PB의 AuditGateway가 대신 기록해 준다고 보고 건너뛰었지만, 감사 조회를 자체
-  // 저널로 되돌린 뒤로는 아무도 기록하지 않아 onchain_tx가 비어 있었다.
+  // 모든 열람을 기록한다 — Mock profile도 감사자 EOA가 직접 온체인 증적을
+  // 남긴 뒤에만 평문 결과를 반환한다. 실제 PB profile은 AuditGateway가 수행한다
+  // (privacy-boost-backend의 handleAuditTransactions → auditLogger.LogAsync).
   const read = await q1<{ id: string }>(
     `INSERT INTO audit_reads (auditor, target, range_from, range_to)
      VALUES ($1,$2,$3,$4) RETURNING id::text`,
     [config.addr.auditor, target, from ?? null, to ?? null],
   );
-  {
+  if (privacy.kind === 'mock') {
     const digest = keccak256(
       toHex(JSON.stringify(entries, (_key, value) =>
         typeof value === 'bigint' ? String(value) : value)),
@@ -511,7 +510,10 @@ export async function onchainSnapshot() {
           krw.read.balanceOf([r.personal]) as Promise<bigint>,
           krw.read.balanceOf([r.gov]) as Promise<bigint>,
           lct.read.balanceOf([r.gov]) as Promise<bigint>,
-          privacy.balanceOf(r.gov),
+          // 프라이버시 어댑터는 바깥 서비스다. 그것 하나가 죽었다고 콘솔 전체가
+          // 비면 운영자는 명부도 상태도 못 본다 — 모르는 값은 null로 두고 나머지를
+          // 살린다 (화면에서는 '—'로 그린다).
+          privacy.balanceOf(r.gov).catch(() => null),
           lct.read.frozen([r.gov]) as Promise<boolean>,
           kycRegistry.read.isValid([r.gov]) as Promise<boolean>,
           r.role === 'merchant'
@@ -532,7 +534,7 @@ export async function onchainSnapshot() {
         mkrwPersonal: String(mkrwPersonal),
         mkrwGov: String(mkrwGov),
         openLct: String(openLct),
-        shieldedLct: String(shielded),
+        shieldedLct: shielded === null ? null : String(shielded),
         frozen,
         kycValid,
         // 0 None · 1 Active · 2 Suspended · 3 Terminated (MerchantRegistry)

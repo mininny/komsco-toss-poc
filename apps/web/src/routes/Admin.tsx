@@ -85,6 +85,19 @@ export function AdminApp() {
 
   return shell(
     <>
+      {/* usePoll은 실패해도 직전 값을 들고 있다. 알리지 않으면 낡은 표를 지금
+          상태로 착각하게 되므로, 새로 읽지 못하고 있다는 사실을 먼저 말한다.
+          한 번도 읽지 못했을 때는 말하지 않는다 — 페르소나를 고르기 전의 첫 폴링은
+          권한이 없어 반드시 실패하고, 그 실패는 사용자가 할 일이 없는 실패다 */}
+      {snapshot.data && snapshot.error && (
+        <div className="banner warn" style={{ margin: '0 0 16px' }}>
+          <Ic n="warn" className="ic sm" />
+          <p>
+            계정 현황을 새로 읽지 못했습니다 — 아래 표는 마지막으로 읽은 값입니다.
+            <span className="cnote"> ({snapshot.error.message})</span>
+          </p>
+        </div>
+      )}
       {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} />}
       {tab === 'logs' && <LiveLogs enabled={tab === 'logs'} />}
       {tab === 'audit' && <Audit push={push} />}
@@ -654,7 +667,7 @@ function Dash({ m, snapshot }: any) {
                   <td className="mono">
                     <ExplorerLink href={s.explorerGov}>{shortAddr(s.gov)}</ExplorerLink>
                   </td>
-                  <td className="tnum">{num(s.shieldedLct)}</td>
+                  <td className="tnum">{amt(s.shieldedLct)}</td>
                   <td className="tnum">{num(s.mkrwGov)}</td>
                   <td className="tnum">{num(s.mkrwPersonal)}</td>
                 </tr>
@@ -669,6 +682,9 @@ function Dash({ m, snapshot }: any) {
     </section>
   );
 }
+
+/** 읽지 못한 값은 0이 아니라 '모름'이다 — 0으로 그리면 잔액이 비었다고 읽힌다 */
+const amt = (v: string | null | undefined) => (v == null ? '—' : num(v));
 
 const ROLE_LABEL: Record<string, string> = {
   user: '사용자',
@@ -868,7 +884,7 @@ function Members({ snapshot, metrics, push, onDone }: any) {
                 <tr key={s.id}>
                   <td>{s.name}</td>
                   <td className="mono">{shortAddr(s.gov)}</td>
-                  <td className="tnum">{num(s.shieldedLct)}</td>
+                  <td className="tnum">{amt(s.shieldedLct)}</td>
                   <td>
                     <Pill tone={s.kycValid ? 'on' : 'off'}>{s.kycValid ? '확인됨' : '미확인'}</Pill>
                   </td>
@@ -922,7 +938,9 @@ function Members({ snapshot, metrics, push, onDone }: any) {
                 <tr key={s.id}>
                   <td>{s.name}</td>
                   <td className="mono">{shortAddr(s.gov)}</td>
-                  <td className="tnum">{num(BigInt(s.shieldedLct) + BigInt(s.openLct))}</td>
+                  <td className="tnum">
+                    {s.shieldedLct == null ? '—' : num(BigInt(s.shieldedLct) + BigInt(s.openLct))}
+                  </td>
                   <td>
                     <Pill tone={s.merchantStatus === 1 ? 'on' : s.merchantStatus === 2 ? 'warn' : 'off'}>
                       {MERCHANT_STATUS[s.merchantStatus ?? 0]}
@@ -1023,7 +1041,7 @@ function Subsidy({ metrics, busy, call }: any) {
 // ─── 비용 리포트 ───────────────────────────────────────────────────
 
 function Report() {
-  const [merchants, setMerchants] = useState(5000);
+  const [merchants, setMerchants] = useState(500000);
   const [days, setDays] = useState(250);
   const [charges, setCharges] = useState(1_200_000);
   const r = usePoll<any>(
@@ -1100,7 +1118,7 @@ function Report() {
       <div className="assume">
         <label>
           가맹점 수: {merchants.toLocaleString()}
-          <input type="range" min={100} max={50000} step={100} value={merchants}
+          <input type="range" min={100} max={500000} step={100} value={merchants}
             onChange={(e) => setMerchants(+e.target.value)} />
         </label>
         <label>
