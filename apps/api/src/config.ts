@@ -31,7 +31,7 @@ if (!['mock', 'pb'].includes(privacyAdapter)) {
   throw new Error('PRIVACY_ADAPTER must be mock or pb');
 }
 if (privacyAdapter === 'pb') {
-  for (const name of ['PB_SERVER_URL', 'PB_APP_ID']) req(name);
+  for (const name of ['PB_SERVER_URL', 'PB_APP_ID', 'PB_ADMIN_KEY']) req(name);
   if (Boolean(opt('PB_CLIENT_ID')) !== Boolean(opt('PB_CLIENT_SECRET'))) {
     throw new Error('PB_CLIENT_ID and PB_CLIENT_SECRET must be configured together');
   }
@@ -99,6 +99,7 @@ export const config = {
   privacyBoost: {
     serverUrl: opt('PB_SERVER_URL'),
     appId: opt('PB_APP_ID'),
+    adminKey: opt('PB_ADMIN_KEY'),
     auditGateway: opt('PB_AUDIT_GATEWAY') as Address | undefined,
     clientId: opt('PB_CLIENT_ID'),
     clientSecret: opt('PB_CLIENT_SECRET'),
