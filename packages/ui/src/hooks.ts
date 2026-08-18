@@ -48,7 +48,7 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
         try {
           const r = await fetch(`${API_URL}${path}`, {
             headers: {
-              ...authHeaders(path),
+              ...authHeaders(),
               accept: 'text/event-stream',
               ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
             },

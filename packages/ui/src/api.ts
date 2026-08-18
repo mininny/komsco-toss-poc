@@ -70,56 +70,40 @@ export function clearAuth() {
 export const getToken = () => localStorage.getItem(tokenKey(activeRole));
 export const getActorId = () => localStorage.getItem(actorKey(activeRole));
 
-// ─── 데모 게이트 · 감사자 인증 ──────────────────────────────────────
+// ─── 데모 게이트 ────────────────────────────────────────────────────
 //
-// 페르소나 세션과는 다른 층이다.
+// 페르소나 세션과는 다른 층이다. 게이트 토큰은 데모 자체를 여는 열쇠이고, 모든
+// 요청에 x-chak-gate로 붙는다. 역할과 무관하므로 역할별로 나누지 않는다
+// (한 사람 = 한 계정).
 //
-//   게이트 토큰   데모 자체를 여는 열쇠. 모든 요청에 x-chak-gate로 붙는다.
-//                 역할과 무관하므로 역할별로 나누지 않는다(한 사람 = 한 계정).
-//   감사자 토큰   운영자 콘솔의 감사 로그만 여는 열쇠. /admin/audit* 에만 붙이고
-//                 1시간이면 만료된다. 다른 요청에 실어 보낼 이유가 없다.
-//
-// 서버가 401로 되돌리면 해당 토큰을 지우고 이벤트를 쏜다. 화면(App.tsx·Admin.tsx)은
-// 그 이벤트만 듣고 잠금 화면으로 돌아간다 — 만료를 화면마다 따로 다루지 않는다.
+// 서버가 401로 되돌리면 토큰을 지우고 이벤트를 쏜다. 화면(App.tsx)은 그 이벤트만
+// 듣고 로그인 화면으로 돌아간다 — 만료를 화면마다 따로 다루지 않는다.
 
 const GATE_TOKEN_KEY = 'chak.gate.token';
 const GATE_USER_KEY = 'chak.gate.user';
-const AUDIT_TOKEN_KEY = 'chak.audit.token';
 
 export const GATE_EXPIRED_EVENT = 'chak:gate-expired';
-export const AUDIT_EXPIRED_EVENT = 'chak:audit-expired';
 
 export const getGateToken = () => localStorage.getItem(GATE_TOKEN_KEY);
 export const getGateUser = () => localStorage.getItem(GATE_USER_KEY);
-export const getAuditToken = () => localStorage.getItem(AUDIT_TOKEN_KEY);
-export const hasAudit = () => !!getAuditToken();
 
-export function clearAudit() {
-  localStorage.removeItem(AUDIT_TOKEN_KEY);
-}
-
-/** 데모에서 완전히 나간다 — 게이트·감사자·역할 세션을 모두 버린다 */
+/** 데모에서 완전히 나간다 — 게이트·역할 세션을 모두 버린다 */
 export function signOutDemo() {
   localStorage.removeItem(GATE_TOKEN_KEY);
   localStorage.removeItem(GATE_USER_KEY);
-  clearAudit();
   for (const r of ['user', 'merchant', 'admin'] as Role[]) {
     localStorage.removeItem(tokenKey(r));
     localStorage.removeItem(actorKey(r));
   }
 }
 
-const isAuditPath = (path: string) => path.startsWith('/admin/audit');
-
 /** api()와 SSE(hooks.ts)가 같은 헤더를 쓰도록 한 곳에서 만든다 */
-export function authHeaders(path: string): Record<string, string> {
+export function authHeaders(): Record<string, string> {
   const token = getToken();
   const gate = getGateToken();
-  const audit = getAuditToken();
   return {
     ...(token ? { authorization: `Bearer ${token}` } : {}),
     ...(gate ? { 'x-chak-gate': gate } : {}),
-    ...(audit && isAuditPath(path) ? { 'x-chak-audit': audit } : {}),
   };
 }
 
@@ -141,7 +125,7 @@ async function request<T>(
     method: opts.method ?? 'GET',
     headers: {
       'content-type': 'application/json',
-      ...authHeaders(path),
+      ...authHeaders(),
     },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
@@ -152,9 +136,6 @@ async function request<T>(
     if (e.code === 'AUTH_REQUIRED') {
       signOutDemo();
       window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
-    } else if (e.code === 'AUDIT_LOCKED') {
-      clearAudit();
-      window.dispatchEvent(new Event(AUDIT_EXPIRED_EVENT));
     }
     throw new ApiError(e.code ?? 'INTERNAL', e.message ?? '오류가 발생했습니다', e.detail);
   }
@@ -223,16 +204,6 @@ export async function verifyGate(): Promise<string | null> {
     if (e instanceof ApiError && e.code === 'AUTH_REQUIRED') return null;
     return getGateUser(); // 백엔드 장애 — 토큰은 그대로 두고 화면을 열어 둔다
   }
-}
-
-/** 감사자 인증 — .env에 고정된 계정으로만 열린다 (apps/api/src/lib/gate.ts) */
-export async function unlockAudit(username: string, password: string): Promise<string> {
-  const r = await api<{ token: string; auditor: string }>('/auth/audit', {
-    method: 'POST',
-    body: { username, password },
-  });
-  localStorage.setItem(AUDIT_TOKEN_KEY, r.token);
-  return r.auditor;
 }
 
 /** 모든 변경 API가 요구하는 멱등성 키 */

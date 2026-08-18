@@ -34,11 +34,10 @@ const key = () => `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
  * 실제로 잠겨 있는지 검증할 수 없다.
  */
 let gateToken = '';
-let auditToken = '';
 
 async function api(
   path: string,
-  opts: { method?: string; token?: string; body?: unknown; audit?: boolean } = {},
+  opts: { method?: string; token?: string; body?: unknown } = {},
 ): Promise<any> {
   const r = await fetch(`${API}${path}`, {
     method: opts.method ?? 'GET',
@@ -46,7 +45,6 @@ async function api(
       'content-type': 'application/json',
       ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
       ...(gateToken ? { 'x-chak-gate': gateToken } : {}),
-      ...(opts.audit && auditToken ? { 'x-chak-audit': auditToken } : {}),
     },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
@@ -397,26 +395,17 @@ async function main() {
 
   // ── 10. 감사 뷰 ─────────────────────────────────────────────────
   console.log('\n[10] 감사 뷰 — 은닉 거래를 평문으로 열람');
-  const lockedAudit = (await api('/admin/audit', { token: admin })).status;
-  check('운영자 세션만으로는 감사 뷰 차단', lockedAudit === 401, `status=${lockedAudit}`);
-
-  const unlock = await api('/auth/audit', {
-    method: 'POST',
-    body: {
-      username: process.env.AUDIT_USERNAME ?? 'auditor',
-      password: process.env.AUDIT_PASSWORD ?? 'chak-audit-2026',
-    },
-  });
-  check('감사자 계정으로 잠금 해제', unlock.status === 200, JSON.stringify(unlock.body));
-  auditToken = unlock.body?.token ?? '';
-
-  const audit = (await api('/admin/audit', { token: admin, audit: true })).body;
+  const audit = (await api('/admin/audit', { token: admin })).body;
   const sends = audit.filter((a: any) => a.kind === 'send');
   check('감사 뷰에서 은닉 전송 조회 가능', sends.length > 0, `${audit.length} entries`);
   check('상대방 이름 해석', sends.some((a: any) => a.fromName && a.toName),
     JSON.stringify(sends[0] ?? {}));
-  const reads = (await api('/admin/audit/reads', { token: admin, audit: true })).body;
+  const reads = (await api('/admin/audit/reads', { token: admin })).body;
   check('열람 이력 기록됨', reads.length > 0, `${reads.length} reads`);
+
+  // 사용자·가맹점 세션으로는 여전히 닫혀 있다 — 역할이 문이다
+  const asUser = (await api('/admin/audit', { token: u1 })).status;
+  check('사용자 세션은 감사 뷰 차단', asUser === 403, `status=${asUser}`);
 
   // ── 11. 비용 리포트 ─────────────────────────────────────────────
   console.log('\n[11] 비용 리포트');

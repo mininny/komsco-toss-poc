@@ -13,8 +13,7 @@ import { idempotencyEntityId, withIdempotency } from './lib/idempotency.ts';
 import { signToken, readSession, requireRole, loadActor } from './lib/auth.ts';
 import {
   assertNotThrottled, clearFailures, hashPassword, normalizeUsername, readGate,
-  recordFailure, requireAuditor, signAuditToken, signGateToken, throttleKey,
-  verifyAuditor, verifyPassword,
+  recordFailure, signGateToken, throttleKey, verifyPassword,
 } from './lib/gate.ts';
 import { subscribe, topics } from './realtime/sse.ts';
 import { recordActivity, subscribeActivity } from './realtime/activity.ts';
@@ -179,31 +178,6 @@ app.post('/auth/signin', async (req) => {
 app.get('/auth/session', async (req) => {
   const gate = readGate(req);
   return { username: gate.username };
-});
-
-/**
- * 감사자 인증 — 운영자 콘솔의 '감사 로그' 탭을 여는 두 번째 문.
- *
- * 데모 계정으로 들어온 뒤에도 여기서 .env의 감사자 계정을 다시 대야 한다.
- * 발급된 토큰은 /admin/audit* 에만 통하고 1시간 뒤 만료된다.
- */
-app.post('/auth/audit', async (req) => {
-  const b = body(Credentials, req.body);
-  const key = throttleKey(req, `audit:${b.username}`);
-  assertNotThrottled(key);
-
-  if (!verifyAuditor(b.username, b.password)) {
-    recordFailure(key);
-    recordActivity('backend', '감사자 인증 실패', { username: b.username, demoUser: req.demoUser }, 'warn');
-    throw new AppError('AUTH_INVALID', 401);
-  }
-
-  clearFailures(key);
-  recordActivity('backend', '감사자 인증 성공 · 감사 로그 열람 허용', {
-    username: config.audit.username,
-    demoUser: req.demoUser,
-  });
-  return { token: signAuditToken(config.audit.username), auditor: config.audit.username };
 });
 
 // ─── auth ───────────────────────────────────────────────────────────
@@ -521,16 +495,16 @@ app.get('/admin/snapshot', async (req) => {
   return Admin.onchainSnapshot();
 });
 
-// 감사 로그는 운영자 세션만으로 열리지 않는다 — 감사자 인증(/auth/audit)이 더 필요하다
+// 감사 로그는 운영자 세션이면 열린다. 데모 게이트를 통과한 사람만 여기까지 오므로
+// 문을 하나 더 두지 않는다 — 대신 누가 언제 무엇을 열람했는지는 그대로 남긴다.
 app.get('/admin/audit', async (req) => {
-  requireRole(req, 'admin');
-  const auditor = requireAuditor(req);
+  const s = requireRole(req, 'admin');
   const { target, from, to } = body(
     z.object({ target: z.string().optional(), from: z.string().optional(), to: z.string().optional() }),
     req.query,
   );
   recordActivity('backend', '감사 로그 열람', {
-    auditor, target: target ?? '전체', demoUser: req.demoUser,
+    auditor: s.displayName, target: target ?? '전체', demoUser: req.demoUser,
   });
   return Admin.auditView(
     (target as Address) ?? null,
@@ -541,7 +515,6 @@ app.get('/admin/audit', async (req) => {
 
 app.get('/admin/audit/reads', async (req) => {
   requireRole(req, 'admin');
-  requireAuditor(req);
   return Admin.auditReads();
 });
 

@@ -26,18 +26,6 @@ if (process.env.NODE_ENV === 'production' && corsOrigins.length === 0) {
   throw new Error('missing env: CORS_ORIGINS (comma-separated exact web origins)');
 }
 
-// 감사 로그 열람 계정. 데모 게이트 계정(app_users)과 달리 가입으로 얻을 수 없고
-// 운영자가 .env로만 정한다 — 감사 권한을 스스로 부여하는 경로를 만들지 않는다.
-// 개발 기본값은 편의용이며, 프로덕션에서는 반드시 직접 지정해야 부팅된다.
-const auditUsername = opt('AUDIT_USERNAME') ?? 'auditor';
-const auditPassword = opt('AUDIT_PASSWORD') ?? 'chak-audit-2026';
-if (process.env.NODE_ENV === 'production' && !opt('AUDIT_PASSWORD')) {
-  throw new Error('missing env: AUDIT_PASSWORD (감사 로그 열람 비밀번호)');
-}
-if (auditPassword.length < 8) {
-  throw new Error('AUDIT_PASSWORD must be at least 8 characters');
-}
-
 const privacyAdapter = (process.env.PRIVACY_ADAPTER ?? 'mock') as 'mock' | 'pb';
 if (!['mock', 'pb'].includes(privacyAdapter)) {
   throw new Error('PRIVACY_ADAPTER must be mock or pb');
@@ -106,11 +94,6 @@ export const config = {
     cancelSoftHold: bool('CANCEL_SOFT_HOLD', true),
     privacyAdapter,
     discountRateBps: num('DISCOUNT_RATE_BPS', 1000),
-  },
-
-  audit: {
-    username: auditUsername,
-    password: auditPassword,
   },
 
   privacyBoost: {

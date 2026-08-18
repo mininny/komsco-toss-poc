@@ -87,7 +87,6 @@ export const ErrorCode = {
   AUTH_INVALID: '아이디 또는 비밀번호가 올바르지 않습니다',
   USERNAME_TAKEN: '이미 사용 중인 아이디입니다',
   INVALID_CREDENTIALS_FORMAT: '아이디·비밀번호 형식을 확인해 주세요',
-  AUDIT_LOCKED: '감사 로그는 감사자 인증이 필요합니다',
   TOO_MANY_ATTEMPTS: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요',
 } as const;
 export type ErrorCode = keyof typeof ErrorCode;

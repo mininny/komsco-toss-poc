@@ -28,9 +28,9 @@ pnpm dev                   # API(:3001) + 통합 앱(:5180) 동시 실행
 
 ## 접근 통제
 
-문이 두 개입니다. 하나는 데모 전체, 하나는 감사 로그.
+문은 하나입니다 — 데모 게이트. 그 안쪽은 페르소나 역할로만 나뉩니다.
 
-### 1. 데모 게이트 — 발급된 계정만
+### 데모 게이트 — 발급된 계정만
 
 첫 방문자는 역할 선택 화면도 보지 못하고 로그인 화면을 만납니다. **가입 화면은
 없습니다** — 계정은 운영자가 CLI로 미리 만든 것만 존재하므로, 주소를 아는 것만
@@ -69,27 +69,19 @@ curl localhost:3001/personas
 비밀번호는 해시로만 저장되므로 발급 시 출력된 값을 놓치면 다시 볼 수 없습니다.
 잃어버리면 `remove` 후 `add`로 재발급합니다.
 
-### 2. 감사 로그 — 감사자 계정
+### 감사 로그
 
-운영자 콘솔의 **감사 로그** 탭은 운영자로 로그인해도 잠겨 있습니다. 결제 평문을
-보는 권한을 운영 권한과 분리했기 때문입니다. 탭을 열면 감사자 인증 화면이 뜨고,
-`.env`에 고정된 계정으로만 열립니다.
+운영자 콘솔의 **감사 로그** 탭은 운영자 세션이면 열립니다. 한때 감사자 계정으로
+한 겹 더 잠갔지만, 데모 계정 자체가 화이트리스트라 두 번째 문이 걸러 내는 사람이
+없었고 시연 중 비밀번호를 한 번 더 대는 마찰만 남았습니다.
 
-```text
-AUDIT_USERNAME=auditor
-AUDIT_PASSWORD=chak-audit-2026     # 시연 전에 반드시 바꾸세요
-```
+열람 증적은 그대로입니다 — 누가 언제 무엇을 열었는지 `audit_reads`와 온체인에
+남고, 콘솔의 **열람 증적** 칸에서 바로 보입니다. 사용자·가맹점 세션으로는 여전히
+403입니다.
 
-가입으로 얻을 수 없는 값입니다 — 감사 권한을 스스로 부여하는 경로를 만들지
-않았습니다. 인증하면 `x-chak-audit` 토큰이 **1시간** 발급되고, `/admin/audit`와
-`/admin/audit/reads`에만 통합니다. 만료되거나 화면의 **잠그기**를 누르면 평문이
-즉시 사라집니다. 열람은 기존대로 `audit_reads`와 온체인에 증적이 남습니다.
-
-`NODE_ENV=production`인 API는 `AUDIT_PASSWORD`가 없으면 시작하지 않습니다.
-
-> 세 토큰(데모 게이트·페르소나 세션·감사자)은 같은 `JWT_SECRET`으로 서명하되
-> `kind` 클레임이 다릅니다. 게이트 토큰을 `Authorization` 헤더에 넣어 운영자인
-> 척하는 식의 교차 사용은 거부됩니다.
+> 두 토큰(데모 게이트·페르소나 세션)은 같은 `JWT_SECRET`으로 서명하되 `kind`
+> 클레임이 다릅니다. 게이트 토큰을 `Authorization` 헤더에 넣어 운영자인 척하는
+> 식의 교차 사용은 거부됩니다.
 
 ## 실제 Privacy Boost 로컬 시연
 
@@ -298,7 +290,7 @@ node scripts/deploy-aws.mjs --web-origin=https://<프로젝트>.vercel.app
 | `node scripts/deploy-aws.mjs --status` | 서비스·DB 상태 |
 | `node scripts/deploy-aws.mjs --destroy --confirm` | RDS·App Runner 삭제 |
 
-비밀(개인키·니모닉·`KEYSTORE_MASTER_KEY`·`JWT_SECRET`·`AUDIT_PASSWORD`·DB URL)은
+비밀(개인키·니모닉·`KEYSTORE_MASTER_KEY`·`JWT_SECRET`·DB URL)은
 SSM SecureString(`/chak/prod/*`)에 들어가고 컨테이너가 실행 시 읽습니다. 이미지에는
 `.env`가 들어가지 않습니다(`.dockerignore`).
 
@@ -341,11 +333,9 @@ VITE_API_URL=https://api.example.com
 
 ```text
 CORS_ORIGINS=https://app.example.com,https://staging.example.com
-AUDIT_USERNAME=auditor
-AUDIT_PASSWORD=<감사 로그 열람용 비밀번호>
 ```
 
-`NODE_ENV=production`인 API는 `CORS_ORIGINS`·`AUDIT_PASSWORD`가 없으면 시작하지 않습니다. API는 SSE와 긴 처리 요청을 사용하므로
+`NODE_ENV=production`인 API는 `CORS_ORIGINS`가 없으면 시작하지 않습니다. API는 SSE와 긴 처리 요청을 사용하므로
 Vercel rewrite로 우회시키지 않고 HTTPS API 도메인을 직접 호출합니다.
 
 > 기술명세 §13은 역할별로 앱 3개(`web-user` `web-merchant` `web-admin`)를 두는

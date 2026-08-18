@@ -40,7 +40,6 @@ const todayAt = (hour: number) => {
 };
 
 const GATE_TOKEN = 'test-gate-token';
-const AUDIT_TOKEN = 'test-audit-token';
 
 const auditEntries = [
   {
@@ -95,27 +94,8 @@ async function mockPublicApi(page: Page) {
       await route.fulfill({ json: { username: 'demo-tester' } });
       return;
     }
-    if (path.endsWith('/auth/audit')) {
-      const sent = route.request().postDataJSON();
-      if (sent.username !== 'auditor' || sent.password !== 'chak-audit-2026') {
-        await route.fulfill({
-          status: 401,
-          json: { error: { code: 'AUTH_INVALID', message: '아이디 또는 비밀번호가 올바르지 않습니다' } },
-        });
-        return;
-      }
-      await route.fulfill({ json: { token: AUDIT_TOKEN, auditor: 'auditor' } });
-      return;
-    }
-    // 감사 로그: 운영자 세션 위에 감사자 토큰이 더 필요하다
+    // 감사 로그: 운영자 세션이면 열린다 (별도 감사자 인증 없음)
     if (path.includes('/admin/audit')) {
-      if (headers['x-chak-audit'] !== AUDIT_TOKEN) {
-        await route.fulfill({
-          status: 401,
-          json: { error: { code: 'AUDIT_LOCKED', message: '감사 로그는 감사자 인증이 필요합니다' } },
-        });
-        return;
-      }
       await route.fulfill({ json: path.endsWith('/reads') ? [] : auditEntries });
       return;
     }
@@ -351,31 +331,18 @@ test('merchant revenue excludes refunds, and refunded rows read as struck throug
   await expect(page.locator('.krow')).toContainText('55,000원');
 });
 
-test('audit log stays locked behind the auditor credential inside the admin console', async ({ page }) => {
+test('audit log opens for anyone who reached the admin console', async ({ page }) => {
   await page.goto('/admin');
   await page.getByRole('button', { name: /운영자/ }).click();
   await page.getByRole('button', { name: '감사 로그' }).first().click();
 
-  // 운영자로 로그인해도 평문은 보이지 않는다
-  await expect(page.getByRole('heading', { name: '감사자 인증' })).toBeVisible();
-  await expect(page.getByText('동네슈퍼')).toHaveCount(0);
-
-  await page.getByLabel('감사자 아이디').fill('auditor');
-  await page.getByLabel('비밀번호').fill('wrong-password');
-  await page.getByRole('button', { name: '잠금 해제' }).click();
-  await expect(page.getByText('아이디 또는 비밀번호가 올바르지 않습니다')).toBeVisible();
-  await expect(page.getByText('동네슈퍼')).toHaveCount(0);
-
-  await page.getByLabel('비밀번호').fill('chak-audit-2026');
-  await page.getByRole('button', { name: '잠금 해제' }).click();
+  // 두 번째 문은 없앴다 — 데모 계정 자체가 화이트리스트이므로 운영자로 들어왔으면 읽는다
+  await expect(page.getByRole('heading', { name: '감사자 인증' })).toHaveCount(0);
+  await expect(page.getByLabel('감사자 아이디')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '잠그기' })).toHaveCount(0);
 
   await expect(page.getByText('운영자 열람 · 중앙원장 평문')).toBeVisible();
   await expect(page.getByText('동네슈퍼')).toBeVisible();
-
-  // 다시 잠그면 평문이 즉시 사라진다
-  await page.getByRole('button', { name: '잠그기' }).click();
-  await expect(page.getByRole('heading', { name: '감사자 인증' })).toBeVisible();
-  await expect(page.getByText('동네슈퍼')).toHaveCount(0);
 });
 
 test('admin exposes a dedicated readable Korean live backend log page', async ({ page }) => {

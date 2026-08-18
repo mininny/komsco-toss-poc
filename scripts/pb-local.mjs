@@ -433,7 +433,7 @@ function writeProfile(values) {
     ]],
     ['Chak API', [
       'PORT', 'DATABASE_URL', 'CANCEL_APPROVAL_TIMEOUT_SEC', 'CANCEL_SOFT_HOLD',
-      'PRIVACY_ADAPTER', 'DISCOUNT_RATE_BPS', 'AUDIT_USERNAME', 'AUDIT_PASSWORD',
+      'PRIVACY_ADAPTER', 'DISCOUNT_RATE_BPS',
     ]],
     ['real Privacy Boost deployment', [
       'PB_SERVER_URL', 'PB_ADMIN_KEY', 'PB_APP_ID', 'PB_AUDIT_GATEWAY',
@@ -495,8 +495,6 @@ function profileValues(existing, deployment, pbEnv, appId, actors, contracts) {
     PRIVACY_ADAPTER: 'pb',
     DISCOUNT_RATE_BPS: 1000,
     // 감사 로그 열람 계정 — 한 번 정하면 재생성해도 유지한다
-    AUDIT_USERNAME: existing.AUDIT_USERNAME ?? 'auditor',
-    AUDIT_PASSWORD: existing.AUDIT_PASSWORD ?? 'chak-audit-2026',
     PB_SERVER_URL: PB_PUBLIC_URL,
     PB_ADMIN_KEY: pbEnv.SUPERADMIN_KEY,
     PB_APP_ID: appId,
