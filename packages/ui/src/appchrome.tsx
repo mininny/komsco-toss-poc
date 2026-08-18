@@ -453,7 +453,7 @@ export const NoteCard = ({
 /** 마이페이지 인사 띠 */
 export const Hello = ({ name }: { name: string }) => (
   <div className="hello">
-    <b>{name}</b> 님 안녕하세요.
+    <b>{name}</b> 님, 안녕하십니까.
   </div>
 );
 

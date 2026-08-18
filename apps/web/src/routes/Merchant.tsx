@@ -334,7 +334,7 @@ function QrIssue({ go, push }: any) {
       <Scroll white>
         <div className="amt-display">
           <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
-          <div className="hint">받을 금액을 입력하세요</div>
+          <div className="hint">받을 금액을 입력하십시오</div>
         </div>
         <input
           className="amt-input"
@@ -406,7 +406,7 @@ function QrShow({ qr, me, go, push }: any) {
                 남은시간 <b>{mmss}</b>
               </div>
             )}
-            {left === 0 && <div className="warncheck">만료되었습니다 · 다시 발급하세요</div>}
+            {left === 0 && <div className="warncheck">만료되었습니다 · 다시 발급하십시오</div>}
           </div>
           <div style={{ marginTop: 14 }}>
             <Banner>
@@ -671,7 +671,7 @@ function RefundReject({ c, go, push, onDone }: any) {
 function RefundDone({ scr, go }: any) {
   return (
     <Screen>
-      <Success title="환불 승인 완료" amount={scr.amount} note="고객에게 즉시 환급됐어요">
+      <Success title="환불 승인 완료" amount={scr.amount} note="고객에게 즉시 환급되었습니다">
         <RR k="정산 잔액 차감">-{won(scr.amount)}</RR>
         <RR k="처리 방식">승인 즉시 정산</RR>
         <RR k="남은 미정산액" total>
@@ -692,7 +692,7 @@ function RefundRejected({ scr, go }: any) {
     <Screen>
       <Success
         tone="bad"
-        title="요청을 반려했어요"
+        title="요청을 반려했습니다"
         amount={scr.amount}
         note="고객 앱에 거절 사실이 전달됐습니다"
       >
@@ -829,7 +829,7 @@ function SwapDone({ scr, go }: any) {
       <Success
         title={redeem ? '정산 완료' : '출금 완료'}
         amount={scr.amount}
-        note={redeem ? '정산 계좌에 원화가 들어왔어요' : '출금 계좌로 보냈어요'}
+        note={redeem ? '정산 계좌에 원화가 들어왔습니다' : '출금 계좌로 보냈습니다'}
       >
         <RR k="받는 곳">{redeem ? '정산 계좌' : '출금 계좌'}</RR>
         <RR k="처리" total>

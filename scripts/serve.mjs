@@ -56,7 +56,7 @@ const ROLES = {
 };
 
 if (!existsSync(ROOT)) {
-  console.error(`빌드 산출물이 없습니다: ${ROOT}\n먼저 실행하세요:  pnpm demo:build`);
+  console.error(`빌드 산출물이 없습니다: ${ROOT}\n먼저 실행하십시오:  pnpm demo:build`);
   process.exit(1);
 }
 

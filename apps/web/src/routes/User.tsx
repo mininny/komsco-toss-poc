@@ -69,7 +69,7 @@ const REASONS = ['단순 변심', '상품 불량', '서비스 미제공', '결�
 /** 홈 배너 문구 — 목록의 상태 라벨보다 한 줄로 읽히는 말이 필요하다 */
 const CANCEL_BANNER: Record<string, string> = {
   completed: '환불 완료',
-  rejected: '취소 요청이 거절됐어요',
+  rejected: '취소 요청이 거절되었습니다',
   expired: '가맹점 무응답으로 만료',
   failed: '취소 처리 실패',
 };
@@ -529,7 +529,7 @@ function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
 function ChargeDone({ charge, go }: any) {
   return (
     <Screen>
-      <Success title="충전 완료" amount={charge.grossAmount} note="지역사랑상품권이 충전되었어요">
+      <Success title="충전 완료" amount={charge.grossAmount} note="지역사랑상품권이 충전되었습니다">
         <RR k="결제 금액 (연결 지갑)">{won(charge.payerAmount)}</RR>
         <RR k="충전된 상품권" total>
           {won(charge.grossAmount)}
@@ -601,7 +601,7 @@ function PayAmount({ scr, go, balance }: any) {
       <Scroll white>
         <div className="amt-display">
           <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
-          <div className="hint">{scr.merchantName} · 결제할 금액을 입력하세요</div>
+          <div className="hint">{scr.merchantName} · 결제할 금액을 입력하십시오</div>
         </div>
         <div className="amt-field">
           <input
@@ -707,7 +707,7 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
         </FieldCard>
         <div style={{ marginTop: 12 }}>
           <Banner>
-            가맹점과 결제 금액을 확인한 뒤 결제하세요. 결제 내역은 나와 가맹점만 볼 수 있습니다.
+            가맹점과 결제 금액을 확인한 뒤 결제하십시오. 결제 내역은 나와 가맹점만 볼 수 있습니다.
           </Banner>
         </div>
       </Scroll>
@@ -1249,14 +1249,14 @@ function RefundReq({ p, go, push, onDone }: any) {
 
         <div className="sec-row" style={{ marginTop: 18 }}>
           <b>취소 사유</b>
-          <span className="more">가맹점에 전달돼요</span>
+          <span className="more">가맹점에 전달됩니다</span>
         </div>
         <Chips options={REASONS} value={reason} onChange={setReason} />
 
         <div style={{ marginTop: 16 }}>
           <Banner>
             요청은 <b>가맹점이 승인해야</b> 최종 환불됩니다. 승인 즉시 가맹점 잔액에서 차감되어 내
-            계정으로 환급돼요.
+            계정으로 환급됩니다.
           </Banner>
         </div>
       </Scroll>
@@ -1266,7 +1266,7 @@ function RefundReq({ p, go, push, onDone }: any) {
           disabled={busy || !reason || amt <= 0n || amt > max}
           onClick={submit}
         >
-          {busy ? <span className="spin" /> : !reason ? '취소 사유를 선택하세요' : '취소 요청하기'}
+          {busy ? <span className="spin" /> : !reason ? '취소 사유를 선택하십시오' : '취소 요청하기'}
         </button>
       </Foot>
     </Screen>
@@ -1278,7 +1278,7 @@ function RefundDone({ cancel, go }: any) {
     <Screen>
       <Success
         tone="wait"
-        title="취소 요청을 보냈어요"
+        title="취소 요청을 보냈습니다"
         amount={cancel.amount}
         note="가맹점이 승인하면 즉시 환급됩니다"
       >
@@ -1369,7 +1369,7 @@ function RefundStatus({ c, go }: any) {
 
         {failed && (
           <Banner tone="bad">
-            {FAILURE_GUIDE[c.failureCode] ?? '취소가 실패했습니다. 가맹점과 직접 협의해 주세요.'}
+            {FAILURE_GUIDE[c.failureCode] ?? '취소가 실패했습니다. 가맹점과 직접 협의해 주십시오.'}
           </Banner>
         )}
         {done && <Banner>환불이 완료되어 상품권 잔액에 반영되었습니다.</Banner>}

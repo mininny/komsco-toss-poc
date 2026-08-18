@@ -44,7 +44,7 @@ async function add() {
 
   console.log(`\n  아이디    ${row.username}`);
   console.log(`  비밀번호  ${pw}`);
-  console.log(`\n  이 비밀번호는 다시 볼 수 없습니다 — 지금 전달하세요.\n`);
+  console.log(`\n  이 비밀번호는 다시 볼 수 없습니다 — 지금 전달하십시오.\n`);
 }
 
 async function list() {
@@ -67,7 +67,7 @@ async function list() {
 
 async function remove() {
   const name = normalizeUsername(username ?? '');
-  if (!name) fail('지울 아이디를 지정하세요');
+  if (!name) fail('지울 아이디를 지정하십시오');
   const n = await exec(`DELETE FROM app_users WHERE lower(username)=lower($1)`, [name]);
   console.log(n ? `\n  ${name} 삭제됨 — 즉시 접속이 막힙니다.\n` : `\n  ${name} 계정이 없습니다.\n`);
 }

@@ -43,7 +43,7 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
 
         <h2>로그인</h2>
         <p className="gate__lead">
-          전달받은 아이디와 비밀번호로 로그인하세요.
+          전달받은 아이디와 비밀번호로 로그인하십시오.
         </p>
 
         <label className="p-label" htmlFor="gate-username" style={{ marginTop: 22 }}>

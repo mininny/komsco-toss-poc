@@ -142,7 +142,7 @@ function preflight() {
   step('사전 점검');
   const id = aws(['sts', 'get-caller-identity'], { soft: true });
   if (!id) {
-    die('AWS 자격증명이 없습니다.\n  aws configure sso   또는   aws configure   로 로그인한 뒤 다시 실행하세요.');
+    die('AWS 자격증명이 없습니다.\n  aws configure sso   또는   aws configure   로 로그인한 뒤 다시 실행하십시오.');
   }
   ok(`AWS 계정 ${id.Account} · ${id.Arn.split('/').pop()} · ${REGION}`);
 
@@ -157,7 +157,7 @@ function preflight() {
 
   if (!flag('status') && !flag('destroy')) {
     const docker = spawnSync('docker', ['info'], { encoding: 'utf8' });
-    if (docker.status !== 0) die('Docker가 실행 중이 아닙니다 (Docker Desktop을 켜 주세요)');
+    if (docker.status !== 0) die('Docker가 실행 중이 아닙니다 (Docker Desktop을 켜 주십시오)');
     ok('Docker 실행 중');
   }
   return id.Account;
@@ -557,7 +557,7 @@ const wants = (name) => !only || only.split(',').includes(name);
  */
 if (flag('print-db-url')) {
   const url = ssmGet(`${SSM_PREFIX}/DATABASE_URL`);
-  if (!url) die('SSM에 DATABASE_URL이 없습니다 — 먼저 --only=db 로 RDS를 만드세요');
+  if (!url) die('SSM에 DATABASE_URL이 없습니다 — 먼저 --only=db 로 RDS를 만드십시오');
 
   const ca = join(ROOT, '.rds-ca.pem');
   if (!existsSync(ca)) {
@@ -587,7 +587,7 @@ ok(`설정 ${ENV_FILE} (${Object.keys(env).length}개 키)`);
 const webOrigin = arg('web-origin', process.env.WEB_ORIGIN ?? '');
 if (!webOrigin && wants('app')) {
   die('--web-origin=https://<프로젝트>.vercel.app 이 필요합니다.\n' +
-      '  프런트를 아직 배포하지 않았다면 --only=network,db,secrets,iam,image 로 먼저 인프라만 만드세요.');
+      '  프런트를 아직 배포하지 않았다면 --only=network,db,secrets,iam,image 로 먼저 인프라만 만드십시오.');
 }
 
 const net = wants('db') ? network() : null;
@@ -610,7 +610,7 @@ if (wants('image')) {
     const found = aws(['ecr', 'describe-images', '--repository-name', NAMES.ecr,
       '--image-ids', 'imageTag=latest',
     ], { soft: true });
-    if (!found) die(`ECR에 이미지가 없습니다 — 먼저 --only=image 로 올리세요`);
+    if (!found) die(`ECR에 이미지가 없습니다 — 먼저 --only=image 로 올리십시오`);
     imageUri = `${repo}:latest`;
     info(`ECR의 latest 이미지를 사용합니다`);
   }
@@ -627,5 +627,5 @@ if (db) {
 if (url) {
   log(`  API      ${url}`);
   log(`  헬스     curl ${url}/health`);
-  log(`\n  다음: Vercel 환경변수 VITE_API_URL=${url} 로 프런트를 배포하세요.`);
+  log(`\n  다음: Vercel 환경변수 VITE_API_URL=${url} 로 프런트를 배포하십시오.`);
 }

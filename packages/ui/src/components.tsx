@@ -538,7 +538,7 @@ export function PersonaPicker({
         </button>
       )}
       <h2>{title}</h2>
-      <p className="lead">{lead ?? '계정을 선택하세요'}</p>
+      <p className="lead">{lead ?? '계정을 선택하십시오'}</p>
       {err && <div className="banner bad mb">{err}</div>}
       <div className="list">
         {personas.map((p) => (
@@ -567,13 +567,13 @@ export function PersonaPicker({
       {role !== 'admin' && (
         <>
           <div className="sec-row" style={{ marginTop: 18 }}>
-            <b>처음이신가요?</b>
+            <b>처음이십니까?</b>
           </div>
           <div className="list">
             <Li
               icon={<Ic n="plus" className="ic" />}
               title={role === 'merchant' ? '새 가맹점 만들기' : '새 계정 만들기'}
-              sub="이름만 넣으면 바로 시작할 수 있어요"
+              sub="이름만 넣으면 바로 시작할 수 있습니다"
               onClick={() => setCreating(true)}
             />
           </div>
@@ -760,10 +760,10 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 export const FAILURE_GUIDE: Record<string, string> = {
-  MERCHANT_REJECTED: '가맹점이 취소를 거절했습니다. 가맹점과 직접 협의해 주세요.',
-  MERCHANT_NO_RESPONSE: '가맹점이 기한 내 응답하지 않았습니다. 가맹점과 직접 협의해 주세요.',
-  FUNDS_UNAVAILABLE: '가맹점이 이미 출금하여 자동 취소가 불가능합니다. 가맹점과 직접 협의해 주세요.',
-  MERCHANT_FUNDS_SHORT: '가맹점 정산 잔액이 부족합니다. 가맹점과 직접 협의해 주세요.',
+  MERCHANT_REJECTED: '가맹점이 취소를 거절했습니다. 가맹점과 직접 협의해 주십시오.',
+  MERCHANT_NO_RESPONSE: '가맹점이 기한 내 응답하지 않았습니다. 가맹점과 직접 협의해 주십시오.',
+  FUNDS_UNAVAILABLE: '가맹점이 이미 출금하여 자동 취소가 불가능합니다. 가맹점과 직접 협의해 주십시오.',
+  MERCHANT_FUNDS_SHORT: '가맹점 정산 잔액이 부족합니다. 가맹점과 직접 협의해 주십시오.',
 };
 
 /**

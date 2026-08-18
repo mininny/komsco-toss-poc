@@ -61,11 +61,11 @@ export const TERMINAL: Record<string, readonly string[]> = {
 
 export const ErrorCode = {
   SUBSIDY_EXHAUSTED: '금일 판매가 마감되었습니다',
-  MERCHANT_FUNDS_SHORT: '가맹점 정산 잔액이 부족합니다. 가맹점과 직접 협의해 주세요',
+  MERCHANT_FUNDS_SHORT: '가맹점 정산 잔액이 부족합니다. 가맹점과 직접 협의해 주십시오',
   POLICY_BLOCKED: '정책상 허용되지 않는 거래입니다',
   ACCOUNT_FROZEN: '계정이 일시 정지되었습니다',
-  MERCHANT_INACTIVE: '가맹점 상태를 확인해 주세요',
-  FUNDS_UNAVAILABLE: '가맹점이 이미 출금하여 취소할 수 없습니다. 가맹점과 직접 협의해 주세요',
+  MERCHANT_INACTIVE: '가맹점 상태를 확인해 주십시오',
+  FUNDS_UNAVAILABLE: '가맹점이 이미 출금하여 취소할 수 없습니다. 가맹점과 직접 협의해 주십시오',
   INSUFFICIENT_BALANCE: '잔액이 부족합니다',
   QR_INVALID: '유효하지 않은 QR입니다',
   QR_EXPIRED: 'QR이 만료되었습니다',
@@ -75,19 +75,19 @@ export const ErrorCode = {
   AMOUNT_HELD_BY_PENDING_CANCEL: '취소 승인 대기 중인 금액이 있어 처리할 수 없습니다',
   CANCEL_AMOUNT_EXCEEDS: '취소 가능 금액을 초과했습니다',
   PAYMENT_NOT_CANCELLABLE: '아직 확정되지 않은 결제는 취소할 수 없습니다',
-  INVALID_NAME: '이름을 입력해 주세요',
-  DEMO_ACTOR_LIMIT: '데모 계정 수가 한도에 도달했습니다. 초기화 후 다시 시도해 주세요',
-  PROVISIONING: '계정을 준비하는 중입니다. 잠시 후 다시 시도해 주세요',
+  INVALID_NAME: '이름을 입력해 주십시오',
+  DEMO_ACTOR_LIMIT: '데모 계정 수가 한도에 도달했습니다. 초기화 후 다시 시도해 주십시오',
+  PROVISIONING: '계정을 준비하는 중입니다. 잠시 후 다시 시도해 주십시오',
   NOT_FOUND: '대상을 찾을 수 없습니다',
   FORBIDDEN: '권한이 없습니다',
   INTERNAL: '일시적인 오류가 발생했습니다',
 
   // 데모 접근 통제 (§접근 통제)
-  AUTH_REQUIRED: '데모 계정으로 로그인해 주세요',
+  AUTH_REQUIRED: '데모 계정으로 로그인해 주십시오',
   AUTH_INVALID: '아이디 또는 비밀번호가 올바르지 않습니다',
   USERNAME_TAKEN: '이미 사용 중인 아이디입니다',
-  INVALID_CREDENTIALS_FORMAT: '아이디·비밀번호 형식을 확인해 주세요',
-  TOO_MANY_ATTEMPTS: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요',
+  INVALID_CREDENTIALS_FORMAT: '아이디·비밀번호 형식을 확인해 주십시오',
+  TOO_MANY_ATTEMPTS: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주십시오',
 } as const;
 export type ErrorCode = keyof typeof ErrorCode;
 

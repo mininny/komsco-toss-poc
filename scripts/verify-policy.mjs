@@ -19,7 +19,7 @@ const envPath = join(ROOT, envFile);
 
 if (!existsSync(envPath)) {
   console.error(`환경 파일이 없습니다: ${envFile}`);
-  if (envFile === '.env.local') console.error('먼저 실행하세요:  pnpm local:up');
+  if (envFile === '.env.local') console.error('먼저 실행하십시오:  pnpm local:up');
   process.exit(1);
 }
 

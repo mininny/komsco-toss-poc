@@ -98,8 +98,8 @@ export function QrScanner({
       } catch (e: any) {
         setErr(
           e?.name === 'NotAllowedError'
-            ? '카메라 권한이 거부되었습니다. 사진 선택이나 직접 입력을 사용하세요.'
-            : '카메라를 열 수 없습니다. 사진 선택이나 직접 입력을 사용하세요.',
+            ? '카메라 권한이 거부되었습니다. 사진 선택이나 직접 입력을 사용하십시오.'
+            : '카메라를 열 수 없습니다. 사진 선택이나 직접 입력을 사용하십시오.',
         );
         return;
       }
@@ -163,7 +163,7 @@ export function QrScanner({
         firedRef.current = false;
         emit(text);
       } else {
-        setErr('이미지에서 QR을 찾지 못했습니다. 더 크게 찍어 보세요.');
+        setErr('이미지에서 QR을 찾지 못했습니다. 더 크게 찍어 보십시오.');
       }
     } catch {
       setErr('이미지를 읽을 수 없습니다.');
@@ -211,7 +211,7 @@ export function QrScanner({
       {!canUseCamera && mode !== 'paste' && (
         <div className="banner info">
           <Ic n="info" className="ic sm" />
-          <p>카메라는 HTTPS(또는 localhost)에서만 열립니다. 휴대폰 시연은 터널 URL로 접속하세요.</p>
+          <p>카메라는 HTTPS(또는 localhost)에서만 열립니다. 휴대폰 시연은 터널 URL로 접속하십시오.</p>
         </div>
       )}
       {err && (
@@ -232,7 +232,7 @@ export function QrScanner({
             <span />
             <div className="laser" />
           </div>
-          <div className="cap">{hint ?? '가맹점 결제 QR을 화면 안에 맞춰주세요'}</div>
+          <div className="cap">{hint ?? '가맹점 결제 QR을 화면 안에 맞춰 주십시오'}</div>
           <canvas ref={canvasRef} style={{ display: 'none' }} />
         </div>
       )}
@@ -247,7 +247,7 @@ export function QrScanner({
             onChange={(e) => void onFile(e.target.files?.[0])}
           />
           <Ic n="image" className="ic" style={{ width: 30, height: 30 }} />
-          <div style={{ fontWeight: 600, color: 'var(--p-text)' }}>QR 사진을 찍거나 선택하세요</div>
+          <div style={{ fontWeight: 600, color: 'var(--p-text)' }}>QR 사진을 찍거나 선택하십시오</div>
           <div>클립보드 이미지는 붙여넣기(⌘V)도 됩니다</div>
         </label>
       )}

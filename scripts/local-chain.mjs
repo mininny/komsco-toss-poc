@@ -75,7 +75,7 @@ if (running !== null) {
   if (running !== CHAIN_ID) {
     console.error(
       `:${PORT}에 chainId ${running}인 다른 체인이 이미 떠 있습니다 (기대 ${CHAIN_ID}).\n` +
-        `종료 후 다시 시도하세요:  node scripts/local-chain.mjs --stop`,
+        `종료 후 다시 시도하십시오:  node scripts/local-chain.mjs --stop`,
     );
     process.exit(1);
   }
@@ -217,7 +217,7 @@ if (migrate.status !== 0) {
   console.error(migrate.stdout || '');
   console.error(migrate.stderr || '');
   console.error(
-    '\nDB 초기화 실패. API가 떠 있으면 DROP DATABASE가 막힙니다 — 먼저 API를 종료하세요.',
+    '\nDB 초기화 실패. API가 떠 있으면 DROP DATABASE가 막힙니다 — 먼저 API를 종료하십시오.',
   );
   process.exit(1);
 }
