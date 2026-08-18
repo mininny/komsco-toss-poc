@@ -18,6 +18,27 @@ const personas = [
   },
 ];
 
+/**
+ * 가맹점 매출 픽스처. 환불이 매출에서 빠지는지 보려면 세 갈래가 다 필요하다:
+ * 환불 없음 · 전액 환불 · 부분 환불. 실매출은 40,000 + 0 + 15,000 = 55,000원이고,
+ * 환불을 빼지 않으면 90,000원이 된다.
+ */
+const merchantPayments = [
+  { id: 'pay-1', amount: '40000', cancelledAmount: '0', pendingCancel: '0',
+    status: 'completed', userName: '김민수', merchantName: '동네슈퍼' },
+  { id: 'pay-2', amount: '30000', cancelledAmount: '30000', pendingCancel: '0',
+    status: 'completed', userName: '이서연', merchantName: '동네슈퍼' },
+  { id: 'pay-3', amount: '20000', cancelledAmount: '5000', pendingCancel: '0',
+    status: 'completed', userName: '박지훈', merchantName: '동네슈퍼' },
+];
+
+/** 오늘 안에 두면 홈의 '오늘 매출'과 매출내역의 이번 달 합계가 같은 줄을 본다 */
+const todayAt = (hour: number) => {
+  const d = new Date();
+  d.setHours(hour, 0, 0, 0);
+  return d.toISOString();
+};
+
 const GATE_TOKEN = 'test-gate-token';
 const AUDIT_TOKEN = 'test-audit-token';
 
@@ -41,6 +62,9 @@ async function passGate(page: Page) {
 }
 
 async function mockPublicApi(page: Page) {
+  // 어느 페르소나로 로그인했는지 따라간다 — /me가 역할에 맞는 사람을 돌려줘야
+  // 가맹점 화면이 열린다
+  let signedIn = personas[2]!;
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const headers = route.request().headers();
@@ -104,15 +128,20 @@ async function mockPublicApi(page: Page) {
       return;
     }
     if (path.endsWith('/auth/login')) {
+      const { personaId } = route.request().postDataJSON();
+      signedIn = personas.find((p) => p.id === personaId || p.slug === personaId) ?? personas[2]!;
       await route.fulfill({
-        json: { token: 'test-admin-token', actor: { actorId: 'admin-1', role: 'admin', displayName: '운영자' } },
+        json: {
+          token: `test-${signedIn.role}-token`,
+          actor: { actorId: signedIn.id, role: signedIn.role, displayName: signedIn.name },
+        },
       });
       return;
     }
     if (path.endsWith('/me')) {
       await route.fulfill({
         json: {
-          ...personas[2], displayName: personas[2]!.name,
+          ...signedIn, displayName: signedIn.name,
           regionCode: null, status: 'active', explorer: { personal: null, gov: null },
         },
       });
@@ -130,6 +159,28 @@ async function mockPublicApi(page: Page) {
     }
     if (path.endsWith('/admin/snapshot')) {
       await route.fulfill({ json: [] });
+      return;
+    }
+    if (path.endsWith('/merchant/summary')) {
+      await route.fulfill({
+        json: {
+          unsettledLct: '55000', shieldedLct: '55000', settledMkrw: '0',
+          softHold: '0', redeemable: '55000', withdrawable: '0', pendingApprovals: 0,
+        },
+      });
+      return;
+    }
+    if (path.endsWith('/merchant/refund-approvals')) {
+      await route.fulfill({ json: [] });
+      return;
+    }
+    if (path.endsWith('/me/history')) {
+      await route.fulfill({
+        json: {
+          payments: merchantPayments.map((p, i) => ({ ...p, createdAt: todayAt(9 + i) })),
+          charges: [], cancels: [], settlements: [],
+        },
+      });
       return;
     }
     await route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'not found' } } });
@@ -265,6 +316,39 @@ test('product viewports keep their device bounds without rendering device chrome
   const consoleViewport = await page.locator('.console-viewport').boundingBox();
   expect(consoleViewport).not.toBeNull();
   expect(consoleViewport!.width).toBeLessThanOrEqual(1200);
+});
+
+test('merchant revenue excludes refunds, and refunded rows read as struck through', async ({ page }) => {
+  await page.goto('/merchant');
+  await page.getByRole('button', { name: /동네슈퍼/ }).click();
+
+  // 오늘 매출 = 40,000 + (30,000 전액 환불 → 0) + (20,000 중 5,000 환불 → 15,000)
+  await expect(page.locator('.home-top')).toContainText('55,000');
+  await expect(page.locator('.home-top')).not.toContainText('90,000');
+
+  // 당일 수령 내역: 환불된 건은 원 금액에 취소선이 그어지고 초록(pos)이 벗겨진다
+  const fullyRefunded = page.locator('.li', { hasText: '이서연' });
+  await expect(fullyRefunded.locator('.li__amt .void')).toHaveText('+30,000원');
+  await expect(fullyRefunded.locator('.li__amt .net')).toHaveCount(0);
+  await expect(fullyRefunded.locator('.li__amt.pos')).toHaveCount(0);
+  await expect(fullyRefunded.locator('.li__amt .void')).toHaveCSS(
+    'text-decoration-line', 'line-through',
+  );
+
+  // 부분 환불은 원 금액을 지우고 남은 금액을 옆에 세운다
+  const partlyRefunded = page.locator('.li', { hasText: '박지훈' });
+  await expect(partlyRefunded.locator('.li__amt .void')).toHaveText('+20,000원');
+  await expect(partlyRefunded.locator('.li__amt .net')).toHaveText('+15,000원');
+
+  // 환불이 없는 건은 예전 그대로다
+  const untouched = page.locator('.li', { hasText: '김민수' });
+  await expect(untouched.locator('.li__amt')).toHaveText('+40,000원');
+  await expect(untouched.locator('.li__amt .void')).toHaveCount(0);
+
+  // 매출내역의 이번 달 합계도 같은 숫자를 말한다
+  await page.getByRole('button', { name: '매출내역' }).first().click();
+  await expect(page.getByText('이 달 매출 합계')).toBeVisible();
+  await expect(page.locator('.krow')).toContainText('55,000원');
 });
 
 test('audit log stays locked behind the auditor credential inside the admin console', async ({ page }) => {

@@ -544,6 +544,9 @@ svg.ic.thin { stroke-width: 1.6; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .li__amt { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
 .li__amt.pos { color: var(--p-primary); }
+/* 환불된 결제 — 원 금액은 취소선으로 남기고, 실제로 남은 금액을 옆에 세운다 */
+.li__amt .void { color: var(--p-sub); font-weight: 600; text-decoration: line-through; }
+.li__amt .net { margin-left: 6px; color: var(--p-primary); }
 .li__chev { color: var(--p-sub); flex: none; margin-left: 2px; }
 .li.tap { cursor: pointer; }
 .li.tap:active { background: var(--p-bg2); }

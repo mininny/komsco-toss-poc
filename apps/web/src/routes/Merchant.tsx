@@ -182,13 +182,38 @@ export function MerchantApp() {
 
 const isToday = (d: string) => new Date(d).toDateString() === new Date().toDateString();
 
+/**
+ * 환불된 만큼은 매출이 아니다. 부분 환불이면 남은 금액만 매출로 잡는다.
+ *
+ * 승인 대기 중인 환불(pendingCancel)은 아직 빼지 않는다 — 가맹점이 승인하기
+ * 전까지는 돈이 실제로 돌아가지 않았고, 화면에도 '승인 대기' 태그로 따로 선다.
+ */
+const netOf = (p: any) => BigInt(p.amount) - BigInt(p.cancelledAmount ?? '0');
+const isRefunded = (p: any) => BigInt(p.cancelledAmount ?? '0') > 0n;
+
+/**
+ * 결제 한 줄의 금액 칸. 환불이 있었다면 원 금액을 취소선으로 남겨 두고 — 영수증에서
+ * 지워지지 않는 것과 같다 — 실제로 손에 남은 금액을 옆에 세운다. 전액 환불이면
+ * 남은 금액이 0이라 취소선 그은 원 금액만 보인다.
+ */
+function PayAmount({ p }: { p: any }) {
+  if (!isRefunded(p)) return <>+{num(p.amount)}원</>;
+  const net = netOf(p);
+  return (
+    <>
+      <span className="void">+{num(p.amount)}원</span>
+      {net > 0n && <span className="net">+{num(net)}원</span>}
+    </>
+  );
+}
+
 // ─── 홈 ────────────────────────────────────────────────────────────
 
 function Home({ me, s, pending, history, go }: any) {
   const payments: any[] = history?.payments ?? [];
   const today = payments.filter((p) => isToday(p.createdAt));
-  const sales = today.reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n);
-  const refundCount = today.filter((p) => BigInt(p.cancelledAmount ?? '0') > 0n).length;
+  const sales = today.reduce((a: bigint, p: any) => a + netOf(p), 0n);
+  const refundCount = today.filter(isRefunded).length;
 
   return (
     <Screen>
@@ -268,13 +293,13 @@ function Home({ me, s, pending, history, go }: any) {
                 icon={<Ic n="won" className="ic" />}
                 title={p.userName}
                 tag={
-                  BigInt(p.cancelledAmount ?? '0') > 0n ? <span className="stag done">환불됨</span>
+                  isRefunded(p) ? <span className="stag done">환불됨</span>
                     : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
                       : null
                 }
                 sub={`${hhmm(p.createdAt)} · ${statusLabel(p.status)}`}
-                amount={<>+{num(p.amount)}원</>}
-                tone="pos"
+                amount={<PayAmount p={p} />}
+                tone={isRefunded(p) ? undefined : 'pos'}
               />
             ))}
             {!today.length && <div className="li__empty">오늘 받은 결제가 없습니다</div>}
@@ -415,7 +440,7 @@ function QrShow({ qr, me, go, push }: any) {
 
 function RefundList({ list, history, go }: any) {
   const doneToday = (history?.payments ?? []).filter(
-    (p: any) => BigInt(p.cancelledAmount ?? '0') > 0n && isToday(p.createdAt),
+    (p: any) => isRefunded(p) && isToday(p.createdAt),
   );
 
   return (
@@ -856,7 +881,7 @@ function Sales({ history, go }: any) {
     }
     if (tab === 'refund') {
       return inMonth
-        .filter((p) => BigInt(p.cancelledAmount ?? '0') > 0n || BigInt(p.pendingCancel ?? '0') > 0n)
+        .filter((p) => isRefunded(p) || BigInt(p.pendingCancel ?? '0') > 0n)
         .map((p) => (
           <Li
             key={p.id}
@@ -875,16 +900,20 @@ function Sales({ history, go }: any) {
         key={p.id}
         icon={<Ic n="won" className="ic" />}
         title={p.userName}
-        tag={<StatusBadge status={p.status} />}
+        tag={
+          isRefunded(p) ? <span className="stag done">환불됨</span>
+            : <StatusBadge status={p.status} />
+        }
         sub={
           <>
             {mdhm(p.createdAt)}
-            {BigInt(p.cancelledAmount ?? '0') > 0n && ` · 환불 ${won(p.cancelledAmount)}`}
+            {/* 환불액은 금액 칸이 이미 말한다 (원 금액 취소선 → 남은 금액).
+                여기에 또 적으면 줄이 넘쳐 시각이 잘린다 */}
             {BigInt(p.pendingCancel ?? '0') > 0n && ` · 승인 대기 ${won(p.pendingCancel)}`}
           </>
         }
-        amount={<>+{num(p.amount)}원</>}
-        tone="pos"
+        amount={<PayAmount p={p} />}
+        tone={isRefunded(p) ? undefined : 'pos'}
       />
     ));
   }, [tab, month, history]);
@@ -909,9 +938,10 @@ function Sales({ history, go }: any) {
         ),
       };
     }
+    // 환불된 만큼을 뺀 실매출이므로 '결제 합계'가 아니라 '매출 합계'다
     return {
-      label: '이 달 결제 합계',
-      value: inMonth(payments).reduce((a: bigint, p: any) => a + BigInt(p.amount), 0n),
+      label: '이 달 매출 합계',
+      value: inMonth(payments).reduce((a: bigint, p: any) => a + netOf(p), 0n),
     };
   }, [tab, payments, settlements, month]);
 
