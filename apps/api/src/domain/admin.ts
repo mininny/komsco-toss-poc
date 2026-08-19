@@ -139,16 +139,29 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
     kind: string; from_addr: string | null; to_addr: string | null;
     amount: string; tx_hash: string | null; created_at: string;
   }>(
+    // 'completed'만 세지 않는다. 은닉 전송은 결제 응답이 preconfirmed에서 돌아오고
+    // 완료 표시는 뒤따라오는 배경 작업이 하는데, 그 사이(또는 그 작업이 끊긴 뒤)의
+    // 줄은 해시를 이미 들고 있으면서도 이 표에서는 '—'로 남았다 — 예치·인출은
+    // completed까지 기다렸다 오므로 링크가 붙고 결제만 늘 비어 보인 이유다.
+    // 해시가 적혀 있다는 것은 그 트랜잭션이 체인에 나갔다는 뜻이므로 그대로 잇는다.
     `SELECT kind, from_addr, to_addr, amount, tx_hash, created_at
        FROM pb_operations
-      WHERE status='completed' AND tx_hash IS NOT NULL`,
+      WHERE tx_hash IS NOT NULL AND status <> 'failed'`,
   );
-  const party = (e: { from: string | null; to: string | null }) =>
-    (e.from ?? e.to ?? '').toLowerCase();
+
+  // 한 사건을 어느 쪽 주소로 찾든 걸리도록 양쪽에 색인한다. PB 감사 응답은 보낸
+  // 쪽에서 본 줄과 받는 쪽에서 본 줄이 같은 사건을 가리키는데, 상대 계정을 우리
+  // 명부에서 찾지 못하면 한쪽이 비어 받는 쪽 주소만 남는다. 한 축만 색인하면
+  // 그런 줄은 저널에 해시가 있어도 영영 찾지 못했다.
   const candidates = new Map<string, typeof ops>();
   for (const op of ops) {
-    const key = `${op.kind}:${op.amount}:${(op.from_addr ?? op.to_addr ?? '').toLowerCase()}`;
-    (candidates.get(key) ?? candidates.set(key, []).get(key)!).push(op);
+    const parties = new Set(
+      [op.from_addr, op.to_addr].filter(Boolean).map((a) => a!.toLowerCase()),
+    );
+    for (const addr of parties) {
+      const key = `${op.kind}:${op.amount}:${addr}`;
+      (candidates.get(key) ?? candidates.set(key, []).get(key)!).push(op);
+    }
   }
 
   // 한 트랜잭션은 한 사건에만 붙는다. 짝지은 것은 후보에서 빼야 한다 — 그러지 않으면
@@ -160,8 +173,11 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
   const MATCH_WINDOW_MS = 10 * 60 * 1000;
   const used = new Set<string>();
   const txFor = (e: { kind: string; amount: bigint; from: string | null; to: string | null; at: Date }) => {
-    const list = candidates.get(`${e.kind}:${String(e.amount)}:${party(e)}`);
-    if (!list?.length) return null;
+    const parties = [e.from, e.to].filter(Boolean).map((a) => a!.toLowerCase());
+    const list = parties.flatMap(
+      (addr) => candidates.get(`${e.kind}:${String(e.amount)}:${addr}`) ?? [],
+    );
+    if (!list.length) return null;
     const target = e.at.getTime();
     let best: (typeof ops)[number] | null = null;
     let bestGap = Infinity;
