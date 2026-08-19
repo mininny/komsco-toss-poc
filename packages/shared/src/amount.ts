@@ -37,3 +37,31 @@ export function toPositiveAmount(v: unknown): bigint {
   if (n <= 0n) throw new Error('amount must be positive');
   return n;
 }
+
+/**
+ * 가맹점 인출 상한 — 소프트 홀드를 자금 전체에 딱 한 번만 건다 (spec §5.4).
+ *
+ * 환불 재원은 상품권(은닉·공개 LCT)과 정산 지갑의 원화 중 아무 데서나 나오므로
+ * (cancel.resolveBranch의 S1·S2·S3) 보류가 지켜야 할 것은 그 합이다.
+ *
+ * 상환·출금 가능액에서 같은 보류를 각각 빼면, 둘을 잇달아 지나가는 '출금하기'는
+ * 보류를 두 번 문다 — 정산 지갑에 원화가 없는 평소 상태에서는 보류가 1원이라도
+ * 있으면 상환만 끝나고 출금이 막혀 바꾼 원화가 정산 지갑에 갇혔다.
+ *
+ * 산수만 떼어 둔 것은 이 규칙이 한 번 틀렸기 때문이다.
+ */
+export function payoutLimits(totalLct: bigint, settlementKrw: bigint, hold: bigint) {
+  const total = totalLct + settlementKrw;
+  const free = total > hold ? total - hold : 0n;
+  const min = (a: bigint, b: bigint) => (a < b ? a : b);
+  return {
+    /** 보류를 뺀 자유 자금 */
+    free,
+    /** 상환(상품권→원화). 자금이 밖으로 나가지 않으므로 상품권 잔액이 곧 벽이다 */
+    redeemable: min(totalLct, free),
+    /** 출금(정산 지갑→출금 지갑) */
+    withdrawable: min(settlementKrw, free),
+    /** 출금하기 = 상환 + 출금. 상품권이든 이미 바꿔 둔 원화든 가리지 않는다 */
+    payoutable: free,
+  };
+}
