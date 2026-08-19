@@ -879,10 +879,6 @@ svg.ic.thin { stroke-width: 1.6; }
 .ctable .exp:hover { background: var(--p-bg2); color: var(--p-text); }
 .ctable .exp.on { background: var(--p-soft); border-color: var(--p-primary); color: var(--p-primary-d); }
 
-/* 접힌 전이 수 — 여는 손잡이가 아니라 사실이므로 흐리게 곁들인다 */
-.ctable .stepn { margin-left: 8px; font-size: 11px; font-weight: 700; color: var(--p-sub);
-  background: var(--p-bg2); border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
-
 .ctable tr.substep td { background: var(--p-bg2); border-bottom-color: var(--p-bg2);
   padding-top: 7px; padding-bottom: 7px; }
 .ctable tr.substep + tr:not(.substep) td { border-top: 1px solid var(--p-line); }

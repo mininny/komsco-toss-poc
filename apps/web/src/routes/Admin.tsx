@@ -232,7 +232,6 @@ function EventTable() {
                       {e.from ? ' → ' : ''}
                       <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
                       {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
-                      {e.steps > 1 && <span className="stepn">{e.steps}단계</span>}
                     </td>
                     <td>
                       {e.actor ?? '-'}
