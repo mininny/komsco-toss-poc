@@ -59,7 +59,8 @@ const GATE_TOKEN = 'test-gate-token';
 const auditEntries = [
   {
     ref: '0xsend1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
-    fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
+    fromName: '김민수', fromRole: 'user',
+    to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼', toRole: 'merchant',
     amount: '12000', at: '2026-08-12T05:00:00.000Z', memo: null,
     tx: { hash: '0xaaaabbbbccccddddeeee1111222233334444555566667777888899990000aaaa', explorer: 'https://explorer.example/tx/0xaaaa' },
     parts: [
@@ -76,11 +77,18 @@ const auditEntries = [
     ],
   },
   {
+    // 예치·인출은 한쪽 당사자가 풀이라 비어서 온다 — 화면이 그 자리를 어떻게
+    // 채우는지가 이 줄들의 요점이다
     ref: '0xshield1', kind: 'shield', from: '0x0000000000000000000000000000000000000011',
-    fromName: '김민수', to: null, toName: null,
+    fromName: '김민수', fromRole: 'user', to: null, toName: null, toRole: null,
     amount: '50000', at: '2026-08-12T04:00:00.000Z', memo: null,
     tx: { hash: '0x9999888877776666555544', explorer: 'https://explorer.example/tx/0x9999' },
     parts: [],
+  },
+  {
+    ref: '0xunshield1', kind: 'unshield', from: null, fromName: null, fromRole: null,
+    to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼', toRole: 'merchant',
+    amount: '7000', at: '2026-08-12T03:00:00.000Z', memo: null, tx: null, parts: [],
   },
 ];
 
@@ -572,8 +580,9 @@ test('audit log shows the auditor plaintext and filters by kind and exposure', a
   await page.goto('/admin');
   await page.getByRole('button', { name: '감사 로그' }).first().click();
 
-  const send = page.locator('tbody tr', { hasText: '동네슈퍼' });
+  const send = page.locator('tbody tr', { hasText: '12,000' });
   const shield = page.locator('tbody tr', { hasText: '50,000' });
+  const unshield = page.locator('tbody tr', { hasText: '7,000' });
 
   // 감사자에게는 당사자와 금액이 평문으로 선다
   await expect(send).toContainText('은닉 전송');
@@ -601,8 +610,8 @@ test('audit log shows the auditor plaintext and filters by kind and exposure', a
   // 예전에는 노트 하나하나가 결제처럼 줄을 차지해 건수와 금액이 함께 부풀었다
   await expect(page.locator('tbody tr', { hasText: '38,000' })).toHaveCount(0);
   // 은닉 전송 한 줄과 예치 한 줄, 그것이 전부다 (노트는 줄이 아니다)
-  await expect(page.locator('.audit-table tbody tr')).toHaveCount(2);
-  await expect(send).toContainText('노트 2장');
+  await expect(page.locator('.audit-table tbody tr')).toHaveCount(3);
+  await expect(page.getByText(/노트 \d+장/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: '거스름', exact: true })).toHaveCount(0);
 
   // 접힌 것은 펼치면 나온다 — 셈이 어떻게 맞는지 여기서 보여야 한다
@@ -612,6 +621,26 @@ test('audit log shows the auditor plaintext and filters by kind and exposure', a
   await expect(change).toContainText('38,000원');
   await expect(change).toContainText('0xchange1');
   await send.getByRole('button', { name: /거래 낱낱/ }).click();
+
+  // 예치·인출은 한쪽 당사자가 풀이라 비어서 오는데, '—'로 두면 돈이 어디서 와서
+  // 어디로 갔는지가 사라진다. 풀 안의 그 자리도 같은 사람의 것이므로 이름은 그대로
+  // 두고 지갑만 갈아 부른다 — 역할마다 부르는 이름이 다르다
+  await expect(shield).toContainText('김민수 (지자체지갑)');
+  await expect(shield).toContainText('김민수 (은닉 잔액)');
+  await expect(unshield).toContainText('동네슈퍼 (은닉 잔액)');
+  await expect(unshield).toContainText('동네슈퍼 (가맹점 지갑)');
+  // 당사자 칸에는 더 이상 빈 자리가 없다 (트랜잭션 칸의 '—'는 별개다)
+  await expect(shield.locator('.flowcell')).not.toContainText('—');
+  await expect(unshield.locator('.flowcell')).not.toContainText('—');
+  // 은닉 전송은 양쪽 다 은닉 잔액이라 꼬리표를 달지 않는다 — 유형 알약이 이미 그
+  // 말을 하고 있고, 두 번 붙이면 정작 다른 것(사람)이 묻힌다
+  await expect(send).not.toContainText('은닉 잔액');
+
+  // 펼친 낱낱에서도 빈 쪽은 같은 말로 채운다
+  await unshield.getByRole('button', { name: /거래 낱낱/ }).click();
+  await expect(page.locator('tr.substep', { hasText: '보낸 곳' }))
+    .toContainText('동네슈퍼 (은닉 잔액)');
+  await unshield.getByRole('button', { name: /거래 낱낱/ }).click();
 
   // 유형 필터
   await page.getByRole('button', { name: '예치', exact: true }).click();
@@ -674,7 +703,7 @@ test('audit log opens for anyone who reached the admin console', async ({ page }
 
   // 문이 열렸다는 증거는 평문 당사자가 보이는 것이다
   await expect(page.getByRole('heading', { name: '거래 열람' })).toBeVisible();
-  await expect(page.getByText('동네슈퍼')).toBeVisible();
+  await expect(page.getByText('동네슈퍼').first()).toBeVisible();
 });
 
 test('admin exposes a dedicated readable Korean live backend log page', async ({ page }) => {

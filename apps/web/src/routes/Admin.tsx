@@ -468,6 +468,35 @@ const kindOf = (e: any) => (isChange(e) ? 'change' : e.kind);
 /** 노트를 합쳐 세운 줄. ref가 PB의 것이 아니라 우리가 지은 이름이다 */
 const isSummed = (e: any) => typeof e.ref === 'string' && e.ref.startsWith('chak:op:');
 
+/** 역할마다 다르게 부르는, 풀 바깥의 지갑 이름 */
+const OPEN_WALLET: Record<string, string> = {
+  merchant: '가맹점 지갑',
+  user: '지자체지갑',
+  admin: '운영 지갑',
+};
+
+/**
+ * 당사자 두 쪽. 예치·인출은 한쪽이 풀이라 비어 있었다.
+ *
+ * '—'로 두면 돈이 어디서 와서 어디로 갔는지가 사라진다. 비어 있는 쪽은 풀이지만
+ * 풀 안의 그 자리는 여전히 같은 사람의 것이므로, 사람 이름을 그대로 두고 지갑만
+ * 갈아 부른다 — 예치는 자기 지갑에서 자기 은닉 잔액으로, 인출은 그 반대다.
+ *
+ * 은닉 전송은 양쪽 다 은닉 잔액이라 굳이 적지 않는다. 유형 알약이 이미 그 말을
+ * 하고 있고, 줄마다 같은 꼬리표를 두 번 붙이면 정작 다른 것(사람)이 묻힌다.
+ */
+function parties(e: any): [string, string | null][] {
+  const name = (addr: string | null, nm: string | null) => nm ?? shortAddr(addr) ?? '—';
+  if (e.kind === 'shield' || e.kind === 'unshield') {
+    const owner = name(e.from ?? e.to, e.fromName ?? e.toName);
+    const wallet = OPEN_WALLET[e.fromRole ?? e.toRole] ?? '지갑';
+    return e.kind === 'shield'
+      ? [[owner, wallet], [owner, '은닉 잔액']]
+      : [[owner, '은닉 잔액'], [owner, wallet]];
+  }
+  return [[name(e.from, e.fromName), null], [name(e.to, e.toName), null]];
+}
+
 /**
  * 감사 로그 — 운영자 콘솔에 들어온 사람이면 연다.
  *
@@ -653,17 +682,18 @@ function Audit({ push }: any) {
                       <td className="cnote nowrap">{stamp(e.at)}</td>
                       <td className="nowrap">
                         <Pill tone={k === 'change' ? 'off' : 'info'}>{AUDIT_KIND[k] ?? k}</Pill>
-                        {/* 몇 장을 접었는지. 없으면 여는 손잡이가 무엇을 여는지
-                            알 길이 없다 */}
-                        {!!e.parts?.length && (
-                          <span className="cnote"> · 노트 {e.parts.length}장</span>
-                        )}
                       </td>
                       <td>
                         <span className="flowcell">
-                          <span>{e.fromName ?? shortAddr(e.from) ?? '—'}</span>
-                          <Ic n="chevron" className="ic sm" />
-                          <span>{e.toName ?? shortAddr(e.to) ?? '—'}</span>
+                          {parties(e).map(([who, wallet], i) => (
+                            <Fragment key={i}>
+                              {i > 0 && <Ic n="chevron" className="ic sm" />}
+                              <span>
+                                {who}
+                                {wallet && <span className="cnote"> ({wallet})</span>}
+                              </span>
+                            </Fragment>
+                          ))}
                         </span>
                       </td>
                       <td className="tnum">{won(e.amount)}</td>
@@ -682,8 +712,20 @@ function Audit({ push }: any) {
                             다시 계산되면서 표 전체가 들썩였다 */}
                         <td className="subdetail-cell" colSpan={6}>
                           <dl className="subdetail">
-                            <Detail k="보낸 곳" v={e.from} name={e.fromName} />
-                            <Detail k="받는 곳" v={e.to} name={e.toName} />
+                            {/* 주소가 없는 쪽은 풀이다. 원문 대신 그 자리가
+                                누구의 것인지를 적는다 */}
+                            <Detail
+                              k="보낸 곳"
+                              v={e.from ?? poolSide(e, 'from')}
+                              name={e.from ? e.fromName : null}
+                              plain={!e.from}
+                            />
+                            <Detail
+                              k="받는 곳"
+                              v={e.to ?? poolSide(e, 'to')}
+                              name={e.to ? e.toName : null}
+                              plain={!e.to}
+                            />
                             {!isSummed(e) && <Detail k="PB 참조" v={e.ref} />}
                             {e.tx && <Detail k="트랜잭션 해시" v={e.tx.hash} />}
                             {e.memo && <Detail k="메모" v={e.memo} plain />}
@@ -788,6 +830,12 @@ function Detail({
       </dd>
     </>
   );
+}
+
+/** 주소가 비어 있는 쪽 — 풀 안의 그 사람 자리 */
+function poolSide(e: any, side: 'from' | 'to'): string {
+  const [who, wallet] = parties(e)[side === 'from' ? 0 : 1]!;
+  return wallet ? `${who} (${wallet})` : who;
 }
 
 /**

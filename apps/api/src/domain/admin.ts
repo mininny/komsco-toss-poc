@@ -130,6 +130,10 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
     `SELECT w.address, a.display_name, a.role FROM wallets w JOIN actors a ON a.id=w.actor_id`,
   );
   const nameOf = new Map(wallets.map((w) => [w.address.toLowerCase(), w.display_name]));
+  // 역할까지 실어 보내는 이유: 예치·인출은 한쪽 당사자가 풀이라 비어 있는데, 그
+  // 자리를 '—'로 두면 어디서 와서 어디로 갔는지가 사라진다. 화면이 '김민수
+  // (지자체지갑)'과 '동네슈퍼 (가맹점 지갑)'을 가려 부르려면 역할이 필요하다.
+  const roleOf = new Map(wallets.map((w) => [w.address.toLowerCase(), w.role]));
 
   // 같은 사건의 온체인 흔적을 붙인다. PB 감사 응답은 트랜잭션 해시를 주지 않으므로
   // (ref는 PB 내부 식별자다) 우리가 제출하며 적어 둔 저널에서 되찾는다.
@@ -212,8 +216,10 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
     kind: e.kind,
     from: e.from,
     fromName: e.from ? (nameOf.get(e.from.toLowerCase()) ?? null) : null,
+    fromRole: e.from ? (roleOf.get(e.from.toLowerCase()) ?? null) : null,
     to: e.to,
     toName: e.to ? (nameOf.get(e.to.toLowerCase()) ?? null) : null,
+    toRole: e.to ? (roleOf.get(e.to.toLowerCase()) ?? null) : null,
     amount: String(e.amount),
     at: e.at,
     memo: e.memo,
