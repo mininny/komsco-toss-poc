@@ -1135,7 +1135,10 @@ function Swap({ s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar title="출금하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
+      {/* 사용자 앱의 go는 'back'을 받아 이력을 되감지만(User.tsx) 가맹점 앱의
+          go는 화면을 바로 갈아끼운다 — 여기에 'back'을 주면 어느 case에도 걸리지
+          않아 화면이 통째로 비었다. 다른 화면들처럼 갈 곳을 적는다 */}
+      <NavBar title="출금하기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="bal-row" style={{ paddingTop: 12 }}>
           <span className="lbl">출금 가능</span>
