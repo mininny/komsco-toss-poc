@@ -379,6 +379,9 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
   const outWait = payouts.filter((w: any) => !['completed', 'failed'].includes(w.status));
   const outSum = outDone.reduce((a: bigint, w: any) => a + BigInt(w.amount), 0n);
   const periodLabel = PERIODS.find((x) => x.id === period)?.label ?? '';
+  // 보류가 있으면 카드의 잔액과 '출금하기'의 상한이 갈린다. 눌러 보고서야 알면
+  // 잔액이 틀린 것처럼 읽히므로, 카드 띠에서 미리 갈라 준다
+  const hold = BigInt(s?.softHold ?? '0');
 
   return (
     <Screen>
@@ -436,9 +439,15 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
             }
             badge="출금하기"
             hint={
-              <>
-                결제 <b>{payments.length}건</b> · 환불 <b>{refundCount}건</b> · {periodLabel}
-              </>
+              hold > 0n ? (
+                <>
+                  승인 대기로 <b>{won(hold)}</b> 보류 · 출금 가능 <b>{won(s?.payoutable)}</b>
+                </>
+              ) : (
+                <>
+                  결제 <b>{payments.length}건</b> · 환불 <b>{refundCount}건</b> · {periodLabel}
+                </>
+              )
             }
             onClick={() => go({ s: 'swap' })}
           />
@@ -1070,10 +1079,9 @@ function RefundWaiting({ scr, go }: any) {
         amount={scr.amount}
         note="지갑 잔액이 부족합니다"
       >
-        <RR k="승인">완료 — 취소는 되돌리지 않습니다</RR>
-        <RR k="환불 시점">매출이 들어오는 즉시 자동 처리</RR>
-        <RR k="그때까지" total>
-          이 금액은 출금할 수 없습니다
+        <RR k="승인">완료</RR>
+        <RR k="환불 시점" total>
+          매출이 들어오는 즉시 자동 처리
         </RR>
       </Success>
       <Foot>
@@ -1114,9 +1122,10 @@ function Swap({ s, go, push, onDone }: any) {
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // 뺄 수 있는 상한은 상품권 잔액이다. 원화로 바꾸는 일과 지갑으로 보내는 일이
-  // 한 번에 일어나므로 가맹점이 고를 것은 금액 하나뿐이다.
-  const cap = BigInt(s?.redeemable ?? '0');
+  // 뺄 수 있는 상한은 보류를 뺀 자유 자금이다 — 아직 상품권인 돈과 앞선 출금이
+  // 끊겨 정산 지갑에 원화로 남은 돈을 가리지 않는다. 원화로 바꾸는 일과 지갑으로
+  // 보내는 일이 한 번에 일어나므로 가맹점이 고를 것은 금액 하나뿐이다.
+  const cap = BigInt(s?.payoutable ?? '0');
   const amt = BigInt(amount || '0');
 
   const run = async () => {
@@ -1149,7 +1158,7 @@ function Swap({ s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n="card" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">가맹점 지갑 (상품권)</span>
+            <span className="fh-name">가맹점 지갑</span>
           </div>
           <div className="frow">
             <span className="fk">출금할 금액</span>
@@ -1213,7 +1222,7 @@ function SwapDone({ scr, go }: any) {
   return (
     <Screen>
       <Success title="출금 완료" amount={scr.amount} note="출금 지갑으로 보냈습니다">
-        <RR k="보낸 곳">가맹점 지갑 (상품권)</RR>
+        <RR k="보낸 곳">가맹점 지갑</RR>
         <RR k="받는 곳">출금 지갑 (원화 스테이블코인)</RR>
         <RR k="처리" total>
           완료
@@ -1269,9 +1278,11 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
   const body = () => {
     if (tab === 'settle') {
       // 상품권을 원화로 바꾼 기록과 출금 지갑으로 보낸 기록을 한 줄기로 보여 준다.
-      // 합계는 지갑 밖으로 나간 쪽만 센다 — 둘을 더하면 같은 돈이 두 번 잡힌다
+      // 합계는 지갑 밖으로 실제로 나간 것만 센다 — 둘을 더하면 같은 돈이 두 번
+      // 잡히고, 진행 중·실패한 줄까지 더하면 홈의 '총 출금(정산) 금액'과 갈려
+      // 홈에서 눌러 들어온 순간 숫자가 뛴다
       const out = settlements
-        .filter((x) => x.kind === 'withdraw')
+        .filter((x) => x.kind === 'withdraw' && x.status === 'completed')
         .reduce((a: bigint, x: any) => a + BigInt(x.amount), 0n);
       return (
         <>
@@ -1561,6 +1572,9 @@ function Accounts({ me, s, go }: any) {
               <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
             </FRow>
           )}
+          {/* 출금하기 화면의 상한과 같은 값이어야 한다 — 한 이름이 두 숫자를
+              가리키면 가맹점은 어느 쪽이 맞는지 알 길이 없다 */}
+          <FRow k="출금 가능">{won(s?.payoutable)}</FRow>
         </FieldCard>
 
         <FieldCard style={{ marginTop: 12 }}>
@@ -1568,7 +1582,9 @@ function Accounts({ me, s, go }: any) {
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
             <span className="fh-name">출금 지갑</span>
           </div>
-          <FRow k="출금 가능">{won(s?.withdrawable)}</FRow>
+          {/* 여기는 이미 빼 간 돈이 쌓이는 곳이다. 정산 지갑의 원화를 적던 때는
+              출금이 끝날 때마다 0원으로 되돌아가 아무것도 알려 주지 못했다 */}
+          <FRow k="잔액">{won(s?.payoutMkrw)}</FRow>
         </FieldCard>
 
         <div style={{ marginTop: 18 }}>

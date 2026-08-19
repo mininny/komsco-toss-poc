@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ConsoleShell, Panel, Stat, Pill, Ic, ExplorerLink,
-  api, apiList, idem, embedded, getToken, pinnedRole,
+  api, embedded, getToken, pinnedRole,
   GATE_EXPIRED_EVENT, signOutDemo,
   useAutoSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
@@ -20,11 +20,14 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
  * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.
  *
  * 화면 하나에 "무엇이 일어났는가", "은닉된 거래를 감사자는 어떻게
- * 보는가", "예산을 어떻게 통제하는가", "현행 대비 비용이 얼마인가"를
- * 차례로 놓았다. 설계 문서의 12개 화면 밖에 있는 운영 도구다.
+ * 보는가", "현행 대비 비용이 얼마인가"를 차례로 놓았다. 설계 문서의 12개
+ * 화면 밖에 있는 운영 도구다.
+ *
+ * 예산 편성 화면은 걷어냈다 — 운영자가 데모 중에 손으로 정하는 값이 아니었고,
+ * 남은 액수는 대시보드의 '할인 예산 잔액'이 그대로 보여 준다.
  */
 
-type Tab = 'dash' | 'logs' | 'audit' | 'budget' | 'report';
+type Tab = 'dash' | 'logs' | 'audit' | 'report';
 
 export function AdminApp() {
   // 운영자 페르소나는 시드가 하나만 만든다 — 고를 것이 없으므로 묻지 않는다
@@ -34,8 +37,8 @@ export function AdminApp() {
 
   const metrics = usePoll<any>(() => api('/admin/metrics'), 3000, [me?.id]);
   const snapshot = usePoll<any[]>(() => api('/admin/snapshot'), 5000, [me?.id]);
-  // 피드는 게이지를 새로 읽는 신호로만 쓴다. 이벤트 목록은 이력 표가 서버에서
-  // 직접 읽으므로(EventTable) 여기서 쌓아 둘 이유가 없다.
+  // 피드는 게이지를 새로 읽는 신호로만 쓴다. 거래 목록은 감사 로그 화면이 스스로
+  // 읽으므로(그것도 열람 증적이 남는 일이다) 여기서 쌓아 둘 이유가 없다.
   useSSE('/admin/feed', () => void metrics.refresh(), !!me && !!getToken());
 
   const m = metrics.data;
@@ -43,7 +46,6 @@ export function AdminApp() {
     { id: 'dash', label: '대시보드', icon: 'grid' },
     { id: 'logs', label: '실시간 로그', icon: 'blocks' },
     { id: 'audit', label: '감사 로그', icon: 'eye' },
-    { id: 'budget', label: '예산', icon: 'won' },
     { id: 'report', label: '비용 리포트', icon: 'chart' },
   ];
 
@@ -102,218 +104,19 @@ export function AdminApp() {
       {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} />}
       {tab === 'logs' && <LiveLogs enabled={tab === 'logs'} />}
       {tab === 'audit' && <Audit push={push} />}
-      {tab === 'budget' && (
-        <Budget metrics={m} push={push} onDone={() => void metrics.refresh()} />
-      )}
       {tab === 'report' && <Report />}
     </>,
   );
 }
 
-/**
- * 시스템 이벤트 이력.
- *
- * 실시간 피드가 아니다. 지금까지 이 시스템에서 일어난 모든 사용자의 상태 전이를
- * 처음부터 보존해 둔 기록이고, 화면을 열 때 한 번 읽는다.
- *
- * 스스로 갱신하지 않는 이유: 읽는 동안 표가 위에서부터 밀려 내려가면 방금 보던
- * 줄을 잃는다. 이력은 훑고 짚는 화면이므로 가만히 있어야 한다. 새 사건을 보려면
- * 새로고침을 누르거나, 흐르는 것을 보고 싶으면 '실시간 로그' 탭을 쓴다.
- */
+/** 표 한 쪽에 담는 줄 수 — 감사 표는 한 번에 다 읽는 것이 아니라 훑는 것이다 */
 const PAGE_SIZE = 25;
-
-/** 풀 트랜잭션의 종류 — 우리 큐가 낸 것과 구분해 적는다 */
-const POOL_TX: Record<string, string> = {
-  shield: '예치',
-  send: '은닉 전송',
-  unshield: '인출',
-};
 
 const stamp = (at: string) =>
   new Date(at).toLocaleString('ko-KR', {
     month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   });
-
-/** transition()은 여러 출발 상태를 '|'로 이어 붙인다 (spec §8.4) */
-const statusPath = (from: string | null) =>
-  (from ?? '').split('|').map((f) => VALUE_LABEL[f] ?? f).join(' · ');
-
-function EventTable() {
-  const [rows, setRows] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(0);
-  const [busy, setBusy] = useState(false);
-  // 펼쳐 둔 줄. 페이지를 넘기면 접힌 상태로 돌아간다
-  const [open, setOpen] = useState<Set<string>>(new Set());
-
-  const load = async (target: number) => {
-    setBusy(true);
-    try {
-      const r = await apiList<any>(`/admin/events?limit=${PAGE_SIZE}&offset=${target * PAGE_SIZE}`);
-      setTotal(r.total);
-      setRows(r.items);
-      setPage(target);
-      setOpen(new Set());
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // 페이지가 바뀔 때만 읽는다. 스스로 흐르지 않는 표다.
-  useEffect(() => {
-    void load(0);
-  }, []);
-
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const first = total === 0 ? 0 : page * PAGE_SIZE + 1;
-  const last = Math.min(total, page * PAGE_SIZE + rows.length);
-
-  return (
-    <Panel
-      title="시스템 이벤트 이력"
-      right={
-        <button className="mini-btn" disabled={busy} onClick={() => void load(page)}>
-          {busy ? '불러오는 중…' : '새로고침'}
-        </button>
-      }
-      note="지금까지 일어난 모든 사용자의 일입니다. 한 건이 거치는 상태 전이는 한 줄로 접혀 있고, 왼쪽 화살표를 누르면 낱낱이 펼쳐집니다."
-    >
-      <div className="cnote" style={{ marginBottom: 10 }}>
-        전체 {num(total)}건 중 {num(first)}–{num(last)}번째
-      </div>
-      <div className="tablescroll">
-        <table className="ctable">
-          <thead>
-            <tr>
-              {/* 펼치기 전용 칸. 이름이 없는 것은 내용이 없어서가 아니라, 여는
-                  행위 자체가 제목이기 때문이다 */}
-              <th className="expcell" aria-label="전이 펼치기" />
-              <th>시각</th>
-              <th>대상</th>
-              <th>상태 변화</th>
-              <th>주체</th>
-              <th style={{ textAlign: 'right' }}>금액</th>
-              <th>트랜잭션</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((e) => {
-              const expanded = open.has(e.id);
-              return (
-                <Fragment key={e.id}>
-                  <tr>
-                    {/* 여는 손잡이는 줄 맨 앞에 둔다. 상태 글 뒤에 붙어 있으면
-                        글 길이에 따라 자리가 흔들려 눈으로 찾아야 했다 */}
-                    <td className="expcell">
-                      {e.steps > 1 && (
-                        <button
-                          className={`exp ${expanded ? 'on' : ''}`}
-                          aria-expanded={expanded}
-                          aria-label={`${e.steps}단계 전이 ${expanded ? '접기' : '펼치기'}`}
-                          onClick={() =>
-                            setOpen((prev) => {
-                              const next = new Set(prev);
-                              if (!next.delete(e.id)) next.add(e.id);
-                              return next;
-                            })
-                          }
-                        >
-                          <Ic n="chevron" className="ic sm" />
-                        </button>
-                      )}
-                    </td>
-                    <td className="cnote" style={{ whiteSpace: 'nowrap' }}>
-                      {stamp(e.at)}
-                    </td>
-                    <td>{VALUE_LABEL[e.entity] ?? e.entity}</td>
-                    <td className="cnote">
-                      {statusPath(e.from)}
-                      {e.from ? ' → ' : ''}
-                      <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
-                      {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
-                    </td>
-                    <td>
-                      {e.actor ?? '-'}
-                      {e.party ? <span className="cnote"> → {e.party}</span> : null}
-                    </td>
-                    <td className="tnum" style={{ textAlign: 'right' }}>{e.amount ? won(e.amount) : '-'}</td>
-                    <td className="txcell">
-                      {e.tx ? (
-                        <>
-                          <ExplorerLink href={e.tx.explorer}>
-                            {shortAddr(e.tx.hash)}
-                            {e.tx.blockNumber ? <span className="cnote"> · #{e.tx.blockNumber}</span> : null}
-                          </ExplorerLink>
-                          {/* 우리 큐가 낸 것과 PB가 풀에 낸 것은 성격이 다르다.
-                              후자는 열어도 당사자·금액이 보이지 않으므로 미리 알린다 */}
-                          {e.tx.pool && <span className="cnote"> · 풀 {POOL_TX[e.tx.pool] ?? e.tx.pool}</span>}
-                        </>
-                      ) : (
-                        <span className="cnote">—</span>
-                      )}
-                    </td>
-                  </tr>
-                  {expanded &&
-                    e.timeline.map((step: any, i: number) => (
-                      <tr key={`${e.id}-${i}`} className="substep">
-                        <td className="expcell" />
-                        <td className="cnote" style={{ whiteSpace: 'nowrap' }}>{stamp(step.at)}</td>
-                        <td />
-                        <td className="cnote">
-                          {statusPath(step.from)}
-                          {step.from ? ' → ' : ''}
-                          {VALUE_LABEL[step.to] ?? step.to}
-                        </td>
-                        <td />
-                        <td />
-                        <td className="txcell">
-                          {step.tx ? (
-                            <ExplorerLink href={step.tx.explorer}>
-                              {shortAddr(step.tx.hash)}
-                              {step.tx.blockNumber ? <span className="cnote"> · #{step.tx.blockNumber}</span> : null}
-                            </ExplorerLink>
-                          ) : (
-                            <span className="cnote">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                </Fragment>
-              );
-            })}
-            {!rows.length && (
-              <tr>
-                <td colSpan={6} className="cnote">
-                  {busy ? '불러오는 중…' : '아직 기록된 이벤트가 없습니다'}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      <div className="pager">
-        <button className="mini-btn" disabled={busy || page === 0} onClick={() => void load(0)}>
-          처음
-        </button>
-        <button className="mini-btn" disabled={busy || page === 0} onClick={() => void load(page - 1)}>
-          <Ic n="back" className="ic sm" />
-          이전
-        </button>
-        <span className="cnote">
-          {num(page + 1)} / {num(pages)} 페이지
-        </span>
-        <button className="mini-btn" disabled={busy || page + 1 >= pages} onClick={() => void load(page + 1)}>
-          다음
-          <Ic n="chevron" className="ic sm" />
-        </button>
-        <button className="mini-btn" disabled={busy || page + 1 >= pages} onClick={() => void load(pages - 1)}>
-          마지막
-        </button>
-      </div>
-    </Panel>
-  );
-}
 
 // ─── 백엔드 실시간 로그 ────────────────────────────────────────────
 
@@ -603,8 +406,6 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
 function Dash({ m, snapshot }: any) {
   if (!m) return <div className="cnote">불러오는 중…</div>;
 
-  const pay = m.latency?.payment_preconfirm;
-
   return (
     <section className="cpage">
       <div className="cpage__head">
@@ -612,23 +413,16 @@ function Dash({ m, snapshot }: any) {
       </div>
 
       <div className="stat-row">
-        <Stat
-          label="결제"
-          value={`${num(m.volume.payments)}건`}
-          sub={pay ? `승인 p50 ${pay.p50}ms · 목표 <1000ms` : '표본 없음'}
-          subTone={pay && pay.p50 < 1000 ? 'good' : undefined}
-        />
-        <Stat label="충전" value={`${num(m.volume.charges)}건`} sub={`누적 할인 ${won(m.subsidy.pulledTotal)}`} />
+        <Stat label="결제" value={`${num(m.volume.payments)}건`} />
+        <Stat label="충전" value={`${num(m.volume.charges)}건`} />
         <Stat
           label="환불 승인 대기"
           value={`${num(m.volume.cancels_pending)}건`}
-          sub="가맹점 승인 시 즉시 정산"
           tone={m.volume.cancels_pending ? 'bad' : undefined}
         />
         <Stat
           label="할인 예산 잔액"
           value={won(m.subsidy.available)}
-          sub="소진 시 충전 자동 중단"
           tone={BigInt(m.subsidy.available) === 0n ? 'bad' : undefined}
         />
       </div>
@@ -680,9 +474,6 @@ function Dash({ m, snapshot }: any) {
           </table>
         </div>
       </Panel>
-
-      <EventTable />
-
     </section>
   );
 }
@@ -752,11 +543,24 @@ const PUBLIC_VIEW: Record<string, { tone: 'on' | 'warn'; label: string }> = {
  * '은닉 전송은 온체인 트랜잭션이 없다'는 설명도 걷어냈다. Mock에서는 사실이지만
  * PB에서는 릴레이어가 풀 컨트랙트를 실제로 호출한다 — 없는 것은 트랜잭션이 아니라
  * 그 안에 담긴 당사자와 금액이다. 링크를 열어 직접 확인할 수 있게 했다.
+ *
+ * 대시보드에 따로 서 있던 '시스템 이벤트 이력'은 이 표와 같은 사건을 다른 각도로
+ * 한 번 더 그리고 있었다. 표는 여기 하나만 두고, 그 표가 가지고 있던 것 — 쪽
+ * 넘기기와 줄을 펼쳐 낱낱을 보는 손잡이 — 을 이리로 옮겼다. 펼치면 이름 뒤에
+ * 가려져 있던 주소 원문과 PB 참조가 나온다.
  */
 function Audit({ push }: any) {
+  // 치는 중인 주소와 실제로 조회한 주소를 나눠 둔다. 예전에는 입력 칸이 곧 질의라
+  // 한 글자마다 감사 열람이 일어났다 — 열람은 온체인에 증적을 남기는 일이므로
+  // 사람이 '조회'를 눌렀을 때만 해야 한다.
+  const [query, setQuery] = useState('');
   const [target, setTarget] = useState('');
   const [kind, setKind] = useState('all');
   const [exposure, setExposure] = useState('all');
+  const [page, setPage] = useState(0);
+  // 펼쳐 둔 줄. 쪽을 넘기면 접힌 상태로 돌아간다
+  const [open, setOpen] = useState<Set<string>>(new Set());
+
   const entries = usePoll<any[]>(
     () => api(`/admin/audit${target ? `?target=${target}` : ''}`),
     0,
@@ -764,6 +568,12 @@ function Audit({ push }: any) {
   );
   const reads = usePoll<any[]>(() => api('/admin/audit/reads'), 0, []);
   const all = entries.data ?? [];
+
+  // 열람 이력은 열람이 실제로 기록된 뒤에 읽어야 방금 남긴 줄이 보인다.
+  // 둘을 동시에 새로 읽으면 내가 방금 한 열람만 빠진 목록이 선다.
+  useEffect(() => {
+    if (entries.data) void reads.refresh();
+  }, [entries.data, reads.refresh]);
 
   const rows = useMemo(
     () =>
@@ -780,6 +590,34 @@ function Audit({ push }: any) {
   const hidden = all.filter((e) => e.kind === 'send' && !isChange(e)).length;
   const changes = all.filter(isChange).length;
 
+  // 거르고 나면 쪽수가 줄어든다. 3쪽에 서 있다가 한 쪽짜리 결과를 만나면 빈 화면이
+  // 되므로, 그릴 때마다 있는 쪽 안으로 접어 넣는다
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const at = Math.min(page, pages - 1);
+  const shown = rows.slice(at * PAGE_SIZE, at * PAGE_SIZE + PAGE_SIZE);
+  const first = rows.length ? at * PAGE_SIZE + 1 : 0;
+  const last = at * PAGE_SIZE + shown.length;
+  const filtered = kind !== 'all' || exposure !== 'all';
+
+  const goPage = (n: number) => {
+    setPage(n);
+    setOpen(new Set());
+  };
+  const pick = (set: (v: string) => void) => (v: string) => {
+    set(v);
+    goPage(0);
+  };
+
+  const look = () => {
+    const next = query.trim();
+    // 주소가 바뀌면 usePoll이 스스로 다시 읽는다. 여기서 refresh까지 부르면
+    // 같은 열람이 두 번 기록된다
+    if (next === target) void entries.refresh();
+    else setTarget(next);
+    goPage(0);
+    push('감사 열람이 기록되었습니다', 'ok');
+  };
+
   return (
     <section className="cpage">
       <div className="cpage__head">
@@ -789,17 +627,13 @@ function Audit({ push }: any) {
             className="cinput mono"
             style={{ width: 240 }}
             placeholder="대상 주소 (비우면 전체)"
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-          />
-          <button
-            className="mini-btn primary"
-            onClick={() => {
-              void entries.refresh();
-              void reads.refresh();
-              push('감사 열람이 기록되었습니다', 'ok');
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') look();
             }}
-          >
+          />
+          <button className="mini-btn primary" onClick={look}>
             조회
           </button>
         </div>
@@ -815,7 +649,7 @@ function Audit({ push }: any) {
           <div className="filterbar">
             <Seg
               value={kind}
-              onChange={setKind}
+              onChange={pick(setKind)}
               options={[
                 { v: 'all', label: '전체' },
                 { v: 'shield', label: '예치' },
@@ -826,7 +660,7 @@ function Audit({ push }: any) {
             />
             <Seg
               value={exposure}
-              onChange={setExposure}
+              onChange={pick(setExposure)}
               options={[
                 { v: 'all', label: '노출 전체' },
                 { v: 'public', label: '공개' },
@@ -836,51 +670,90 @@ function Audit({ push }: any) {
           </div>
         }
       >
+        {!!rows.length && (
+          <div className="cnote" style={{ marginBottom: 10 }}>
+            {filtered ? '조건에 맞는' : '전체'} {num(rows.length)}건 중 {num(first)}–{num(last)}번째
+          </div>
+        )}
         <div className="tablescroll">
           <table className="ctable audit-table">
             <thead>
               <tr>
+                {/* 펼치기 전용 칸. 이름이 없는 것은 내용이 없어서가 아니라, 여는
+                    행위 자체가 제목이기 때문이다 */}
+                <th className="expcell" aria-label="낱낱 펼치기" />
                 <th>시각</th>
                 <th>유형</th>
                 <th>당사자</th>
                 <th className="tnum">금액</th>
+                <th>노출</th>
                 <th>트랜잭션</th>
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, 100).map((e) => {
+              {shown.map((e) => {
                 const k = kindOf(e);
                 const pub = PUBLIC_VIEW[k] ?? PUBLIC_VIEW.send!;
+                const expanded = open.has(e.ref);
                 return (
-                  <tr key={e.ref}>
-                    <td className="cnote nowrap">{stamp(e.at)}</td>
-                    <td className="nowrap">
-                      <Pill tone={k === 'change' ? 'off' : 'info'}>{AUDIT_KIND[k] ?? k}</Pill>
-                      {/* 긴 설명 칸은 걷어냈다. 공개 여부는 이 화면의 질문이므로
-                          유형 옆에 한 낱말로만 남긴다 (필터 축과 같은 값이다) */}
-                      <Pill tone={pub.tone}>{pub.label}</Pill>
-                    </td>
-                    <td>
-                      <span className="flowcell">
-                        <span>{e.fromName ?? shortAddr(e.from) ?? '—'}</span>
-                        <Ic n="chevron" className="ic sm" />
-                        <span>{e.toName ?? shortAddr(e.to) ?? '—'}</span>
-                      </span>
-                    </td>
-                    <td className="tnum">{won(e.amount)}</td>
-                    <td className="mono nowrap">
-                      {e.tx ? (
-                        <ExplorerLink href={e.tx.explorer}>{shortAddr(e.tx.hash)}</ExplorerLink>
-                      ) : (
-                        <span className="cnote">—</span>
-                      )}
-                    </td>
-                  </tr>
+                  <Fragment key={e.ref}>
+                    <tr>
+                      <td className="expcell">
+                        <button
+                          className={`exp ${expanded ? 'on' : ''}`}
+                          aria-expanded={expanded}
+                          aria-label={`거래 낱낱 ${expanded ? '접기' : '펼치기'}`}
+                          onClick={() =>
+                            setOpen((prev) => {
+                              const next = new Set(prev);
+                              if (!next.delete(e.ref)) next.add(e.ref);
+                              return next;
+                            })
+                          }
+                        >
+                          <Ic n="chevron" className="ic sm" />
+                        </button>
+                      </td>
+                      <td className="cnote nowrap">{stamp(e.at)}</td>
+                      <td className="nowrap">
+                        <Pill tone={k === 'change' ? 'off' : 'info'}>{AUDIT_KIND[k] ?? k}</Pill>
+                      </td>
+                      <td>
+                        <span className="flowcell">
+                          <span>{e.fromName ?? shortAddr(e.from) ?? '—'}</span>
+                          <Ic n="chevron" className="ic sm" />
+                          <span>{e.toName ?? shortAddr(e.to) ?? '—'}</span>
+                        </span>
+                      </td>
+                      <td className="tnum">{won(e.amount)}</td>
+                      {/* 공개 여부는 이 화면의 질문이므로 한 낱말로만 세운다
+                          (필터 축과 같은 값이다) */}
+                      <td className="nowrap">
+                        <Pill tone={pub.tone}>{pub.label}</Pill>
+                      </td>
+                      <td className="mono nowrap">
+                        {e.tx ? (
+                          <ExplorerLink href={e.tx.explorer}>{shortAddr(e.tx.hash)}</ExplorerLink>
+                        ) : (
+                          <span className="cnote">—</span>
+                        )}
+                      </td>
+                    </tr>
+                    {expanded && (
+                      <>
+                        <Detail k="보낸 곳" v={e.from} name={e.fromName} />
+                        <Detail k="받는 곳" v={e.to} name={e.toName} />
+                        <Detail k="PB 참조" v={e.ref} />
+                        {e.tx && <Detail k="트랜잭션 해시" v={e.tx.hash} />}
+                        {e.memo && <Detail k="메모" v={e.memo} plain />}
+                      </>
+                    )}
+                  </Fragment>
                 );
               })}
               {!rows.length && (
                 <tr>
-                  <td colSpan={5} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
+                  <td colSpan={7} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
                     조건에 맞는 기록이 없습니다
                   </td>
                 </tr>
@@ -888,6 +761,27 @@ function Audit({ push }: any) {
             </tbody>
           </table>
         </div>
+        {pages > 1 && (
+          <div className="pager">
+            <button className="mini-btn" disabled={at === 0} onClick={() => goPage(0)}>
+              처음
+            </button>
+            <button className="mini-btn" disabled={at === 0} onClick={() => goPage(at - 1)}>
+              <Ic n="back" className="ic sm" />
+              이전
+            </button>
+            <span className="cnote">
+              {num(at + 1)} / {num(pages)} 페이지
+            </span>
+            <button className="mini-btn" disabled={at + 1 >= pages} onClick={() => goPage(at + 1)}>
+              다음
+              <Ic n="chevron" className="ic sm" />
+            </button>
+            <button className="mini-btn" disabled={at + 1 >= pages} onClick={() => goPage(pages - 1)}>
+              마지막
+            </button>
+          </div>
+        )}
       </Panel>
 
       <div style={{ marginTop: 16 }}>
@@ -921,6 +815,35 @@ function Audit({ push }: any) {
   );
 }
 
+/**
+ * 펼친 줄 — 접힌 줄에서 이름과 짧은 해시 뒤에 가려져 있던 원문을 편다.
+ *
+ * 감사자가 이 화면에서 하는 일은 결국 "이 주소가 맞는가"를 확인하는 것이라
+ * 주소는 줄인 것이 아니라 온전한 것이 있어야 한다.
+ */
+function Detail({
+  k,
+  v,
+  name,
+  plain,
+}: {
+  k: string;
+  v?: string | null;
+  name?: string | null;
+  plain?: boolean;
+}) {
+  return (
+    <tr className="substep">
+      <td className="expcell" />
+      <td className="cnote nowrap">{k}</td>
+      <td colSpan={5} className={plain ? 'cnote' : 'mono cnote'}>
+        {v ?? '—'}
+        {name ? <span className="cnote"> · {name}</span> : null}
+      </td>
+    </tr>
+  );
+}
+
 /** 표 위에 붙는 작은 세그먼트 필터 */
 function Seg({
   value,
@@ -947,87 +870,10 @@ function Seg({
   );
 }
 
-// ─── 예산 ──────────────────────────────────────────────────────────
-
-/**
- * 예산 — 할인 재원을 편성하고 남은 액수를 본다.
- *
- * 한때 여기에 사용자 명부(KYC)·가맹점 명부·계정 상태 표가 함께 있었다. 명부를
- * 손으로 고치는 일은 이 PoC가 보여 주려는 것이 아니었고(그 통제는 컨트롤러가
- * 하고, 결과는 대시보드의 계정 현황에 그대로 보인다), 화면만 넓게 차지했다.
- * 운영자가 여기서 정말로 정하는 값은 예산 하나뿐이다.
- */
-function Budget({ metrics, push, onDone }: any) {
-  const [busy, setBusy] = useState('');
-
-  const call = async (label: string, path: string, body: unknown, method = 'POST') => {
-    setBusy(label);
-    try {
-      const r: any = await api(path, {
-        method,
-        body: { ...(body as Record<string, unknown>), idempotencyKey: idem() },
-      });
-      push('처리 완료', 'ok', 3600, String(r.hash).slice(0, 14) + '…');
-      onDone();
-    } catch (e: any) {
-      push(e.message, 'err', 6000);
-    } finally {
-      setBusy('');
-    }
-  };
-
-  return (
-    <section className="cpage">
-      <div className="cpage__head">
-        <h3>예산</h3>
-      </div>
-
-      <Subsidy metrics={metrics} busy={busy} call={call} />
-    </section>
-  );
-}
-
-function Subsidy({ metrics, busy, call }: any) {
-  const [amount, setAmount] = useState('10000000');
-  const available = metrics?.subsidy?.available;
-  const empty = available !== undefined && BigInt(available) === 0n;
-  return (
-    <Panel
-      title="할인 예산"
-      right={<span className={`badge ${empty ? 'bad' : 'good'}`}>{empty ? '소진' : '집행 가능'}</span>}
-      note="예산이 소진되면 충전이 실패하고 사용자에게 “금일 판매가 마감되었습니다”가 표시됩니다."
-    >
-      <div className="crow">
-        <div className="stat" style={{ flex: '1 1 200px' }}>
-          <div className="k">잔액</div>
-          <div className={`v tnum ${empty ? 'bad' : ''}`}>{won(available)}</div>
-          <div className="d">누적 사용 {won(metrics?.subsidy?.pulledTotal)}</div>
-        </div>
-        <div className="cfield" style={{ flex: '1 1 200px' }}>
-          <span className="k">편성 금액</span>
-          <input
-            className="cinput mono"
-            type="number"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-          />
-        </div>
-        <button
-          className="mini-btn primary"
-          disabled={!!busy || !amount}
-          onClick={() => call('fund', '/admin/subsidy/fund', { amount })}
-        >
-          {busy === 'fund' ? <span className="spin dark" /> : '예산 편성'}
-        </button>
-      </div>
-    </Panel>
-  );
-}
-
 // ─── 비용 리포트 ───────────────────────────────────────────────────
 
 function Report() {
-  const [merchants, setMerchants] = useState(500000);
+  const [merchants, setMerchants] = useState(500_000);
   const [days, setDays] = useState(250);
   const [charges, setCharges] = useState(1_200_000);
   const r = usePoll<any>(
@@ -1104,7 +950,7 @@ function Report() {
       <div className="assume">
         <label>
           가맹점 수: {merchants.toLocaleString()}
-          <input type="range" min={100} max={500000} step={100} value={merchants}
+          <input type="range" min={100} max={1_000_000} step={100} value={merchants}
             onChange={(e) => setMerchants(+e.target.value)} />
         </label>
         <label>

@@ -464,6 +464,10 @@ app.post('/merchant/withdrawals', async (req, reply) => {
  *
  * 두 단계 모두 요청 키에서 결정론적으로 파생된 id를 쓰므로, 중간에 끊겨 같은 키로
  * 다시 불러도 이어서 끝난다 — 전환만 끝난 상태에서 재요청하면 출금부터 이어간다.
+ *
+ * 바꾸는 금액은 요청액 전부가 아니라 정산 지갑에 모자란 만큼이다. 늘 전부를
+ * 바꾸면 앞선 출금이 중간에 끊겨 정산 지갑에 남은 원화를 영영 빼지 못했다 —
+ * 가맹점 앱에는 상환 없이 출금만 하는 길이 없기 때문이다.
  */
 app.post('/merchant/payouts', async (req, reply) => {
   const s = requireRole(req, 'merchant');
@@ -473,11 +477,17 @@ app.post('/merchant/payouts', async (req, reply) => {
     b.idempotencyKey,
     { amount: String(b.amount) },
     async () => {
-      const redemption = await Settle.createRedemption(
-        s.actorId,
-        b.amount,
-        idempotencyEntityId(s.actorId, b.idempotencyKey, 'redemption'),
-      );
+      const before = await Settle.merchantSummary(s.actorId);
+      const have = BigInt(before.settledMkrw);
+      const shortfall = b.amount > have ? b.amount - have : 0n;
+      const redemption =
+        shortfall > 0n
+          ? await Settle.createRedemption(
+              s.actorId,
+              shortfall,
+              idempotencyEntityId(s.actorId, b.idempotencyKey, 'redemption'),
+            )
+          : null;
       const withdrawal = await Settle.createWithdrawal(
         s.actorId,
         b.amount,

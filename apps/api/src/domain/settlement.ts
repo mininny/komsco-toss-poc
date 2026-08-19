@@ -1,5 +1,5 @@
 import { keccak256, toHex } from 'viem';
-import { ChakExchangeAbi, KRWMockAbi } from '@chak/shared';
+import { ChakExchangeAbi, KRWMockAbi, payoutLimits } from '@chak/shared';
 import { q1, q, exec } from '../db/index.ts';
 import { config } from '../config.ts';
 import { submit, toChainRevert, ChainPending, ChainRevert } from '../chain/txQueue.ts';
@@ -12,6 +12,7 @@ import { krw } from '../chain/client.ts';
 import { accountFromEncrypted } from '../chain/keystore.ts';
 import { logger } from '../lib/logger.ts';
 import { crashPoint } from '../lib/chaos.ts';
+import { OPEN_CANCEL_STATUSES } from './cancel.ts';
 
 /**
  * 정산 / 출금 (spec §4.3, §4.4, §10.4)
@@ -21,28 +22,30 @@ import { crashPoint } from '../lib/chaos.ts';
  */
 
 // ─── 소프트 홀드 (spec §5.4, D6) ────────────────────────────────────
-// pending_approval/approved 취소 금액만큼 정산·출금 가능액을 차감한다.
+// 아직 결말이 나지 않은 취소 금액만큼 인출 가능액을 차감한다.
 // 운영자 담보금 적립이 아니라 가맹점 자기 자금의 인출 순서 조정일 뿐이다.
 
 export async function pendingCancelTotal(merchantId: string): Promise<bigint> {
   const r = await q1<{ sum: string }>(
     `SELECT COALESCE(SUM(amount),0)::text AS sum FROM cancel_requests
-     WHERE merchant_id=$1
-       AND status IN ('pending_approval','approved','awaiting_funds','executing','post_shield')`,
-    [merchantId],
+     WHERE merchant_id=$1 AND status = ANY($2)`,
+    [merchantId, [...OPEN_CANCEL_STATUSES]],
   );
   return BigInt(r?.sum ?? '0');
 }
 
 export async function merchantSummary(merchantId: string) {
   const m = await loadActor(merchantId);
-  const [shielded, openLct, mkrw, hold, pendingCount] = await Promise.all([
+  const [shielded, openLct, mkrw, personalMkrw, hold, pendingCount] = await Promise.all([
     privacy.balanceOf(m.gov),
     (async () => {
       const { lct } = await import('../chain/client.ts');
       return (await lct.read.balanceOf([m.gov])) as bigint;
     })(),
     krw.read.balanceOf([m.gov]) as Promise<bigint>,
+    // 출금 지갑에 실제로 쌓인 돈. 가맹점 앱의 '출금 지갑' 칸이 여태 정산 지갑의
+    // 원화를 적고 있어서, 출금이 끝날 때마다 0원으로 되돌아갔다.
+    krw.read.balanceOf([m.personal]) as Promise<bigint>,
     config.app.cancelSoftHold ? pendingCancelTotal(merchantId) : Promise.resolve(0n),
     q1<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM cancel_requests
@@ -52,16 +55,17 @@ export async function merchantSummary(merchantId: string) {
   ]);
 
   const totalLct = shielded + openLct;
-  const redeemable = totalLct > hold ? totalLct - hold : 0n;
-  const withdrawable = mkrw > hold ? mkrw - hold : 0n;
+  const lim = payoutLimits(totalLct, mkrw, hold);
 
   return {
     unsettledLct: String(totalLct),
     shieldedLct: String(shielded),
     settledMkrw: String(mkrw),
+    payoutMkrw: String(personalMkrw),
     softHold: String(hold),
-    redeemable: String(redeemable),
-    withdrawable: String(withdrawable),
+    redeemable: String(lim.redeemable),
+    withdrawable: String(lim.withdrawable),
+    payoutable: String(lim.payoutable),
     pendingApprovals: Number(pendingCount?.n ?? '0'),
   };
 }

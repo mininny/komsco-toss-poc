@@ -25,6 +25,24 @@ import { crashPoint } from '../lib/chaos.ts';
  * 사용자·가맹점이 직접 협의(민사)한다.
  */
 
+/**
+ * 아직 결말이 나지 않은 취소 — 금액이 예약된 상태들.
+ *
+ * 결제의 남은 취소 가능액(requestCancel)과 가맹점의 소프트 홀드
+ * (settlement.pendingCancelTotal)는 반드시 같은 목록을 봐야 한다. 한쪽에만
+ * awaiting_funds가 빠져 있어, 승인은 받았지만 자금을 기다리는 금액이 남은
+ * 취소 가능액에서 통째로 사라졌다 — 같은 결제를 두 번 전액 환불할 수 있었고,
+ * 두 번째 환불은 온체인 이동을 마친 뒤에야 마감 불변식에서 걸려 가맹점만
+ * 돈을 잃었다.
+ */
+export const OPEN_CANCEL_STATUSES = [
+  'pending_approval',
+  'approved',
+  'awaiting_funds',
+  'executing',
+  'post_shield',
+] as const;
+
 // ─── 1) 요청 생성 ───────────────────────────────────────────────────
 
 export async function requestCancel(
@@ -59,8 +77,8 @@ export async function requestCancel(
 
     const inflight = await c.query<{ sum: string }>(
       `SELECT COALESCE(SUM(amount),0)::text AS sum FROM cancel_requests
-       WHERE payment_id=$1 AND status IN ('pending_approval','approved','executing','post_shield')`,
-      [paymentId],
+       WHERE payment_id=$1 AND status = ANY($2)`,
+      [paymentId, [...OPEN_CANCEL_STATUSES]],
     );
     const available =
       BigInt(p.amount) - BigInt(p.cancelled_amount) - BigInt(inflight.rows[0]?.sum ?? '0');
