@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ConsoleShell, Panel, Stat, Pill, Ic, PersonaPicker, ExplorerLink,
-  api, apiList, idem, clearAuth, embedded, getToken, pinnedRole,
-  restoreSession, usePoll, useSSE, useToasts,
+  ConsoleShell, Panel, Stat, Pill, Ic, ExplorerLink,
+  api, apiList, idem, embedded, getToken, pinnedRole,
+  GATE_EXPIRED_EVENT, listPersonas, login, restoreSession, signOutDemo,
+  usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
@@ -28,13 +29,37 @@ type Tab = 'dash' | 'logs' | 'audit' | 'members' | 'report';
 export function AdminApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
+  const [err, setErr] = useState('');
   const [tab, setTab] = useState<Tab>('dash');
   const { toasts, push, dismiss } = useToasts();
 
+  /**
+   * 운영자 페르소나는 고르지 않는다.
+   *
+   * 시드는 운영자를 하나만 만들고(`조폐공사 운영자`, scripts/seed.ts) 콘솔에서
+   * 새로 만들 길도 없다. 고를 것이 하나뿐인 목록은 선택이 아니라 절차라서,
+   * 게이트를 이미 지난 사람에게 문을 한 번 더 세우는 셈이었다. 그래서 세션이
+   * 없으면 그 하나로 바로 로그인한다.
+   *
+   * 사용자·가맹점 앱은 그대로 고르게 둔다 — 거기서는 누구로 들어가느냐가
+   * 시연의 내용 자체다.
+   */
   useEffect(() => {
-    restoreSession()
-      .then((p) => p?.role === 'admin' && setMe(p))
-      .finally(() => setBooting(false));
+    let alive = true;
+    (async () => {
+      const restored = await restoreSession();
+      if (restored?.role === 'admin') return restored;
+      const admin = (await listPersonas()).find((p) => p.role === 'admin');
+      if (!admin) throw new Error('운영자 계정이 없습니다 — pnpm demo:seed를 먼저 돌리십시오');
+      await login(admin.slug);
+      return admin;
+    })()
+      .then((p) => alive && setMe(p))
+      .catch((e) => alive && setErr(e.message))
+      .finally(() => alive && setBooting(false));
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const metrics = usePoll<any>(() => api('/admin/metrics'), 3000, [me?.id]);
@@ -52,6 +77,16 @@ export function AdminApp() {
     { id: 'report', label: '비용 리포트', icon: 'chart' },
   ];
 
+  /**
+   * 페르소나를 고르지 않으므로 '페르소나 로그아웃'은 갈 곳이 없다 — 지우고 나면
+   * 곧바로 같은 계정으로 다시 들어올 뿐이다. 여기서 로그아웃은 데모에서 나가는
+   * 것을 뜻한다. App.tsx가 이 이벤트만 듣고 게이트 화면으로 되돌린다.
+   */
+  const exitDemo = () => {
+    signOutDemo();
+    window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
+  };
+
   const shell = (children: ReactNode) => (
     <ConsoleShell
       nav={nav}
@@ -59,26 +94,22 @@ export function AdminApp() {
       onNav={(t) => setTab(t as Tab)}
       toasts={toasts}
       onDismissToast={dismiss}
-      onExit={me ? () => {
-        clearAuth();
-        setMe(null);
-      } : undefined}
+      onExit={exitDemo}
       onLeave={leaveApp()}
     >
       {children}
     </ConsoleShell>
   );
 
-  if (booting) return shell(<div className="cnote">불러오는 중…</div>);
+  if (booting) return shell(<div className="cnote">콘솔을 여는 중…</div>);
   if (!me) {
     return shell(
-      <div style={{ maxWidth: 420 }}>
-        <PersonaPicker
-          role="admin"
-          title="운영자 콘솔"
-          lead="감사자 권한으로 중앙원장을 엽니다"
-          onPicked={setMe}
-        />
+      <div className="banner bad" style={{ maxWidth: 520 }}>
+        <Ic n="warn" className="ic sm" />
+        <p>
+          운영자 콘솔을 열지 못했습니다.
+          <span className="cnote"> ({err || '알 수 없는 오류'})</span>
+        </p>
       </div>,
     );
   }
@@ -87,8 +118,8 @@ export function AdminApp() {
     <>
       {/* usePoll은 실패해도 직전 값을 들고 있다. 알리지 않으면 낡은 표를 지금
           상태로 착각하게 되므로, 새로 읽지 못하고 있다는 사실을 먼저 말한다.
-          한 번도 읽지 못했을 때는 말하지 않는다 — 페르소나를 고르기 전의 첫 폴링은
-          권한이 없어 반드시 실패하고, 그 실패는 사용자가 할 일이 없는 실패다 */}
+          한 번도 읽지 못했을 때는 말하지 않는다 — 자동 로그인이 끝나기 전의 첫
+          폴링은 권한이 없어 반드시 실패하고, 그 실패는 사용자가 할 일이 없다 */}
       {snapshot.data && snapshot.error && (
         <div className="banner warn" style={{ margin: '0 0 16px' }}>
           <Ic n="warn" className="ic sm" />
