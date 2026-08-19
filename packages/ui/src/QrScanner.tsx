@@ -52,14 +52,24 @@ export function QrScanner({
   // 같은 코드가 프레임마다 반복 인식되는 것을 막는다
   const firedRef = useRef(false);
 
-  const emit = useCallback(
-    (text: string) => {
-      if (firedRef.current) return;
-      firedRef.current = true;
-      onResult(text);
-    },
-    [onResult],
-  );
+  /**
+   * 콜백은 ref로 받는다 — emit의 정체성이 카메라의 수명이기 때문이다.
+   *
+   * 부모(사용자 앱)는 잔액·거래내역을 4초마다 다시 읽으므로 스캔 중에도 계속
+   * 다시 그려지고, 그때마다 onResult로 넘어오는 화살표 함수가 새로 만들어진다.
+   * 이것을 그대로 deps에 두면 아래 카메라 이펙트가 매번 정리 → 재실행되어
+   * getUserMedia 스트림이 몇 초 간격으로 끊겼다 다시 열린다(화면이 검게
+   * 깜빡이고 초점이 처음부터 다시 잡힌다). 최신 콜백만 ref로 따라가면
+   * 카메라는 mode가 바뀔 때만 다시 열린다.
+   */
+  const onResultRef = useRef(onResult);
+  onResultRef.current = onResult;
+
+  const emit = useCallback((text: string) => {
+    if (firedRef.current) return;
+    firedRef.current = true;
+    onResultRef.current(text);
+  }, []);
 
   // ─── 카메라 루프 ─────────────────────────────────────────────────
   useEffect(() => {
@@ -143,6 +153,8 @@ export function QrScanner({
       cancelAnimationFrame(raf);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      // 끊긴 스트림을 붙들고 있으면 마지막 프레임이 그대로 얼어붙는다
+      if (videoRef.current) videoRef.current.srcObject = null;
     };
   }, [mode, emit]);
 

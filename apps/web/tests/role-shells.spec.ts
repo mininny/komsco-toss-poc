@@ -424,6 +424,39 @@ test('taking a payment starts at the amount-free stand QR', async ({ page }) => 
   await expect(page.getByText('결제금액 20,000원')).toBeVisible();
 });
 
+/**
+ * 스캔 중에는 카메라가 한 번만 열려야 한다.
+ *
+ * 사용자 앱은 잔액·거래내역을 4초마다 다시 읽고 그때마다 다시 그려진다.
+ * 스캐너가 부모에게서 받은 콜백의 정체성에 카메라 수명을 걸어 두면, 그 폴링이
+ * 돌 때마다 스트림이 끊겼다 다시 열려 손님이 QR을 맞추는 도중에 화면이
+ * 깜빡이고 초점이 처음부터 다시 잡힌다.
+ */
+test('the camera opens once and survives the app polling behind it', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).__gumCalls = 0;
+    const devices: any = navigator.mediaDevices ?? {};
+    devices.getUserMedia = async () => {
+      (window as any).__gumCalls++;
+      const c = document.createElement('canvas');
+      c.width = 320;
+      c.height = 240;
+      c.getContext('2d')!.fillRect(0, 0, c.width, c.height);
+      return (c as any).captureStream(10);
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });
+  });
+
+  await page.goto('/user');
+  await page.getByRole('button', { name: 'QR 결제' }).click();
+  await expect(page.locator('.scanner video')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__gumCalls)).toBe(1);
+
+  // 4초 폴링이 두 바퀴 이상 돌 만큼 들고 있는다 — 손님이 QR을 맞추는 시간이다
+  await page.waitForTimeout(9000);
+  expect(await page.evaluate(() => (window as any).__gumCalls)).toBe(1);
+});
+
 test('user and merchant apps open without choosing a persona', async ({ page }) => {
   loginCalls.length = 0;
   await page.goto('/user');
@@ -438,6 +471,54 @@ test('user and merchant apps open without choosing a persona', async ({ page }) 
   await expect(page.locator('.chead .store-name')).toHaveText('동네슈퍼');
   await expect(page.locator('.login')).toHaveCount(0);
   expect(loginCalls).toEqual(['merchant1']);
+});
+
+test('refund approval counts the settlement wallet, not just the voucher balance', async ({ page }) => {
+  // 출금하기가 상품권을 원화로 바꿔 정산 지갑에 놓아 둔 상태. 상품권 잔액만 세면
+  // 이 줄이 0원으로 떨어져, 승인하면 나갈 돈이 있는데도 잔액이 빈 것처럼 읽혔다
+  await page.route('**/api/merchant/summary', async (route) => {
+    await route.fulfill({
+      json: {
+        unsettledLct: '0', shieldedLct: '0', settledMkrw: '20000', payoutMkrw: '35000',
+        softHold: '12000', redeemable: '0', withdrawable: '20000', payoutable: '8000',
+        pendingApprovals: 1,
+      },
+    });
+  });
+  await page.route('**/api/merchant/refund-approvals', async (route) => {
+    await route.fulfill({
+      json: [{
+        id: '11111111-2222-3333-4444-555555555555',
+        amount: '12000', paymentAmount: '20000', userName: '김민수', reason: '단순 변심',
+        requestedAt: todayAt(9), expiresAt: todayAt(10), status: 'pending_approval',
+      }],
+    });
+  });
+
+  await page.goto('/merchant');
+  await page.getByRole('button', { name: '환불승인' }).first().click();
+  await page.getByText('김민수').first().click();
+
+  const card = page.locator('.fieldcard', { hasText: '환불 가능 잔액' });
+  await expect(card).toContainText('20,000원');
+  await expect(card).toContainText('8,000원');
+  // 상품권 잔액만 세던 이름은 남기지 않는다 — 홈에서 '지갑 잔액'은 상품권만 가리킨다
+  await expect(page.getByText('현재 지갑 잔액')).toHaveCount(0);
+  await expect(page.getByText(/지갑에서 즉시 차감/)).toBeVisible();
+
+  // 정말로 모자랄 때는 누르기 전에 알려 준다 — 승인은 되지만 그 자리에서 끝나지
+  // 않고 자금 대기로 간다 (폴링이 돌면 화면이 스스로 바뀐다)
+  await page.route('**/api/merchant/summary', async (route) => {
+    await route.fulfill({
+      json: {
+        unsettledLct: '0', shieldedLct: '0', settledMkrw: '0', payoutMkrw: '55000',
+        softHold: '12000', redeemable: '0', withdrawable: '0', payoutable: '0',
+        pendingApprovals: 1,
+      },
+    });
+  });
+  await expect(page.getByText(/매출이 들어오는 즉시/)).toBeVisible({ timeout: 8000 });
+  await expect(page.getByText(/지갑에서 즉시 차감/)).toHaveCount(0);
 });
 
 test('admin console drops the budget page — the console only reads, it does not fund', async ({ page }) => {

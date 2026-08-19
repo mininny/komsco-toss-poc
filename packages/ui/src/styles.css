@@ -92,12 +92,6 @@ svg.ic.thin { stroke-width: 1.6; }
   border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; min-width: 0; }
-.brand__mark {
-  width: 30px; height: 30px; border-radius: 9px; flex: none;
-  background: linear-gradient(150deg, var(--accent), var(--accent-ink));
-  display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 15px;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 45%, transparent);
-}
 .brand__name { font-size: 14px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
 .brand__sub { font-size: 11px; color: var(--ink-faint); white-space: nowrap; }
@@ -782,7 +776,8 @@ svg.ic.thin { stroke-width: 1.6; }
   background: var(--p-bg); color: var(--p-text); }
 .console-side { display: flex; flex-direction: column; background: var(--p-surface);
   border-right: 1px solid var(--p-line); padding: 18px 12px; }
-.console-side .cbrand { display: flex; align-items: center; gap: 9px; padding: 6px 10px 18px; }
+/* 마크를 걷어낸 자리 — 제목이 아래 내비 글자와 같은 선에서 시작하도록 12px로 맞춘다 */
+.console-side .cbrand { display: flex; align-items: center; gap: 9px; padding: 6px 12px 18px; }
 .console-side .cbrand b { font-size: 14px; font-weight: 700; }
 .console-side .cbrand span { font-size: 10.5px; color: var(--p-sub); display: block; }
 .cnav { display: flex; flex-direction: column; gap: 2px; }

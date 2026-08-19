@@ -890,8 +890,16 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
     );
   }
 
-  const nowAmt = BigInt(s?.unsettledLct ?? '0');
+  // 환불 재원은 상품권만이 아니다. 이미 원화로 바꿔 둔 정산 지갑 잔액도 그대로
+  // 나간다 (cancel.resolveBranch의 S1·S2·S3). 상품권만 세면 '출금하기'가 상품권을
+  // 원화로 바꿔 놓는 사이에 이 줄이 0원으로 떨어져, 승인하면 나갈 돈이 멀쩡히
+  // 있는데도 가맹점은 '지갑에 돈이 없다'고 읽는다.
+  //
+  // 출금 지갑(payoutMkrw)은 세지 않는다 — 이미 빼 간 돈이고, 그 돈이 자동 환불
+  // 대상에서 빠진다는 것은 출금하기 화면이 미리 알린 사실이다.
+  const nowAmt = BigInt(s?.unsettledLct ?? '0') + BigInt(s?.settledMkrw ?? '0');
   const after = nowAmt - BigInt(shown.amount);
+  const short = after < 0n;
 
   const approve = async () => {
     setBusy(true);
@@ -944,17 +952,33 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         </FieldCard>
 
         <FieldCard style={{ marginTop: 12 }}>
-          <FRow k="현재 지갑 잔액">
+          {/* '지갑 잔액'이라 적지 않는다 — 홈과 가맹점 지갑 화면에서 그 이름은
+              상품권 잔액 하나만 가리킨다. 여기 서는 숫자는 상품권과 정산 지갑
+              원화를 합한, 이 환불에 실제로 쓸 수 있는 돈이다 */}
+          <FRow k="환불 가능 잔액">
             <span className="tnum">{won(nowAmt)}</span>
           </FRow>
-          <FRow k="승인 후 지갑 잔액">
+          <FRow k="승인 후 잔액">
             <span className="tnum">{won(after > 0n ? after : 0n)}</span>
           </FRow>
         </FieldCard>
 
         <div style={{ marginTop: 12 }}>
+          {/* 돈이 모자라면 승인해도 그 자리에서 끝나지 않는다 — 서버는 실패로 두지
+              않고 자금 대기에 세운다(cancel.executeCancel). 그 사실을 누르기 전에
+              알려 주지 않으면, 승인 직후의 '지금은 환불할 수 없습니다' 화면이
+              가맹점에게는 실패로 읽힌다 */}
           <Banner tone="warn">
-            승인하면 <b>지갑에서 즉시 차감</b>되어 고객에게 환급됩니다. 그 자리에서 끝납니다.
+            {short ? (
+              <>
+                요청 금액이 지금 있는 돈보다 큽니다. 승인하면 <b>매출이 들어오는 즉시</b> 자동으로
+                환급됩니다.
+              </>
+            ) : (
+              <>
+                승인하면 <b>지갑에서 즉시 차감</b>되어 고객에게 환급됩니다. 그 자리에서 끝납니다.
+              </>
+            )}
           </Banner>
         </div>
       </Scroll>
@@ -1057,7 +1081,7 @@ function RefundDone({ scr, go }: any) {
       <Success title="환불 승인 완료" amount={scr.amount} note="고객에게 즉시 환급되었습니다">
         <RR k="지갑에서 차감">-{won(scr.amount)}</RR>
         <RR k="처리 방식">승인 즉시 처리</RR>
-        <RR k="남은 지갑 잔액" total>
+        <RR k="남은 잔액" total>
           {won(scr.after)}
         </RR>
       </Success>

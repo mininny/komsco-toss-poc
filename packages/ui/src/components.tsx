@@ -119,9 +119,6 @@ export function ConsoleShell({
         <div className="console-app">
           <aside className="console-side">
             <div className="cbrand">
-              <div className="brand__mark" style={{ width: 28, height: 28, fontSize: 13 }}>
-                지
-              </div>
               <div>
                 <b>운영 콘솔</b>
                 <span>지자체 중앙원장</span>
