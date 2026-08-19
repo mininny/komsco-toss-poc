@@ -1123,3 +1123,123 @@ svg.ic.thin { stroke-width: 1.6; }
 /* 표 아래 페이지 이동 */
 .pager { display: flex; align-items: center; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .pager .cnote { margin: 0 4px; }
+
+/* ── 조회기간 줄 (가맹점 모드) ────────────────────────────────────── */
+
+/* 고르는 칸은 진짜 <select>를 투명하게 덮어 둔다 — 휴대폰에서 OS 피커가 뜬다 */
+.daterange .dr-range { letter-spacing: -.02em; }
+.daterange .dr-p { position: relative; font-weight: 600; }
+.daterange .dr-p select { position: absolute; inset: 0; width: 100%; height: 100%;
+  opacity: 0; appearance: none; font-size: 16px; }
+.daterange.bar { flex: none; background: var(--p-surface); padding: 13px 20px;
+  border-bottom: 1px solid var(--p-divider); }
+
+/* ── 요약 줄 (매출요약 · 결제매체별) ──────────────────────────────── */
+
+.sumrow { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 15px 4px; }
+.sumrow + .sumrow { border-top: 1px solid var(--p-divider); }
+/* 기간 총계 줄만 카드로 띄운다 — 아래 매체별 줄과 층이 갈린다 */
+.sumrow.head { background: var(--p-surface); border: 1px solid var(--p-line-2);
+  border-radius: 14px; padding: 16px; margin-bottom: 4px;
+  box-shadow: 0 1px 3px rgba(25,31,40,.05); }
+.sumrow.head + .sumrow { border-top: 0; }
+.sumrow .sr-l { flex: 1; min-width: 0; }
+.sumrow .sr-l b { display: block; font-size: 15px; font-weight: 700; letter-spacing: -.03em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sumrow .sr-l span { display: block; margin-top: 3px; font-size: 11.5px; color: var(--p-sub);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sumrow .sr-r { flex: none; text-align: right; }
+.sumrow .sr-r .sr-c { display: block; font-size: 12.5px; font-weight: 600; color: var(--p-body); }
+.sumrow .sr-r b { display: block; margin-top: 2px; font-size: 16.5px; font-weight: 800;
+  letter-spacing: -.025em; }
+.sumrow .sr-chev { flex: none; color: var(--p-off); margin-left: -4px; }
+.sumrow.tap:active { background: var(--p-bg2); }
+
+/* ── 바텀 시트 ────────────────────────────────────────────────────── */
+
+/* .screen이 자리를 잡지 않으므로 .phone-viewport 전체를 덮는다 — 탭바까지 */
+.bsheet { position: absolute; inset: 0; z-index: 40;
+  display: flex; flex-direction: column; justify-content: flex-end; }
+.bs-scrim { position: absolute; inset: 0; background: rgba(25,31,40,.42);
+  animation: bsFade .18s ease-out; }
+.bs-panel { position: relative; display: flex; flex-direction: column; max-height: 86%;
+  background: var(--p-surface); border-radius: 20px 20px 0 0;
+  animation: bsUp .26s cubic-bezier(.22,1,.36,1); }
+@keyframes bsFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bsUp { from { transform: translateY(16%); opacity: .5; } to { transform: none; opacity: 1; } }
+.bs-head { position: relative; flex: none; padding: 18px 52px 12px; }
+.bs-head h3 { text-align: center; font-size: 16px; font-weight: 700; letter-spacing: -.03em; }
+.bs-x { position: absolute; right: 12px; top: 11px; width: 34px; height: 34px; border-radius: 10px;
+  display: grid; place-items: center; color: var(--p-sub); }
+.bs-x:active { background: var(--p-bg2); }
+.bs-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none;
+  padding: 0 18px 18px; }
+.bs-body::-webkit-scrollbar { display: none; }
+.bs-foot { flex: none; display: flex; gap: 8px; border-top: 1px solid var(--p-divider);
+  padding: 12px 18px calc(16px + env(safe-area-inset-bottom)); }
+.bs-foot > * { flex: 1; }
+
+/* ── 영수증(결제 상세) ────────────────────────────────────────────── */
+
+.rcpt-top { padding: 2px 0 14px; border-bottom: 1px solid var(--p-line-2); }
+.rcpt-top .who { font-size: 15px; font-weight: 700; letter-spacing: -.03em; }
+.rcpt-top .amt { margin-top: 6px; text-align: right; font-size: 25px; font-weight: 800;
+  letter-spacing: -.035em; }
+.rcpt-sec { padding: 12px 0; }
+.rcpt-sec + .rcpt-sec { border-top: 1px solid var(--p-line-2); }
+.rcpt-sec h6 { margin: 0 0 6px; font-size: 13.5px; font-weight: 800; letter-spacing: -.03em; }
+.rcpt-sec .krow { font-size: 13.5px; padding: 5px 0; }
+.rcpt-sec .krow .k { color: var(--p-sub); font-weight: 500; }
+.rcpt-sec .krow .v { font-weight: 600; }
+
+/* ── 과세/면세 · 부가세 분해 (APP QR 금액설정) ────────────────────── */
+
+.taxopt { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+  padding: 12px 2px; font-size: 14.5px; font-weight: 600; color: var(--p-sub); }
+.taxopt .tk { width: 20px; height: 20px; border-radius: 50%; flex: none; color: #fff;
+  border: 1.5px solid var(--p-line-2); display: grid; place-items: center; }
+.taxopt .tk .ic { width: 13px; height: 13px; stroke-width: 3; }
+.taxopt.on { color: var(--p-text); }
+.taxopt.on .tk { background: var(--p-primary); border-color: var(--p-primary); }
+
+.taxbox { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--p-line-2); }
+.taxbox h6 { margin: 0 0 8px; font-size: 14px; font-weight: 800; letter-spacing: -.03em; }
+.taxbox .krow { font-size: 13.5px; padding: 5px 0; }
+.taxbox .krow .k { color: var(--p-sub); font-weight: 500; }
+.taxbox .tb-total { display: flex; align-items: center; justify-content: space-between;
+  margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--p-line-2); }
+.taxbox .tb-total span { font-size: 14px; font-weight: 700; }
+.taxbox .tb-total b { font-size: 21px; font-weight: 800; letter-spacing: -.03em; }
+
+/* ── 스탠드 QR ────────────────────────────────────────────────────── */
+
+.standqr { text-align: center; padding: 6px 4px 0; }
+.standqr .sq-store { font-size: 15.5px; font-weight: 800; letter-spacing: -.03em; }
+.standqr .sq-row { display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin-top: 14px; }
+.standqr .sq-arrow { width: 34px; height: 34px; border-radius: 10px; display: grid;
+  place-items: center; color: var(--p-off); flex: none; }
+.standqr .sq-page { margin-top: 10px; font-size: 13px; font-weight: 600; color: var(--p-sub); }
+.standqr .sq-guide { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--p-line);
+  font-size: 12.5px; line-height: 1.7; color: var(--p-body); }
+.standqr .sq-guide em { display: block; font-style: normal; color: var(--p-sub); }
+
+/* 결제매체 태그 — 매출 줄 오른쪽의 파란 알약 */
+.stag.qr { background: var(--p-soft); color: var(--p-primary-d); }
+
+/* ── 메뉴편집 ─────────────────────────────────────────────────────── */
+
+.me-count { padding: 2px 0 8px; text-align: center; font-size: 12.5px; font-weight: 600;
+  color: var(--p-sub); }
+.meopt { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 14px 2px; }
+.meopt + .meopt { border-top: 1px solid var(--p-divider); }
+.meopt .me-ic { width: 22px; height: 22px; stroke-width: 1.7; color: var(--p-body); flex: none; }
+.meopt .me-l { font-size: 15px; font-weight: 600; letter-spacing: -.03em; }
+.meopt .me-k { margin-left: auto; width: 22px; height: 22px; border-radius: 7px; flex: none;
+  border: 1.5px solid var(--p-line-2); color: #fff; display: grid; place-items: center; }
+.meopt .me-k .ic { width: 14px; height: 14px; stroke-width: 3; }
+.meopt.on .me-l { font-weight: 700; }
+.meopt.on .me-k { background: var(--p-primary); border-color: var(--p-primary); }
+.meopt[disabled] .me-l, .meopt[disabled] .me-ic { color: var(--p-off); }

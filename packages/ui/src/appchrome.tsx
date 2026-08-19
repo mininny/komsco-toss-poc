@@ -459,3 +459,212 @@ export const Hello = ({ name }: { name: string }) => (
 
 /** 회색 구분 띠 — 실제 앱이 섹션을 나누는 방식 */
 export const Band = ({ style }: { style?: CSSProperties }) => <div className="band" style={style} />;
+
+// ═══ 조회기간 ═══════════════════════════════════════════════════════
+
+/**
+ * chak 가맹점 모드는 '오늘·일주일·1개월' 세 칸으로 화면 전체를 자른다
+ * (매뉴얼 p.73). 홈의 매출·출금 카드도, 매출내역의 요약도 같은 기간을 본다 —
+ * 화면마다 기준이 다르면 두 숫자가 안 맞는 것처럼 읽히기 때문이다.
+ */
+export type PeriodId = 'today' | 'week' | 'month';
+
+export const PERIODS: { id: PeriodId; label: string }[] = [
+  { id: 'today', label: '오늘' },
+  { id: 'week', label: '일주일' },
+  { id: 'month', label: '1개월' },
+];
+
+export interface Range {
+  from: Date;
+  to: Date;
+}
+
+/** 조회기간 → [from, to]. 끝은 언제나 '지금'이다 */
+export function periodRange(id: PeriodId, now: Date = new Date()): Range {
+  const from = new Date(now);
+  if (id === 'today') from.setHours(0, 0, 0, 0);
+  else if (id === 'week') from.setDate(from.getDate() - 7);
+  else from.setMonth(from.getMonth() - 1);
+  return { from, to: now };
+}
+
+export const inRange = (d: Date | string | number, r: Range) => +new Date(d) >= +r.from;
+
+/** 2026.08.19 — 매뉴얼의 기간 표기 */
+export const ymdDot = (d: Date | string | number) => {
+  const t = new Date(d);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${t.getFullYear()}.${p(t.getMonth() + 1)}.${p(t.getDate())}`;
+};
+
+/**
+ * 조회기간 줄 — 📅 시작 ~ 끝 · [일주일 ⌄]
+ *
+ * 고르는 칸은 진짜 `<select>`를 투명하게 덮어 둔다. 직접 만든 드롭다운보다
+ * 휴대폰에서 낫다 — OS가 주는 휠 피커가 그대로 뜨고 접근성도 공짜다.
+ */
+export function PeriodBar({
+  value,
+  onChange,
+  bar,
+}: {
+  value: PeriodId;
+  onChange: (v: PeriodId) => void;
+  /** 스크롤 밖에 고정할 때 (하위 화면의 탭 아래) — 흰 띠가 붙는다 */
+  bar?: boolean;
+}) {
+  const { from, to } = periodRange(value);
+  return (
+    <div className={`daterange ${bar ? 'bar' : ''}`}>
+      <Ic n="calendar" className="ic sm" />
+      <span className="dr-range tnum">
+        {ymdDot(from)} ~ {ymdDot(to)}
+      </span>
+      <span className="dr-p">
+        {PERIODS.find((p) => p.id === value)?.label}
+        <Ic n="chevronDown" className="ic sm" />
+        <select
+          aria-label="조회기간"
+          value={value}
+          onChange={(e) => onChange(e.target.value as PeriodId)}
+        >
+          {PERIODS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </span>
+    </div>
+  );
+}
+
+// ═══ 요약 카드 · 요약 줄 ════════════════════════════════════════════
+
+/**
+ * 가맹점 홈의 큰 카드 — 아이콘·제목·'내역보기 ›' / 큰 금액 / 건수 칩 두 개.
+ * (매뉴얼 p.73의 '총 매출 금액'·'총 정산 금액' 카드)
+ */
+export function StatCard({
+  icon,
+  label,
+  more,
+  onMore,
+  amount,
+  chips,
+}: {
+  icon: IconName;
+  label: string;
+  /** 오른쪽 위 링크 문구 — 없으면 그리지 않는다 */
+  more?: string;
+  onMore?: () => void;
+  amount: ReactNode;
+  chips: { label: string; value: ReactNode; tone?: 'pos' | 'neg' }[];
+}) {
+  return (
+    <div className="mcard">
+      <div className="mcard__top">
+        <Ic n={icon} className="ic mi" />
+        <b>{label}</b>
+        {more && (
+          <button className="more" {...off(onMore)}>
+            {more}
+            <Ic n="chevron" className="ic sm" />
+          </button>
+        )}
+      </div>
+      <div className="mcard__amt tnum">{amount}</div>
+      <div className="mcard__chips">
+        {chips.map((c) => (
+          <span key={c.label} className={`mchip ${c.tone ?? ''}`}>
+            <span>{c.label}</span>
+            <span>
+              <b className="tnum">{c.value}</b> 건
+            </span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 요약 한 줄 — 왼쪽 이름(+코드), 오른쪽에 건수와 금액을 두 줄로 세운다.
+ * (매뉴얼 p.78의 결제매체별 매출 줄)
+ */
+export function SumRow({
+  title,
+  sub,
+  count,
+  amount,
+  head,
+  onClick,
+}: {
+  title: ReactNode;
+  sub?: ReactNode;
+  count: ReactNode;
+  amount: ReactNode;
+  /** 목록 맨 위의 기간 총계 — 테두리를 둘러 도드라지게 한다 */
+  head?: boolean;
+  onClick?: () => void;
+}) {
+  const inner = (
+    <>
+      <span className="sr-l">
+        <b>{title}</b>
+        {sub && <span>{sub}</span>}
+      </span>
+      <span className="sr-r tnum">
+        <span className="sr-c">{count} 건</span>
+        <b>{amount}</b>
+      </span>
+      {onClick && <Ic n="chevron" className="ic sm sr-chev" />}
+    </>
+  );
+  const cls = `sumrow ${head ? 'head' : ''}`;
+  return onClick ? (
+    <button className={`${cls} tap`} onClick={onClick}>
+      {inner}
+    </button>
+  ) : (
+    <div className={cls}>{inner}</div>
+  );
+}
+
+// ═══ 바텀 시트 ══════════════════════════════════════════════════════
+
+/**
+ * 아래에서 올라오는 시트 — 결제상세(영수증)와 메뉴편집이 쓴다.
+ *
+ * chak은 상세를 새 화면으로 밀지 않고 시트로 덮는다(매뉴얼 p.79·p.81).
+ * 뒤 목록이 그대로 보여서 '어느 줄을 열었는지'를 잃지 않는다.
+ */
+export function BottomSheet({
+  title,
+  onClose,
+  children,
+  foot,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  /** 시트 아래 고정 버튼 줄 */
+  foot?: ReactNode;
+}) {
+  return (
+    <div className="bsheet" role="dialog" aria-modal="true" aria-label={title}>
+      <button className="bs-scrim" aria-label="닫기" onClick={onClose} />
+      <div className="bs-panel">
+        <div className="bs-head">
+          <h3>{title}</h3>
+          <button className="bs-x" aria-label="닫기" onClick={onClose}>
+            <Ic n="close" className="ic sm" />
+          </button>
+        </div>
+        <div className="bs-body">{children}</div>
+        {foot && <div className="bs-foot">{foot}</div>}
+      </div>
+    </div>
+  );
+}

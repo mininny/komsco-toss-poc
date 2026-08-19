@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner,
   Success, RR, Li, Won, Ic, Qr, PersonaPicker, StatusBadge, statusLabel,
-  AppHeader, HeadIcon, NavBar, TabBar, Sheet, BalanceRow, VoucherCard, VoucherThumb,
-  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, KRow, Hello,
-  Band, monthOf, thisMonth, type TabDef,
+  AppHeader, HeadIcon, NavBar, TabBar, Sheet, VoucherCard, VoucherThumb,
+  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, Empty, KRow, Hello,
+  Band, BottomSheet, PeriodBar, PERIODS, StatCard, SumRow, inRange, periodRange, ymdDot,
+  type PeriodId, type IconName, type TabDef,
   api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
   useChime, useNow,
   won, num, hhmm, mdhm, type Persona,
@@ -23,11 +24,22 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
  * 가맹점 앱 — 사용자 앱과 같은 chak 셸(ref-images/) 위에 가맹점 기능을 얹었다.
  *
  *   탭바   홈 · 환불승인 · 결제받기(QR) · 매출내역 · 전체메뉴
- *   홈     오늘 매출 → 지갑 카드 → 흰 시트의 퀵메뉴
+ *   홈     조회기간 → 매출·출금 카드 → 지갑 카드 → 흰 시트의 퀵메뉴
  *   하위   출금하기 · 가맹점 지갑 · 가맹점 정보
  *
- * 카운터에서 손님을 앞에 두고 보는 화면이라 홈은 "오늘 얼마 들어왔나"와
+ * 카운터에서 손님을 앞에 두고 보는 화면이라 홈은 "얼마 들어왔나"와
  * "승인할 게 있나" 두 가지를 가장 크게 둔다.
+ *
+ * 화면 구성은 chak 가맹점 매뉴얼(p.73~87)을 따랐다.
+ *
+ *   · 조회기간(오늘·일주일·1개월)이 홈과 매출내역을 같은 자로 자른다.
+ *   · 결제받기는 스탠드 QR(고객이 금액 입력)에서 시작해 APP QR(가맹점이 금액
+ *     입력)로 넘어간다 — 매뉴얼 p.76~77, 블로그의 '방법①·②'.
+ *   · 매출내역은 요약 → 결제매체 → 건 → 영수증으로 파고든다 (p.78~79).
+ *
+ * 다만 '정산'은 이 PoC에 없다 — 은행 입금 주기가 아니라 상품권을 원화로 바꿔
+ * 출금 지갑까지 보내는 한 번의 동작뿐이다(server.ts의 /merchant/payouts).
+ * 매뉴얼을 아는 사람이 길을 잃지 않도록 라벨만 '출금(정산)'으로 병기한다.
  */
 
 type Scr =
@@ -35,10 +47,13 @@ type Scr =
   | { s: 'home' }
   | { s: 'refunds' }
   | { s: 'qr' }
-  | { s: 'sales' }
+  | { s: 'sales'; tab?: string }
   | { s: 'menu' }
-  // 결제 받기
+  // 결제 받기 — 스탠드 QR → (금액 입력) APP QR → 발급된 QR
+  | { s: 'qr-amount' }
   | { s: 'qr-show'; qr: any }
+  // 매출내역 드릴다운
+  | { s: 'sales-medium'; medium: MediumId }
   // 환불 승인
   | { s: 'refund-detail'; id: string }
   | { s: 'refund-reject'; id: string }
@@ -59,12 +74,111 @@ const TABS: TabDef[] = [
   { id: 'menu', label: '전체메뉴', icon: 'grid' },
 ];
 
+// ─── 결제매체 ──────────────────────────────────────────────────────
+
+/**
+ * chak은 매출을 결제매체별로 갈라 보여 준다 (매뉴얼 p.78).
+ *
+ * 우리가 발급하는 QR은 두 종류뿐이고, 서버는 그 둘을 따로 표시하지 않는다 —
+ * 금액이 박힌 QR만 nonce를 남기기 때문에 `qrKind`가 그대로 매체가 된다
+ * (apps/api/src/domain/payment.ts). 매뉴얼의 '원격결제'는 이 PoC에 없다.
+ */
+type MediumId = 'app' | 'stand';
+
+const MEDIA: { id: MediumId; label: string; short: string; sub: string }[] = [
+  { id: 'app', label: '가맹점 APP QR', short: 'APP QR', sub: '가맹점이 금액을 입력한 QR' },
+  { id: 'stand', label: '가맹점 STAND QR', short: 'STAND QR', sub: '고객이 금액을 입력한 QR' },
+];
+
+const mediumOf = (p: any): MediumId => (p.qrKind === 'stand' ? 'stand' : 'app');
+const mediumInfo = (id: MediumId) => MEDIA.find((m) => m.id === id)!;
+
+/**
+ * 고객 이름 가리기 — 매뉴얼의 '강*지'.
+ *
+ * 가맹점이 매출을 훑을 때 필요한 것은 줄과 줄을 가르는 표지이지 신원이 아니다.
+ * 이 PoC의 주제가 바로 그것이므로 화면에서도 같은 규칙을 지킨다. 환불 승인은
+ * 가맹점이 손님을 눈앞에 두고 판단하는 자리라 지금처럼 이름을 그대로 둔다.
+ */
+const mask = (n?: string | null) => {
+  const c = [...(n ?? '')];
+  if (c.length < 2) return n || '고객';
+  if (c.length === 2) return `${c[0]}*`;
+  return `${c[0]}${'*'.repeat(c.length - 2)}${c[c.length - 1]}`;
+};
+
+/**
+ * 부가세 분해 — 매뉴얼의 '과세 공급가액 / 부가세' (p.77·p.79).
+ *
+ * 표시 전용이다. 이 PoC는 결제에 과세 구분을 싣지 않으므로(payments 표에 칸이
+ * 없다) 화면에서 10%로 되돌려 적을 뿐 어디에도 저장하지 않는다. 매뉴얼과 같은
+ * 값이 나오도록 버림으로 계산한다 — 20,000원이면 18,181 + 1,819다.
+ */
+const vatOf = (gross: bigint) => {
+  const supply = (gross * 10n) / 11n;
+  return { supply, vat: gross - supply };
+};
+
+// ─── 퀵메뉴 편집 ───────────────────────────────────────────────────
+
+/**
+ * 홈 퀵메뉴에 놓을 수 있는 칸 전부 (매뉴얼 p.73의 '메뉴편집').
+ *
+ * `scr`이 없는 칸은 이 PoC가 구현하지 않은 기능이다 — 자리도 모양도 그대로
+ * 두고 누르는 반응만 없다(packages/ui/src/appchrome.tsx의 규칙).
+ */
+const TILE_CATALOG: { id: string; icon: IconName; label: string; scr?: Scr }[] = [
+  { id: 'qr', icon: 'scan', label: '결제받기', scr: { s: 'qr' } },
+  { id: 'refunds', icon: 'refund', label: '환불승인', scr: { s: 'refunds' } },
+  { id: 'swap', icon: 'swap', label: '출금하기', scr: { s: 'swap' } },
+  { id: 'sales', icon: 'receipt', label: '매출내역', scr: { s: 'sales' } },
+  { id: 'accounts', icon: 'bank', label: '가맹점 지갑', scr: { s: 'accounts' } },
+  { id: 'mypage', icon: 'store', label: '가맹점 정보', scr: { s: 'mypage' } },
+  { id: 'chart', icon: 'chart', label: '매출 분석' },
+  { id: 'gear', icon: 'gear', label: '환경설정' },
+  { id: 'coupon', icon: 'gift', label: '쿠폰 발행' },
+  { id: 'mall', icon: 'blocks', label: '제휴몰 입점' },
+  { id: 'staff', icon: 'members', label: '직원관리' },
+  { id: 'notice', icon: 'bell', label: '공지사항' },
+];
+
+const TILE_SLOTS = 8;
+const TILE_KEY = 'chak.merchant.tiles';
+const DEFAULT_TILES = TILE_CATALOG.slice(0, TILE_SLOTS).map((t) => t.id);
+
+const loadTiles = (): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(TILE_KEY) ?? 'null');
+    // 저장된 값이 깨졌거나 카탈로그가 바뀌었으면 조용히 기본값으로 돌아간다
+    if (Array.isArray(v) && v.length === TILE_SLOTS &&
+        v.every((x) => TILE_CATALOG.some((t) => t.id === x))) return v;
+  } catch {
+    /* 저장소를 못 읽는 브라우저(사파리 프라이빗 등) — 기본값이면 충분하다 */
+  }
+  return DEFAULT_TILES;
+};
+
 export function MerchantApp() {
   const [me, setMe] = useState<Persona | null>(null);
   const [booting, setBooting] = useState(true);
   const [scr, setScr] = useState<Scr>({ s: 'home' });
+  // 조회기간은 홈과 매출내역이 함께 쓴다 — 화면마다 따로 두면 같은 숫자가
+  // 두 자로 재어져 안 맞는 것처럼 읽힌다 (매뉴얼 p.73·p.78)
+  const [period, setPeriod] = useState<PeriodId>('week');
+  const [tiles, setTiles] = useState<string[]>(loadTiles);
+  const [editingTiles, setEditingTiles] = useState(false);
   const { toasts, push, dismiss } = useToasts();
   const chime = useChime();
+
+  const saveTiles = (next: string[]) => {
+    setTiles(next);
+    setEditingTiles(false);
+    try {
+      localStorage.setItem(TILE_KEY, JSON.stringify(next));
+    } catch {
+      /* 저장이 막혀도 이번 세션 동안은 바뀐 대로 쓴다 */
+    }
+  };
 
   useEffect(() => {
     restoreSession()
@@ -141,10 +255,22 @@ export function MerchantApp() {
     switch (scr.s) {
       case 'home':
         return (
-          <Home me={me} s={summary.data} pending={list.length} history={history.data} go={go} />
+          <Home
+            me={me}
+            s={summary.data}
+            pending={list.length}
+            history={history.data}
+            period={period}
+            setPeriod={setPeriod}
+            tiles={tiles}
+            onEditTiles={() => setEditingTiles(true)}
+            go={go}
+          />
         );
       case 'qr':
-        return <QrIssue go={go} push={push} />;
+        return <StandQr me={me} go={go} />;
+      case 'qr-amount':
+        return <AppQrAmount go={go} push={push} />;
       case 'qr-show':
         return <QrShow qr={scr.qr} me={me} go={go} push={push} />;
       case 'refunds':
@@ -164,7 +290,25 @@ export function MerchantApp() {
       case 'swap-done':
         return <SwapDone scr={scr} go={go} />;
       case 'sales':
-        return <Sales history={history.data} go={go} />;
+        return (
+          <Sales
+            history={history.data}
+            period={period}
+            setPeriod={setPeriod}
+            initialTab={scr.tab}
+            go={go}
+          />
+        );
+      case 'sales-medium':
+        return (
+          <SalesMedium
+            history={history.data}
+            period={period}
+            setPeriod={setPeriod}
+            medium={scr.medium}
+            go={go}
+          />
+        );
       case 'menu':
         return <AllMenu pending={list.length} go={go} onLogout={logout} />;
       case 'accounts':
@@ -182,6 +326,10 @@ export function MerchantApp() {
       {body}
       {scr.s === 'home' && (
         <TabBar tabs={tabs} active="home" onSelect={(id) => go({ s: id } as Scr)} />
+      )}
+      {/* 시트는 화면·탭바 위를 통째로 덮으므로 셸 바로 아래에 둔다 */}
+      {editingTiles && (
+        <MenuEditSheet tiles={tiles} onSave={saveTiles} onClose={() => setEditingTiles(false)} />
       )}
     </>,
   );
@@ -216,11 +364,22 @@ function PayAmount({ p }: { p: any }) {
 
 // ─── 홈 ────────────────────────────────────────────────────────────
 
-function Home({ me, s, pending, history, go }: any) {
-  const payments: any[] = history?.payments ?? [];
-  const today = payments.filter((p) => isToday(p.createdAt));
-  const sales = today.reduce((a: bigint, p: any) => a + netOf(p), 0n);
-  const refundCount = today.filter(isRefunded).length;
+function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, go }: any) {
+  const r = periodRange(period);
+  const payments: any[] = (history?.payments ?? []).filter((p: any) => inRange(p.createdAt, r));
+  // 출금은 상환(상품권→원화)과 짝을 이뤄 한 요청에서 함께 만들어진다. 둘을 다
+  // 세면 같은 돈이 두 번 잡히므로 지갑 밖으로 나간 쪽만 센다 (server.ts)
+  const payouts: any[] = (history?.settlements ?? []).filter(
+    (x: any) => x.kind === 'withdraw' && inRange(x.createdAt, r),
+  );
+
+  const sales = payments.reduce((a: bigint, p: any) => a + netOf(p), 0n);
+  const refundCount = payments.filter(isRefunded).length;
+  const cancelReq = payments.filter((p: any) => BigInt(p.pendingCancel ?? '0') > 0n).length;
+  const outDone = payouts.filter((w: any) => w.status === 'completed');
+  const outWait = payouts.filter((w: any) => !['completed', 'failed'].includes(w.status));
+  const outSum = outDone.reduce((a: bigint, w: any) => a + BigInt(w.amount), 0n);
+  const periodLabel = PERIODS.find((x) => x.id === period)?.label ?? '';
 
   return (
     <Screen>
@@ -236,9 +395,35 @@ function Home({ me, s, pending, history, go }: any) {
 
       <Scroll flush>
         <div className="home-top">
-          <BalanceRow label="오늘 매출" onClick={() => go({ s: 'sales' })}>
-            <Won v={sales} />
-          </BalanceRow>
+          <PeriodBar value={period} onChange={setPeriod} />
+
+          <StatCard
+            icon="receipt"
+            label="총 매출 금액"
+            more="매출내역보기"
+            onMore={() => go({ s: 'sales', tab: 'pay' })}
+            amount={<Won v={sales} />}
+            chips={[
+              { label: '결제완료', value: num(payments.length), tone: 'pos' },
+              { label: '취소요청', value: num(cancelReq), tone: cancelReq ? 'neg' : undefined },
+            ]}
+          />
+
+          <StatCard
+            icon="coin"
+            label="총 출금(정산) 금액"
+            more="출금내역보기"
+            onMore={() => go({ s: 'sales', tab: 'settle' })}
+            amount={<Won v={outSum} />}
+            chips={[
+              { label: '출금완료', value: num(outDone.length) },
+              {
+                label: '진행 중',
+                value: num(outWait.length),
+                tone: outWait.length ? 'neg' : undefined,
+              },
+            ]}
+          />
 
           <VoucherCard
             tone="merchant"
@@ -253,7 +438,7 @@ function Home({ me, s, pending, history, go }: any) {
             badge="출금하기"
             hint={
               <>
-                결제 <b>{today.length}건</b> · 환불 <b>{refundCount}건</b> · 오늘
+                결제 <b>{payments.length}건</b> · 환불 <b>{refundCount}건</b> · {periodLabel}
               </>
             }
             onClick={() => go({ s: 'swap' })}
@@ -279,41 +464,116 @@ function Home({ me, s, pending, history, go }: any) {
         </div>
 
         <Sheet>
+          <div className="sec-row" style={{ margin: '0 8px 2px' }}>
+            <button className="more" onClick={onEditTiles}>
+              메뉴편집
+              <Ic n="chevron" className="ic sm" />
+            </button>
+          </div>
           <TileGrid>
-            <Tile icon="scan" label="결제받기" onClick={() => go({ s: 'qr' })} />
-            <Tile icon="refund" label="환불승인" badge={pending} onClick={() => go({ s: 'refunds' })} />
-            <Tile icon="swap" label="출금하기" onClick={() => go({ s: 'swap' })} />
-            <Tile icon="receipt" label="매출내역" onClick={() => go({ s: 'sales' })} />
-            <Tile icon="bank" label="가맹점 지갑" onClick={() => go({ s: 'accounts' })} />
-            <Tile icon="store" label="가맹점 정보" onClick={() => go({ s: 'mypage' })} />
-            <Tile icon="chart" label="매출 분석" />
-            <Tile icon="gear" label="환경설정" />
+            {tiles.map((id: string) => {
+              const t = TILE_CATALOG.find((x) => x.id === id);
+              if (!t) return null;
+              return (
+                <Tile
+                  key={t.id}
+                  icon={t.icon}
+                  label={t.label}
+                  badge={t.id === 'refunds' ? pending : undefined}
+                  onClick={t.scr ? () => go(t.scr as Scr) : undefined}
+                />
+              );
+            })}
           </TileGrid>
 
           <div className="sec-row" style={{ margin: '18px 8px 10px' }}>
-            <b>당일 수령 내역</b>
+            <b>수령 내역</b>
+            <span className="more">{periodLabel}</span>
           </div>
           <div className="list flat">
-            {today.slice(0, 8).map((p) => (
+            {payments.slice(0, 8).map((p) => (
               <Li
                 key={p.id}
                 icon={<Ic n="won" className="ic" />}
-                title={p.userName}
+                title={mask(p.userName)}
                 tag={
                   isRefunded(p) ? <span className="stag done">환불됨</span>
                     : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
-                      : null
+                      : <span className="stag qr">{mediumInfo(mediumOf(p)).short}</span>
                 }
                 sub={`${hhmm(p.createdAt)} · ${statusLabel(p.status)}`}
                 amount={<PayAmount p={p} />}
                 tone={isRefunded(p) ? undefined : 'pos'}
               />
             ))}
-            {!today.length && <div className="li__empty">오늘 받은 결제가 없습니다</div>}
+            {!payments.length && (
+              <div className="li__empty">{periodLabel} 안에 받은 결제가 없습니다</div>
+            )}
           </div>
         </Sheet>
       </Scroll>
     </Screen>
+  );
+}
+
+/**
+ * 퀵메뉴 편집 — 8칸에 무엇을 둘지 고른다 (매뉴얼 p.73의 '메뉴편집').
+ *
+ * 고른 값은 이 브라우저에만 남는다. 서버에 둘 만한 설정이 아니고, 시연 중
+ * 가맹점 기기에서 한 번 맞춰 두면 그 기기에서 계속 그대로면 충분하다.
+ */
+function MenuEditSheet({
+  tiles,
+  onSave,
+  onClose,
+}: {
+  tiles: string[];
+  onSave: (next: string[]) => void;
+  onClose: () => void;
+}) {
+  const [sel, setSel] = useState<string[]>(tiles);
+  const full = sel.length >= TILE_SLOTS;
+
+  // 고른 순서를 그대로 자리 순서로 쓴다 — 카탈로그 순으로 되돌리면 방금 넣은
+  // 칸이 엉뚱한 곳에 나타나 '내가 놓은 자리'를 잃는다
+  const toggle = (id: string) =>
+    setSel((v) => (v.includes(id) ? v.filter((x) => x !== id) : full ? v : [...v, id]));
+
+  return (
+    <BottomSheet
+      title="메뉴편집"
+      onClose={onClose}
+      foot={
+        <>
+          <button className="btn-ghost" onClick={() => setSel(DEFAULT_TILES)}>
+            기본값
+          </button>
+          <button className="btn-block" disabled={!full} onClick={() => onSave(sel)}>
+            완료
+          </button>
+        </>
+      }
+    >
+      <p className="me-count">
+        퀵메뉴에 둘 {TILE_SLOTS}개를 고르십시오 · {sel.length}/{TILE_SLOTS}
+      </p>
+      {TILE_CATALOG.map((t) => {
+        const on = sel.includes(t.id);
+        return (
+          <button
+            key={t.id}
+            className={`meopt ${on ? 'on' : ''}`}
+            aria-pressed={on}
+            disabled={!on && full}
+            onClick={() => toggle(t.id)}
+          >
+            <Ic n={t.icon} className="ic me-ic" />
+            <span className="me-l">{t.label}</span>
+            <span className="me-k">{on && <Ic n="check" className="ic" />}</span>
+          </button>
+        );
+      })}
+    </BottomSheet>
   );
 }
 

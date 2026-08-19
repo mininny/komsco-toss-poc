@@ -195,6 +195,10 @@ export function present(p: any) {
     merchantName: p.merchant_name,
     userName: p.user_name,
     pendingCancel: p.pending_cancel ?? '0',
+    // 결제매체 (chak 매뉴얼의 '가맹점 APP QR' / '가맹점 STAND QR').
+    // 금액이 박힌 동적 QR만 nonce를 갖는다 — 금액 없는 스탠드 QR은 서명만 있고
+    // 행이 없다(qr.ts). 따로 칸을 두지 않아도 이 하나로 매체가 갈린다.
+    qrKind: p.qr_nonce ? 'app' : 'stand',
     preconfirmedAt: p.preconfirmed_at,
     completedAt: p.completed_at,
     createdAt: p.created_at,

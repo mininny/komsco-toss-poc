@@ -150,18 +150,39 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
     const key = `${op.kind}:${op.amount}:${(op.from_addr ?? op.to_addr ?? '').toLowerCase()}`;
     (candidates.get(key) ?? candidates.set(key, []).get(key)!).push(op);
   }
-  /** 종류·금액·당사자가 같은 것 중 시각이 가장 가까운 하나 (같은 조합이 여러 번 있을 수 있다) */
+
+  // 한 트랜잭션은 한 사건에만 붙는다. 짝지은 것은 후보에서 빼야 한다 — 그러지 않으면
+  // 같은 해시가 여러 줄에 걸리고, 없는 것보다 나쁜 '틀린 링크'가 된다.
+  // (실제로 PB 감사 70건 대 저널 46건인데 50건이 붙었다.)
+  //
+  // 시간 창을 두는 이유: 저널은 demo:reset 때 비워지지만 PB 인덱서는 계정의 전체
+  // 이력을 들고 있다. 창이 없으면 몇 달 전 사건이 엉뚱한 최근 트랜잭션을 집어 간다.
+  const MATCH_WINDOW_MS = 10 * 60 * 1000;
+  const used = new Set<string>();
   const txFor = (e: { kind: string; amount: bigint; from: string | null; to: string | null; at: Date }) => {
     const list = candidates.get(`${e.kind}:${String(e.amount)}:${party(e)}`);
     if (!list?.length) return null;
     const target = e.at.getTime();
-    const best = list.reduce((a, b) =>
-      Math.abs(+new Date(a.created_at) - target) <= Math.abs(+new Date(b.created_at) - target) ? a : b);
+    let best: (typeof ops)[number] | null = null;
+    let bestGap = Infinity;
+    for (const op of list) {
+      if (!op.tx_hash || used.has(op.tx_hash)) continue;
+      const gap = Math.abs(+new Date(op.created_at) - target);
+      if (gap < bestGap) { best = op; bestGap = gap; }
+    }
+    if (!best || bestGap > MATCH_WINDOW_MS) return null;
+    used.add(best.tx_hash!);
     return best.tx_hash;
   };
 
+  // 오래된 것부터 짝지어 소비 순서를 시간 순서와 맞춘다 (entries는 최신순이다)
+  const matched = new Map<string, string | null>();
+  for (const e of [...entries].sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    matched.set(e.ref, txFor(e));
+  }
+
   return entries.map((e) => {
-    const hash = txFor(e);
+    const hash = matched.get(e.ref) ?? null;
     return {
       ref: e.ref,
       kind: e.kind,
