@@ -440,9 +440,16 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
             badge="출금하기"
             hint={
               hold > 0n ? (
-                <>
-                  승인 대기로 <b>{won(hold)}</b> 보류 · 출금 가능 <b>{won(s?.payoutable)}</b>
-                </>
+                // 보류액과 출금 가능액은 서로 다른 두 사실이다 — 한 줄에 이어 붙이면
+                // 어느 쪽이 지금 뺄 수 있는 돈인지 눈으로 갈라내기 어렵다
+                <span className="vc-lines">
+                  <span>
+                    승인 대기로 <b>{won(hold)}</b> 보류
+                  </span>
+                  <span>
+                    출금 가능 <b>{won(s?.payoutable)}</b>
+                  </span>
+                </span>
               ) : (
                 <>
                   결제 <b>{payments.length}건</b> · 환불 <b>{refundCount}건</b> · {periodLabel}

@@ -797,6 +797,19 @@ async function resolveBranch(merchant: Merchant, amount: bigint): Promise<'S1'|'
    ```
    이는 **운영자 담보금 적립이 아니다** — 가맹점 자기 자금의 인출 순서만 조정하는 것이므로 회의록의 "재원은 가맹점 개인 재원" 원칙에 위배되지 않는다. 시연을 결정론적으로 만들고 S4 실패 케이스를 사실상 제거한다. 홀드 지속 시간은 승인 타임아웃(§16 Q1)으로 상한이 잡힌다.
 
+   막혔을 때 돌려주는 코드는 **보류가 없었더라면 됐을 일인지**로 가른다 —
+   보류를 빼기 전 상한(상환이면 상품권 잔액, 출금이면 정산 지갑 원화)이 요청액을
+   덮는데도 막혔으면 `AMOUNT_HELD_BY_PENDING_CANCEL`, 아니면 `INSUFFICIENT_BALANCE`다.
+   둘이 한 코드를 쓰던 동안에는 열려 있는 취소가 하나도 없는 가맹점도 '취소 승인
+   대기 중인 금액이 있어…'를 받고 오지 않을 승인을 기다렸다.
+
+4. **읽기-쓰기 일관성** — `/merchant/payouts`는 상환 receipt를 받은 그 자리에서
+   `merchantSummary`를 다시 읽는다. 상환으로 찍힌 mKRW가 아직 보이지 않는 노드 뷰에
+   닿으면 바로 뒤 출금 관문이 자기가 방금 만든 돈을 못 찾고 되돌아섰고, 상환은 이미
+   체인에 나간 뒤라 원화가 정산 지갑에 갇혔다(가맹점이 다시 누르면 회수되지만
+   그때는 이유가 '취소 대기'로 잘못 적혀 있었다). 그래서 `merchantSummary`의 체인
+   조회도 `preflight`와 같은 head 워터마크(§chain/head.ts)를 앞세운다.
+
 ### 5.5 부분 취소
 
 `payments.cancelled_amount`(기본 0)로 누적 관리하고 `CHECK (cancelled_amount <= amount)`를 건다. 신규 취소 요청 시 `amount <= payments.amount - cancelled_amount - Σ(진행 중 취소)` 를 검증한다.

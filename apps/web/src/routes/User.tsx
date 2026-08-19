@@ -45,7 +45,7 @@ type Scr =
   // 결제
   | { s: 'pay-amount'; payload: string; merchantName: string }
   | { s: 'pay-confirm'; payload: string; merchantName: string; amount: string; dynamic: boolean }
-  | { s: 'pay-done'; payment: any; seconds: string; balanceAfter: string }
+  | { s: 'pay-done'; payment: any; balanceAfter: string }
   // 취소 · 환불
   | { s: 'refund-pick' }
   | { s: 'detail'; paymentId: string }
@@ -660,7 +660,6 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
 
   const pay = async () => {
     setBusy(true);
-    const t0 = Date.now();
     try {
       const r = await api('/payments', {
         method: 'POST',
@@ -674,7 +673,6 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
       go({
         s: 'pay-done',
         payment: r,
-        seconds: ((Date.now() - t0) / 1000).toFixed(1),
         balanceAfter: String(after > 0n ? after : 0n),
       });
     } catch (e: any) {
@@ -721,11 +719,7 @@ function PayConfirm({ scr, go, push, balance, onDone }: any) {
 function PayDone({ scr, go }: any) {
   return (
     <Screen>
-      <Success
-        title="결제 완료"
-        amount={scr.payment.amount}
-        note={`승인 ${scr.seconds}초 · 즉시 정산`}
-      >
+      <Success title="결제 완료" amount={scr.payment.amount}>
         <RR k="가맹점">{scr.payment.merchantName}</RR>
         <RR k="처리 상태">{statusLabel(scr.payment.status)}</RR>
         <RR k="남은 잔액" total>

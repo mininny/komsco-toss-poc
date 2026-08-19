@@ -8,7 +8,8 @@ import { transition, fail } from '../lib/machine.ts';
 import { AppError, mapContractError, isAlreadyProcessed } from '../lib/errors.ts';
 import { publishBoth, topics } from '../realtime/sse.ts';
 import { loadActor } from '../lib/auth.ts';
-import { krw } from '../chain/client.ts';
+import { krw, publicClient } from '../chain/client.ts';
+import { awaitHead, confirmedHead, confirmedHeadIsFresh } from '../chain/head.ts';
 import { accountFromEncrypted } from '../chain/keystore.ts';
 import { logger } from '../lib/logger.ts';
 import { crashPoint } from '../lib/chaos.ts';
@@ -36,6 +37,22 @@ export async function pendingCancelTotal(merchantId: string): Promise<bigint> {
 
 export async function merchantSummary(merchantId: string) {
   const m = await loadActor(merchantId);
+
+  // 방금 확정시킨 블록을 노드가 아직 못 봤을 수 있다 (chain/head.ts).
+  //
+  // '출금하기'는 상환 receipt를 받은 그 자리에서 이 요약을 다시 읽는다. 그런데
+  // 상환으로 찍힌 mKRW가 아직 보이지 않는 뷰에 닿으면 정산 지갑이 상환 전 잔액으로
+  // 읽히고, 바로 뒤 출금 관문이 자기가 방금 만든 돈을 못 찾아 되돌아섰다 — 상환은
+  // 이미 체인에 나간 뒤라 원화가 정산 지갑에 갇혔다. 필요한 금액이 딱 맞아떨어지게
+  // 계산되므로 한 블록만 늦어도 걸린다.
+  //
+  // preflight가 시뮬레이션 앞에서 하는 것과 같은 기다림이다. 워터마크가 오래됐으면
+  // (=한동안 확정이 없었으면) 확인하지 않으므로 평소 조회에는 왕복이 붙지 않는다.
+  if (confirmedHeadIsFresh()) {
+    await awaitHead(() => publicClient.getBlockNumber({ cacheTime: 0 }), confirmedHead(),
+      { timeoutMs: 2_000 });
+  }
+
   const [shielded, openLct, mkrw, personalMkrw, hold, pendingCount] = await Promise.all([
     privacy.balanceOf(m.gov),
     (async () => {
@@ -70,6 +87,27 @@ export async function merchantSummary(merchantId: string) {
   };
 }
 
+/**
+ * 막힌 이유를 이름 그대로 말한다.
+ *
+ * 예전에는 두 경우가 한 코드를 썼다 — 취소 보류에 걸린 것과, 그냥 잔액이 모자란
+ * 것. 그래서 열려 있는 취소가 하나도 없는 가맹점에게도 '취소 승인 대기 중인 금액이
+ * 있어 처리할 수 없습니다'가 떴고, 오지 않을 승인을 기다리게 만들었다.
+ *
+ * 가르는 기준은 하나다 — 보류가 없었더라면 됐을 일인가. `withoutHold`는 소프트
+ * 홀드를 빼기 전의 상한이므로(상환이면 상품권 잔액, 출금이면 정산 지갑 원화),
+ * 그것이 요청액을 덮는데도 막혔다면 막은 것은 보류다.
+ */
+export function payoutBlocked(
+  withoutHold: bigint,
+  amount: bigint,
+  detail: Record<string, string>,
+): AppError {
+  return withoutHold >= amount
+    ? new AppError('AMOUNT_HELD_BY_PENDING_CANCEL', 409, detail)
+    : new AppError('INSUFFICIENT_BALANCE', 409, detail);
+}
+
 // ─── 정산 ───────────────────────────────────────────────────────────
 
 export async function createRedemption(merchantId: string, amount: bigint, requestedId?: string) {
@@ -85,7 +123,8 @@ export async function createRedemption(merchantId: string, amount: bigint, reque
   }
   const s = await merchantSummary(merchantId);
   if (BigInt(s.redeemable) < amount) {
-    throw new AppError('AMOUNT_HELD_BY_PENDING_CANCEL', 409, {
+    // 보류가 없었다면 상환 상한은 상품권 잔액 전부다
+    throw payoutBlocked(BigInt(s.unsettledLct), amount, {
       redeemable: s.redeemable,
       softHold: s.softHold,
       requested: String(amount),
@@ -215,7 +254,8 @@ export async function createWithdrawal(merchantId: string, amount: bigint, reque
   }
   const s = await merchantSummary(merchantId);
   if (BigInt(s.withdrawable) < amount) {
-    throw new AppError('AMOUNT_HELD_BY_PENDING_CANCEL', 409, {
+    // 보류가 없었다면 출금 상한은 정산 지갑 원화 전부다
+    throw payoutBlocked(BigInt(s.settledMkrw), amount, {
       withdrawable: s.withdrawable,
       softHold: s.softHold,
       requested: String(amount),

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { payoutLimits } from '@chak/shared';
+import { payoutBlocked } from './settlement.ts';
 
 /**
  * 소프트 홀드 산수 (spec §5.4).
@@ -57,5 +58,38 @@ describe('payoutLimits', () => {
     expect(l.redeemable).toBe(1_000n);
     expect(l.withdrawable).toBe(9_000n);
     expect(l.payoutable).toBe(10_000n);
+  });
+});
+
+/**
+ * 막힌 이유를 이름 그대로 말하는가 (spec §5.4).
+ *
+ * 회귀 — 취소 보류와 잔액 부족이 같은 코드를 쓰고 있었다. 열려 있는 취소가 하나도
+ * 없는 가맹점이 '취소 승인 대기 중인 금액이 있어 처리할 수 없습니다'를 받고 오지
+ * 않을 승인을 기다렸다.
+ */
+describe('payoutBlocked', () => {
+  const detail = { requested: '10000' };
+
+  it('보류만 없었으면 됐을 금액이면 취소 대기라고 말한다', () => {
+    // 상품권은 50,000 있는데 보류에 걸려 상한이 그 아래로 내려간 상황
+    expect(payoutBlocked(50_000n, 10_000n, detail).code).toBe('AMOUNT_HELD_BY_PENDING_CANCEL');
+  });
+
+  it('보류가 없었어도 모자랐으면 잔액 부족이라고 말한다', () => {
+    expect(payoutBlocked(3_000n, 10_000n, detail).code).toBe('INSUFFICIENT_BALANCE');
+  });
+
+  it('딱 맞아떨어지는 금액은 보류 쪽으로 센다', () => {
+    expect(payoutBlocked(10_000n, 10_000n, detail).code).toBe('AMOUNT_HELD_BY_PENDING_CANCEL');
+  });
+
+  it('가진 것이 없으면 취소를 탓하지 않는다', () => {
+    expect(payoutBlocked(0n, 1n, detail).code).toBe('INSUFFICIENT_BALANCE');
+  });
+
+  it('어느 쪽이든 막힌 값은 그대로 실어 보낸다', () => {
+    expect(payoutBlocked(0n, 1n, { withdrawable: '0', softHold: '0' }).detail)
+      .toEqual({ withdrawable: '0', softHold: '0' });
   });
 });

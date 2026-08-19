@@ -261,6 +261,9 @@ svg.ic.thin { stroke-width: 1.6; }
   border-radius: 999px; padding: 3px 9px; flex: none; }
 .vcard .vc-hint { font-size: 12px; font-weight: 600; }
 .vcard .vc-hint b { font-weight: 800; }
+/* 여러 줄짜리 안내 — 알약 모양 그대로 두 줄을 담으면 너무 부풀어 보인다 */
+.vcard .vc-lines { display: flex; flex-direction: column; gap: 2px; }
+.vcard .vc-bar:has(.vc-lines) { border-radius: 14px; }
 .vcard:active { transform: scale(.995); }
 
 .vthumb { width: 92px; height: 58px; border-radius: 8px; flex: none; display: grid;
