@@ -139,14 +139,6 @@ const stamp = (at: string) =>
 const statusPath = (from: string | null) =>
   (from ?? '').split('|').map((f) => VALUE_LABEL[f] ?? f).join(' · ');
 
-/** 첫 전이부터 마지막 전이까지 걸린 시간 — 어느 단계가 오래 걸렸는지 짐작하게 한다 */
-function took(from: string, to: string): string | null {
-  const ms = +new Date(to) - +new Date(from);
-  if (!Number.isFinite(ms) || ms < 1000) return null;
-  const sec = Math.round(ms / 1000);
-  return sec < 60 ? `${sec}초` : `${Math.floor(sec / 60)}분 ${sec % 60}초`;
-}
-
 function EventTable() {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -185,7 +177,7 @@ function EventTable() {
           {busy ? '불러오는 중…' : '새로고침'}
         </button>
       }
-      note="지금까지 일어난 모든 사용자의 일입니다. 한 건이 거치는 상태 전이는 한 줄로 접혀 있고, 단계 수를 누르면 낱낱이 펼쳐집니다."
+      note="지금까지 일어난 모든 사용자의 일입니다. 한 건이 거치는 상태 전이는 한 줄로 접혀 있고, 왼쪽 화살표를 누르면 낱낱이 펼쳐집니다."
     >
       <div className="cnote" style={{ marginBottom: 10 }}>
         전체 {num(total)}건 중 {num(first)}–{num(last)}번째
@@ -194,6 +186,9 @@ function EventTable() {
         <table className="ctable">
           <thead>
             <tr>
+              {/* 펼치기 전용 칸. 이름이 없는 것은 내용이 없어서가 아니라, 여는
+                  행위 자체가 제목이기 때문이다 */}
+              <th className="expcell" aria-label="전이 펼치기" />
               <th>시각</th>
               <th>대상</th>
               <th>상태 변화</th>
@@ -208,18 +203,12 @@ function EventTable() {
               return (
                 <Fragment key={e.id}>
                   <tr>
-                    <td className="cnote" style={{ whiteSpace: 'nowrap' }}>
-                      {stamp(e.at)}
-                    </td>
-                    <td>{VALUE_LABEL[e.entity] ?? e.entity}</td>
-                    <td className="cnote">
-                      {statusPath(e.from)}
-                      {e.from ? ' → ' : ''}
-                      <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
-                      {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
+                    {/* 여는 손잡이는 줄 맨 앞에 둔다. 상태 글 뒤에 붙어 있으면
+                        글 길이에 따라 자리가 흔들려 눈으로 찾아야 했다 */}
+                    <td className="expcell">
                       {e.steps > 1 && (
                         <button
-                          className={`steps ${expanded ? 'on' : ''}`}
+                          className={`exp ${expanded ? 'on' : ''}`}
                           aria-expanded={expanded}
                           aria-label={`${e.steps}단계 전이 ${expanded ? '접기' : '펼치기'}`}
                           onClick={() =>
@@ -230,13 +219,20 @@ function EventTable() {
                             })
                           }
                         >
-                          <Ic n="chevron" className="ic sm steps__chev" />
-                          <span className="steps__n">{e.steps}단계</span>
-                          {took(e.startedAt, e.at) && (
-                            <span className="steps__t">{took(e.startedAt, e.at)}</span>
-                          )}
+                          <Ic n="chevron" className="ic sm" />
                         </button>
                       )}
+                    </td>
+                    <td className="cnote" style={{ whiteSpace: 'nowrap' }}>
+                      {stamp(e.at)}
+                    </td>
+                    <td>{VALUE_LABEL[e.entity] ?? e.entity}</td>
+                    <td className="cnote">
+                      {statusPath(e.from)}
+                      {e.from ? ' → ' : ''}
+                      <b style={{ color: 'var(--p-text)' }}>{VALUE_LABEL[e.to] ?? e.to}</b>
+                      {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
+                      {e.steps > 1 && <span className="stepn">{e.steps}단계</span>}
                     </td>
                     <td>
                       {e.actor ?? '-'}
@@ -262,6 +258,7 @@ function EventTable() {
                   {expanded &&
                     e.timeline.map((step: any, i: number) => (
                       <tr key={`${e.id}-${i}`} className="substep">
+                        <td className="expcell" />
                         <td className="cnote" style={{ whiteSpace: 'nowrap' }}>{stamp(step.at)}</td>
                         <td />
                         <td className="cnote">
