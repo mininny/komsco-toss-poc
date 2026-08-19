@@ -967,7 +967,10 @@ function Members({ snapshot, metrics, push, onDone }: any) {
         </div>
       </Panel>
 
-      <Panel title="계정 상태">
+      <Panel
+        title="계정 상태"
+        note="동결된 지갑은 상품권을 보내지도 받지도 못합니다. 해제하면 즉시 다시 쓸 수 있습니다."
+      >
         <div className="tablescroll">
           <table className="ctable">
             <thead>
@@ -976,6 +979,7 @@ function Members({ snapshot, metrics, push, onDone }: any) {
                 <th>이름</th>
                 <th>지갑</th>
                 <th>상태</th>
+                <th style={{ textAlign: 'right' }}>관리</th>
               </tr>
             </thead>
             <tbody>
@@ -990,6 +994,25 @@ function Members({ snapshot, metrics, push, onDone }: any) {
                     <td className="mono">{shortAddr(s.gov)}</td>
                     <td>
                       <Pill tone={s.frozen ? 'off' : 'on'}>{s.frozen ? '동결됨' : '정상'}</Pill>
+                    </td>
+                    {/* 동결은 되돌릴 수 있어야 한다 — 상태만 보이고 푸는 길이 없으면
+                        운영자는 막다른 곳에 선다. 지금 상태의 반대 동작 하나만 세운다 */}
+                    <td className="acts">
+                      <button
+                        className={`mini-btn ${s.frozen ? 'primary' : 'danger'}`}
+                        disabled={!!busy}
+                        onClick={() =>
+                          call(s.id + 'f', '/admin/freeze', { address: s.gov, on: !s.frozen })
+                        }
+                      >
+                        {busy === s.id + 'f' ? (
+                          <span className="spin dark" />
+                        ) : s.frozen ? (
+                          '동결 해제'
+                        ) : (
+                          '동결'
+                        )}
+                      </button>
                     </td>
                   </tr>
                 ))}

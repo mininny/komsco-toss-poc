@@ -39,6 +39,25 @@ const todayAt = (hour: number) => {
   return d.toISOString();
 };
 
+/** 동결된 계정과 정상 계정을 하나씩 — 버튼이 상태의 반대를 제안하는지 보려면 둘 다 필요하다 */
+const adminSnapshot = [
+  {
+    id: 'user-1', role: 'user', name: '김민수',
+    gov: '0x0000000000000000000000000000000000000011', explorerGov: null,
+    mkrwPersonal: '0', mkrwGov: '0', openLct: '0', shieldedLct: '0',
+    frozen: true, kycValid: true, merchantStatus: null,
+  },
+  {
+    id: 'user-2', role: 'user', name: '이서연',
+    gov: '0x0000000000000000000000000000000000000012', explorerGov: null,
+    mkrwPersonal: '0', mkrwGov: '0', openLct: '0', shieldedLct: '0',
+    frozen: false, kycValid: true, merchantStatus: null,
+  },
+];
+
+/** 동결 호출을 받아 적어 두고, 버튼이 정확히 무엇을 보냈는지 확인한다 */
+const freezeCalls: any[] = [];
+
 const GATE_TOKEN = 'test-gate-token';
 
 /** 충전 한 건 = 상태 전이 네 번. 표에서는 한 줄로 접혀야 한다 */
@@ -160,7 +179,12 @@ async function mockPublicApi(page: Page) {
       return;
     }
     if (path.endsWith('/admin/snapshot')) {
-      await route.fulfill({ json: [] });
+      await route.fulfill({ json: adminSnapshot });
+      return;
+    }
+    if (path.endsWith('/admin/freeze')) {
+      freezeCalls.push(route.request().postDataJSON());
+      await route.fulfill({ json: { hash: '0xfrozen', explorer: null } });
       return;
     }
     if (path.endsWith('/admin/events')) {
@@ -358,6 +382,30 @@ test('merchant revenue excludes refunds, and refunded rows read as struck throug
   await page.getByRole('button', { name: '매출내역' }).first().click();
   await expect(page.getByText('이 달 매출 합계')).toBeVisible();
   await expect(page.locator('.krow')).toContainText('55,000원');
+});
+
+test('a frozen account offers the way back out', async ({ page }) => {
+  freezeCalls.length = 0;
+  await page.goto('/admin');
+  await page.getByRole('button', { name: /운영자/ }).click();
+  await page.getByRole('button', { name: '회원 · 가맹점' }).first().click();
+
+  const frozen = page.locator('tr', { hasText: '김민수' }).last();
+  const healthy = page.locator('tr', { hasText: '이서연' }).last();
+
+  // 상태만 보이고 푸는 길이 없으면 운영자는 막다른 곳에 선다
+  await expect(frozen).toContainText('동결됨');
+  await expect(frozen.getByRole('button', { name: '동결 해제' })).toBeVisible();
+
+  // 버튼은 언제나 지금 상태의 반대를 제안한다
+  await expect(healthy).toContainText('정상');
+  await expect(healthy.getByRole('button', { name: '동결', exact: true })).toBeVisible();
+
+  await frozen.getByRole('button', { name: '동결 해제' }).click();
+  await expect.poll(() => freezeCalls.length).toBe(1);
+  expect(freezeCalls[0].address).toBe('0x0000000000000000000000000000000000000011');
+  expect(freezeCalls[0].on).toBe(false);   // 해제이므로 false
+  expect(freezeCalls[0].idempotencyKey).toBeTruthy();
 });
 
 test('audit log opens for anyone who reached the admin console', async ({ page }) => {
