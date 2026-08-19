@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner, Chips, Timeline,
-  Success, RR, Li, Won, Ic, QrScanner, PersonaPicker, StatusBadge,
+  Success, RR, Li, Won, Ic, QrScanner, StatusBadge,
   FAILURE_GUIDE, statusLabel,
   AppHeader, HeadIcon, NavBar, TabBar, Sheet, BalanceRow, VoucherCard, VoucherThumb,
   TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, AlertBar, KRow,
   NoteCard, Hello, Band, monthOf, thisMonth, type TabDef,
-  api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
+  api, idem, embedded, getToken, pinnedRole, signOutDemo, GATE_EXPIRED_EVENT,
+  useAutoSession, usePoll, useSSE, useToasts,
   won, num, hhmm, ymd, mdhm, type Persona, type Step,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
@@ -103,20 +104,13 @@ function markCancelSeen(id: string) {
 }
 
 export function UserApp() {
-  const [me, setMe] = useState<Persona | null>(null);
-  const [booting, setBooting] = useState(true);
+  // 누구로 들어갈지 묻지 않는다 — 게이트를 지났으면 바로 사용자 앱이다
+  const { me, booting, error } = useAutoSession('user');
   // 화면 스택. 뒤로는 '이전 화면'으로 돌아가야 한다 — 어디서 들어왔든 홈으로
   // 보내면 전체메뉴에서 들어온 사용자에게는 뒤로가 동작하지 않는 것처럼 보인다.
   const [stack, setStack] = useState<Scr[]>([{ s: 'home' }]);
   const scr = stack[stack.length - 1]!;
   const { toasts, push, dismiss } = useToasts();
-
-  // 홈 화면에서 실행하거나 새로고침해도 로그인 화면을 다시 거치지 않는다
-  useEffect(() => {
-    restoreSession()
-      .then((p) => p?.role === 'user' && setMe(p))
-      .finally(() => setBooting(false));
-  }, []);
 
   const balance = usePoll<any>(() => api('/me/balance'), 4000, [me?.id]);
   const history = usePoll<any>(() => api('/me/history'), 4000, [me?.id]);
@@ -136,10 +130,13 @@ export function UserApp() {
     !!me && !!getToken(),
   );
 
+  /**
+   * 고를 화면이 없으므로 '페르소나 로그아웃'은 갈 곳이 없다 — 지워도 곧바로 같은
+   * 계정으로 다시 들어올 뿐이다. 여기서 로그아웃은 데모에서 나가는 것을 뜻한다.
+   */
   const logout = () => {
-    clearAuth();
-    setMe(null);
-    setStack([{ s: 'home' }]);
+    signOutDemo();
+    window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
   };
 
   const shell = (children: ReactNode) => (
@@ -162,7 +159,9 @@ export function UserApp() {
     return shell(
       <Screen>
         <Scroll>
-          <PersonaPicker role="user" title="로그인" onPicked={setMe} onExit={leaveApp()} />
+          <Banner tone="bad">
+            앱을 열지 못했습니다 — {error || '알 수 없는 오류'}
+          </Banner>
         </Scroll>
       </Screen>,
     );

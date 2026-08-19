@@ -1,5 +1,53 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { API_URL, authHeaders, getActorId } from './api.ts';
+import {
+  API_URL, authHeaders, getActorId, listPersonas, login, restoreSession,
+  type Persona, type Role,
+} from './api.ts';
+
+const ROLE_NOUN: Record<Role, string> = {
+  user: '사용자',
+  merchant: '가맹점',
+  admin: '운영자',
+};
+
+/**
+ * 세션을 스스로 연다 — 고르는 화면 없이.
+ *
+ * 데모 게이트가 이미 사람을 가려 냈으므로, 그 안에서 페르소나를 한 번 더 고르게
+ * 하는 것은 선택이 아니라 절차였다. 저장된 세션이 있으면 그것을 쓰고, 없으면 그
+ * 역할의 첫 페르소나로 들어간다 — `/personas`가 slug 순으로 주므로 사용자 앱은
+ * 김민수, 가맹점 앱은 동네슈퍼로 열린다(apps/api/src/config.ts의 이름 순서).
+ *
+ * 다른 사람으로 보려면 `pnpm demo:reset`처럼 데이터 쪽에서 바꾼다 — 화면에는
+ * 더 이상 전환 경로가 없다.
+ */
+export function useAutoSession(role: Role) {
+  const [me, setMe] = useState<Persona | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const restored = await restoreSession();
+      if (restored?.role === role) return restored;
+      const first = (await listPersonas()).find((p) => p.role === role);
+      if (!first) {
+        throw new Error(`${ROLE_NOUN[role]} 계정이 없습니다 — pnpm demo:seed를 먼저 돌리십시오`);
+      }
+      await login(first.slug);
+      return first;
+    })()
+      .then((p) => alive && setMe(p))
+      .catch((e: any) => alive && setError(e.message))
+      .finally(() => alive && setBooting(false));
+    return () => {
+      alive = false;
+    };
+  }, [role]);
+
+  return { me, booting, error };
+}
 
 /** 주기 폴링 훅 */
 export function usePoll<T>(fn: () => Promise<T>, ms = 3000, deps: unknown[] = []) {

@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner,
-  Success, RR, Li, Won, Ic, Qr, PersonaPicker, StatusBadge, statusLabel,
+  Success, RR, Li, Won, Ic, Qr, StatusBadge, statusLabel,
   AppHeader, HeadIcon, NavBar, TabBar, Sheet, VoucherCard, VoucherThumb,
   TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, Empty, KRow, Hello,
   Band, BottomSheet, PeriodBar, PERIODS, StatCard, SumRow, inRange, periodRange, ymdDot,
   type PeriodId, type IconName, type TabDef,
-  api, idem, clearAuth, embedded, getToken, pinnedRole, restoreSession, usePoll, useSSE, useToasts,
-  useChime, useNow,
+  api, idem, embedded, getToken, pinnedRole, signOutDemo, GATE_EXPIRED_EVENT,
+  useAutoSession, usePoll, useSSE, useToasts, useChime, useNow,
   won, num, hhmm, mdhm, type Persona,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
@@ -159,8 +159,8 @@ const loadTiles = (): string[] => {
 };
 
 export function MerchantApp() {
-  const [me, setMe] = useState<Persona | null>(null);
-  const [booting, setBooting] = useState(true);
+  // 어느 매장으로 들어갈지 묻지 않는다 — 게이트를 지났으면 바로 가맹점 앱이다
+  const { me, booting, error } = useAutoSession('merchant');
   const [scr, setScr] = useState<Scr>({ s: 'home' });
   // 조회기간은 홈과 매출내역이 함께 쓴다 — 화면마다 따로 두면 같은 숫자가
   // 두 자로 재어져 안 맞는 것처럼 읽힌다 (매뉴얼 p.73·p.78)
@@ -179,12 +179,6 @@ export function MerchantApp() {
       /* 저장이 막혀도 이번 세션 동안은 바뀐 대로 쓴다 */
     }
   };
-
-  useEffect(() => {
-    restoreSession()
-      .then((p) => p?.role === 'merchant' && setMe(p))
-      .finally(() => setBooting(false));
-  }, []);
 
   const summary = usePoll<any>(() => api('/merchant/summary'), 3000, [me?.id]);
   const approvals = usePoll<any[]>(() => api('/merchant/refund-approvals'), 3000, [me?.id]);
@@ -210,10 +204,13 @@ export function MerchantApp() {
     !!me && !!getToken(),
   );
 
+  /**
+   * 고를 화면이 없으므로 '페르소나 로그아웃'은 갈 곳이 없다 — 지워도 곧바로 같은
+   * 매장으로 다시 들어올 뿐이다. 여기서 로그아웃은 데모에서 나가는 것을 뜻한다.
+   */
   const logout = () => {
-    clearAuth();
-    setMe(null);
-    setScr({ s: 'home' });
+    signOutDemo();
+    window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
   };
 
   const shell = (children: ReactNode) => (
@@ -236,7 +233,9 @@ export function MerchantApp() {
     return shell(
       <Screen>
         <Scroll>
-          <PersonaPicker role="merchant" title="가맹점 로그인" onPicked={setMe} onExit={leaveApp()} />
+          <Banner tone="bad">
+            앱을 열지 못했습니다 — {error || '알 수 없는 오류'}
+          </Banner>
         </Scroll>
       </Screen>,
     );

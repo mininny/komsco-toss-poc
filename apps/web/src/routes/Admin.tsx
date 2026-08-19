@@ -2,8 +2,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import {
   ConsoleShell, Panel, Stat, Pill, Ic, ExplorerLink,
   api, apiList, idem, embedded, getToken, pinnedRole,
-  GATE_EXPIRED_EVENT, listPersonas, login, restoreSession, signOutDemo,
-  usePoll, useSSE, useToasts,
+  GATE_EXPIRED_EVENT, signOutDemo,
+  useAutoSession, usePoll, useSSE, useToasts,
   won, num, shortAddr, hhmm, type NavItem, type Persona,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
@@ -20,47 +20,17 @@ const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate(
  * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.
  *
  * 화면 하나에 "무엇이 일어났는가", "은닉된 거래를 감사자는 어떻게
- * 보는가", "명부·예산을 어떻게 통제하는가", "현행 대비 비용이 얼마인가"를
+ * 보는가", "예산을 어떻게 통제하는가", "현행 대비 비용이 얼마인가"를
  * 차례로 놓았다. 설계 문서의 12개 화면 밖에 있는 운영 도구다.
  */
 
-type Tab = 'dash' | 'logs' | 'audit' | 'members' | 'report';
+type Tab = 'dash' | 'logs' | 'audit' | 'budget' | 'report';
 
 export function AdminApp() {
-  const [me, setMe] = useState<Persona | null>(null);
-  const [booting, setBooting] = useState(true);
-  const [err, setErr] = useState('');
+  // 운영자 페르소나는 시드가 하나만 만든다 — 고를 것이 없으므로 묻지 않는다
+  const { me, booting, error } = useAutoSession('admin');
   const [tab, setTab] = useState<Tab>('dash');
   const { toasts, push, dismiss } = useToasts();
-
-  /**
-   * 운영자 페르소나는 고르지 않는다.
-   *
-   * 시드는 운영자를 하나만 만들고(`조폐공사 운영자`, scripts/seed.ts) 콘솔에서
-   * 새로 만들 길도 없다. 고를 것이 하나뿐인 목록은 선택이 아니라 절차라서,
-   * 게이트를 이미 지난 사람에게 문을 한 번 더 세우는 셈이었다. 그래서 세션이
-   * 없으면 그 하나로 바로 로그인한다.
-   *
-   * 사용자·가맹점 앱은 그대로 고르게 둔다 — 거기서는 누구로 들어가느냐가
-   * 시연의 내용 자체다.
-   */
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      const restored = await restoreSession();
-      if (restored?.role === 'admin') return restored;
-      const admin = (await listPersonas()).find((p) => p.role === 'admin');
-      if (!admin) throw new Error('운영자 계정이 없습니다 — pnpm demo:seed를 먼저 돌리십시오');
-      await login(admin.slug);
-      return admin;
-    })()
-      .then((p) => alive && setMe(p))
-      .catch((e) => alive && setErr(e.message))
-      .finally(() => alive && setBooting(false));
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const metrics = usePoll<any>(() => api('/admin/metrics'), 3000, [me?.id]);
   const snapshot = usePoll<any[]>(() => api('/admin/snapshot'), 5000, [me?.id]);
@@ -73,7 +43,7 @@ export function AdminApp() {
     { id: 'dash', label: '대시보드', icon: 'grid' },
     { id: 'logs', label: '실시간 로그', icon: 'blocks' },
     { id: 'audit', label: '감사 로그', icon: 'eye' },
-    { id: 'members', label: '회원 · 가맹점', icon: 'members' },
+    { id: 'budget', label: '예산', icon: 'won' },
     { id: 'report', label: '비용 리포트', icon: 'chart' },
   ];
 
@@ -108,7 +78,7 @@ export function AdminApp() {
         <Ic n="warn" className="ic sm" />
         <p>
           운영자 콘솔을 열지 못했습니다.
-          <span className="cnote"> ({err || '알 수 없는 오류'})</span>
+          <span className="cnote"> ({error || '알 수 없는 오류'})</span>
         </p>
       </div>,
     );
@@ -132,16 +102,8 @@ export function AdminApp() {
       {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} />}
       {tab === 'logs' && <LiveLogs enabled={tab === 'logs'} />}
       {tab === 'audit' && <Audit push={push} />}
-      {tab === 'members' && (
-        <Members
-          snapshot={snapshot.data ?? []}
-          metrics={m}
-          push={push}
-          onDone={() => {
-            void snapshot.refresh();
-            void metrics.refresh();
-          }}
-        />
+      {tab === 'budget' && (
+        <Budget metrics={m} push={push} onDone={() => void metrics.refresh()} />
       )}
       {tab === 'report' && <Report />}
     </>,
@@ -989,11 +951,17 @@ function Seg({
   );
 }
 
-// ─── 회원 · 가맹점 ─────────────────────────────────────────────────
+// ─── 예산 ──────────────────────────────────────────────────────────
 
-const MERCHANT_STATUS = ['미등록', '정상', '일시중지', '해지'];
-
-function Members({ snapshot, metrics, push, onDone }: any) {
+/**
+ * 예산 — 할인 재원을 편성하고 남은 액수를 본다.
+ *
+ * 한때 여기에 사용자 명부(KYC)·가맹점 명부·계정 상태 표가 함께 있었다. 명부를
+ * 손으로 고치는 일은 이 PoC가 보여 주려는 것이 아니었고(그 통제는 컨트롤러가
+ * 하고, 결과는 대시보드의 계정 현황에 그대로 보인다), 화면만 넓게 차지했다.
+ * 운영자가 여기서 정말로 정하는 값은 예산 하나뿐이다.
+ */
+function Budget({ metrics, push, onDone }: any) {
   const [busy, setBusy] = useState('');
 
   const call = async (label: string, path: string, body: unknown, method = 'POST') => {
@@ -1012,173 +980,13 @@ function Members({ snapshot, metrics, push, onDone }: any) {
     }
   };
 
-  const users = snapshot.filter((s: any) => s.role === 'user');
-  const merchants = snapshot.filter((s: any) => s.role === 'merchant');
-
   return (
     <section className="cpage">
       <div className="cpage__head">
-        <h3>회원 · 가맹점</h3>
+        <h3>예산</h3>
       </div>
 
       <Subsidy metrics={metrics} busy={busy} call={call} />
-
-      <Panel
-        title="사용자 명부 — 실명확인(KYC)"
-        note="실명확인이 풀린 지갑은 상품권을 받을 수도, 쓸 수도 없습니다."
-      >
-        <div className="tablescroll">
-          <table className="ctable">
-            <thead>
-              <tr>
-                <th>이름</th>
-                <th>지갑</th>
-                <th className="tnum">지갑 (상품권)</th>
-                <th>실명확인</th>
-                <th style={{ textAlign: 'right' }}>관리</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((s: any) => (
-                <tr key={s.id}>
-                  <td>{s.name}</td>
-                  <td className="mono">{shortAddr(s.gov)}</td>
-                  <td className="tnum">{amt(s.shieldedLct)}</td>
-                  <td>
-                    <Pill tone={s.kycValid ? 'on' : 'off'}>{s.kycValid ? '확인됨' : '미확인'}</Pill>
-                  </td>
-                  {/* 계정을 새로 만드는 자리는 없앴지만, 이미 있는 계정을 멈추고
-                      다시 여는 것은 운영자의 일이라 한 버튼으로 남긴다 */}
-                  <td className="acts">
-                    <button
-                      className={`mini-btn ${s.kycValid ? 'danger' : 'primary'}`}
-                      disabled={!!busy}
-                      onClick={() =>
-                        call(
-                          s.id + 'k',
-                          '/admin/kyc',
-                          s.kycValid ? { address: s.gov, revoke: true } : { address: s.gov },
-                        )
-                      }
-                    >
-                      {busy === s.id + 'k' ? (
-                        <span className="spin dark" />
-                      ) : s.kycValid ? (
-                        '해제'
-                      ) : (
-                        '재등록'
-                      )}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
-
-      <Panel
-        title="가맹점 명부"
-        note="일시중지·해지된 가맹점은 결제를 받을 수 없고 정산도 막힙니다."
-      >
-        <div className="tablescroll">
-          <table className="ctable">
-            <thead>
-              <tr>
-                <th>이름</th>
-                <th>정산 지갑</th>
-                <th className="tnum">미정산 (상품권)</th>
-                <th>상태</th>
-                <th style={{ textAlign: 'right' }}>상태 변경</th>
-              </tr>
-            </thead>
-            <tbody>
-              {merchants.map((s: any) => (
-                <tr key={s.id}>
-                  <td>{s.name}</td>
-                  <td className="mono">{shortAddr(s.gov)}</td>
-                  <td className="tnum">
-                    {s.shieldedLct == null ? '—' : num(BigInt(s.shieldedLct) + BigInt(s.openLct))}
-                  </td>
-                  <td>
-                    <Pill tone={s.merchantStatus === 1 ? 'on' : s.merchantStatus === 2 ? 'warn' : 'off'}>
-                      {MERCHANT_STATUS[s.merchantStatus ?? 0]}
-                    </Pill>
-                  </td>
-                  <td className="acts">
-                    {[1, 2, 3].map((st) => (
-                      <button
-                        key={st}
-                        className={`mini-btn ${st === 1 ? 'primary' : st === 3 ? 'danger' : ''}`}
-                        disabled={!!busy || s.merchantStatus === st}
-                        onClick={() =>
-                          call(s.id + st, '/admin/merchants', { address: s.gov, status: st }, 'PATCH')
-                        }
-                      >
-                        {MERCHANT_STATUS[st]}
-                      </button>
-                    ))}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
-
-      <Panel
-        title="계정 상태"
-        note="동결된 지갑은 상품권을 보내지도 받지도 못합니다. 해제하면 즉시 다시 쓸 수 있습니다."
-      >
-        <div className="tablescroll">
-          <table className="ctable">
-            <thead>
-              <tr>
-                <th>역할</th>
-                <th>이름</th>
-                <th>지갑</th>
-                <th>상태</th>
-                <th style={{ textAlign: 'right' }}>관리</th>
-              </tr>
-            </thead>
-            <tbody>
-              {snapshot
-                .filter((s: any) => s.role !== 'admin')
-                .map((s: any) => (
-                  <tr key={s.id}>
-                    <td>
-                      <span className="badge">{ROLE_LABEL[s.role] ?? s.role}</span>
-                    </td>
-                    <td>{s.name}</td>
-                    <td className="mono">{shortAddr(s.gov)}</td>
-                    <td>
-                      <Pill tone={s.frozen ? 'off' : 'on'}>{s.frozen ? '동결됨' : '정상'}</Pill>
-                    </td>
-                    {/* 동결은 되돌릴 수 있어야 한다 — 상태만 보이고 푸는 길이 없으면
-                        운영자는 막다른 곳에 선다. 지금 상태의 반대 동작 하나만 세운다 */}
-                    <td className="acts">
-                      <button
-                        className={`mini-btn ${s.frozen ? 'primary' : 'danger'}`}
-                        disabled={!!busy}
-                        onClick={() =>
-                          call(s.id + 'f', '/admin/freeze', { address: s.gov, on: !s.frozen })
-                        }
-                      >
-                        {busy === s.id + 'f' ? (
-                          <span className="spin dark" />
-                        ) : s.frozen ? (
-                          '동결 해제'
-                        ) : (
-                          '동결'
-                        )}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
     </section>
   );
 }

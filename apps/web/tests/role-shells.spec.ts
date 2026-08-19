@@ -42,7 +42,7 @@ const todayAt = (hour: number) => {
   return d.toISOString();
 };
 
-/** 동결된 계정과 정상 계정을 하나씩 — 버튼이 상태의 반대를 제안하는지 보려면 둘 다 필요하다 */
+/** 대시보드의 계정 현황이 읽는 스냅샷 */
 const adminSnapshot = [
   {
     id: 'user-1', role: 'user', name: '김민수',
@@ -57,9 +57,6 @@ const adminSnapshot = [
     frozen: false, kycValid: true, merchantStatus: null,
   },
 ];
-
-/** 동결 호출을 받아 적어 두고, 버튼이 정확히 무엇을 보냈는지 확인한다 */
-const freezeCalls: any[] = [];
 
 /** 콘솔이 스스로 어느 페르소나로 들어갔는지 확인한다 */
 const loginCalls: string[] = [];
@@ -224,11 +221,6 @@ async function mockPublicApi(page: Page) {
       await route.fulfill({ json: adminSnapshot });
       return;
     }
-    if (path.endsWith('/admin/freeze')) {
-      freezeCalls.push(route.request().postDataJSON());
-      await route.fulfill({ json: { hash: '0xfrozen', explorer: null } });
-      return;
-    }
     if (path.endsWith('/admin/events')) {
       await route.fulfill({
         json: chargeEvent,
@@ -347,17 +339,15 @@ test('side-by-side stage embeds user and merchant, and toggles the console', asy
 
   // 임베드된 앱은 자기 자신을 벗어나는 버튼을 감춘다 (프레임 안에서만 이동하므로)
   const user = page.frameLocator('iframe.stage-phone >> nth=0');
-  await expect(user.getByRole('heading', { name: '로그인' })).toBeVisible();
+  await expect(user.getByText('보유금액')).toBeVisible();
   await expect(user.getByRole('button', { name: '앱 선택으로' })).toHaveCount(0);
 });
 
 test('each role app offers a way back to the role picker', async ({ page }) => {
-  for (const [route, heading] of [
-    ['/user', '로그인'],
-    ['/merchant', '가맹점 로그인'],
-  ] as const) {
+  // 로그인 화면이 없어졌으므로 나가는 길은 전체메뉴에 있다
+  for (const route of ['/user', '/merchant']) {
     await page.goto(route);
-    await expect(page.getByRole('heading', { name: heading })).toBeVisible();
+    await page.getByRole('button', { name: '전체메뉴' }).first().click();
     await page.getByRole('button', { name: '앱 선택으로' }).click();
     await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
   }
@@ -369,16 +359,18 @@ test('each role app offers a way back to the role picker', async ({ page }) => {
 
 test('user, merchant, and admin routes render their correct persona boundary', async ({ page }) => {
   await page.goto('/user');
-  await expect(page.getByRole('heading', { name: '로그인' })).toBeVisible();
-  await expect(page.getByText('김민수')).toBeVisible();
+  // 고르는 화면 없이 첫 사용자로 열린다
+  await expect(page.getByText('보유금액')).toBeVisible();
+  await expect(page.locator('.login')).toHaveCount(0);
   await expect(page.getByText('동네슈퍼')).toHaveCount(0);
   await expect(page.locator('.phone-viewport')).toBeVisible();
   await expect(page.locator('.phone, .phone__notch, .statusbar, .topbar')).toHaveCount(0);
   await expect(page.getByRole('tablist', { name: '화면 전환' })).toHaveCount(0);
 
   await page.goto('/merchant');
-  await expect(page.getByRole('heading', { name: '가맹점 로그인' })).toBeVisible();
-  await expect(page.getByText('동네슈퍼')).toBeVisible();
+  await expect(page.locator('.chead .store-name')).toHaveText('동네슈퍼');
+  await expect(page.locator('.login')).toHaveCount(0);
+  // 고객 이름은 가려서 보여 준다
   await expect(page.getByText('김민수')).toHaveCount(0);
   await expect(page.locator('.phone-viewport')).toBeVisible();
   await expect(page.locator('.phone, .phone__notch, .statusbar, .topbar')).toHaveCount(0);
@@ -411,7 +403,6 @@ test('product viewports keep their device bounds without rendering device chrome
 
 test('merchant revenue excludes refunds, and refunded rows read as struck through', async ({ page }) => {
   await page.goto('/merchant');
-  await page.getByRole('button', { name: /동네슈퍼/ }).click();
 
   // 총 매출 = 40,000 + (30,000 전액 환불 → 0) + (20,000 중 5,000 환불 → 15,000)
   await expect(page.locator('.home-top')).toContainText('55,000');
@@ -448,7 +439,6 @@ test('merchant revenue excludes refunds, and refunded rows read as struck throug
 
 test('sales summary splits by QR medium and drills down to a receipt', async ({ page }) => {
   await page.goto('/merchant');
-  await page.getByRole('button', { name: /동네슈퍼/ }).click();
   await page.getByRole('button', { name: '매출내역보기' }).click();
 
   // 100건을 한 번에 쏟는 대신 "어느 QR로 얼마가 들어왔나"를 먼저 세운다
@@ -475,7 +465,6 @@ test('sales summary splits by QR medium and drills down to a receipt', async ({ 
 
 test('taking a payment starts at the amount-free stand QR', async ({ page }) => {
   await page.goto('/merchant');
-  await page.getByRole('button', { name: /동네슈퍼/ }).click();
   await page.getByRole('button', { name: '결제받기' }).first().click();
 
   // 카운터에서 가장 잦은 일 — QR을 보여 주고 손님이 금액을 넣는다
@@ -499,6 +488,34 @@ test('taking a payment starts at the amount-free stand QR', async ({ page }) => 
 
   await page.getByRole('button', { name: '결제 QR코드 생성' }).click();
   await expect(page.getByText('결제금액 20,000원')).toBeVisible();
+});
+
+test('user and merchant apps open without choosing a persona', async ({ page }) => {
+  loginCalls.length = 0;
+  await page.goto('/user');
+  await expect(page.getByText('보유금액')).toBeVisible();
+  await expect(page.locator('.login')).toHaveCount(0);
+  // '새 계정 만들기'는 그 화면에 붙어 있던 것이라 함께 사라졌다
+  await expect(page.getByRole('button', { name: '새 계정 만들기' })).toHaveCount(0);
+  expect(loginCalls).toEqual(['user1']);
+
+  loginCalls.length = 0;
+  await page.goto('/merchant');
+  await expect(page.locator('.chead .store-name')).toHaveText('동네슈퍼');
+  await expect(page.locator('.login')).toHaveCount(0);
+  expect(loginCalls).toEqual(['merchant1']);
+});
+
+test('admin console keeps the budget and drops the roster panels', async ({ page }) => {
+  await page.goto('/admin');
+  await page.getByRole('button', { name: '예산', exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: '할인 예산' })).toBeVisible();
+
+  // 명부를 손으로 고치는 자리는 없앴다 — 통제는 컨트롤러가 하고 결과는 대시보드에 선다
+  for (const gone of ['사용자 명부 — 실명확인(KYC)', '가맹점 명부', '계정 상태']) {
+    await expect(page.getByText(gone)).toHaveCount(0);
+  }
+  await expect(page.getByRole('button', { name: '회원 · 가맹점' })).toHaveCount(0);
 });
 
 test('admin console signs itself in — there is no second door', async ({ page }) => {
@@ -579,29 +596,6 @@ test('event history links pool transactions for payments, not just our own queue
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', 'https://explorer.example/tx/0x3011cd');
   await expect(payment).toContainText('풀 은닉 전송');
-});
-
-test('a frozen account offers the way back out', async ({ page }) => {
-  freezeCalls.length = 0;
-  await page.goto('/admin');
-  await page.getByRole('button', { name: '회원 · 가맹점' }).first().click();
-
-  const frozen = page.locator('tr', { hasText: '김민수' }).last();
-  const healthy = page.locator('tr', { hasText: '이서연' }).last();
-
-  // 상태만 보이고 푸는 길이 없으면 운영자는 막다른 곳에 선다
-  await expect(frozen).toContainText('동결됨');
-  await expect(frozen.getByRole('button', { name: '동결 해제' })).toBeVisible();
-
-  // 버튼은 언제나 지금 상태의 반대를 제안한다
-  await expect(healthy).toContainText('정상');
-  await expect(healthy.getByRole('button', { name: '동결', exact: true })).toBeVisible();
-
-  await frozen.getByRole('button', { name: '동결 해제' }).click();
-  await expect.poll(() => freezeCalls.length).toBe(1);
-  expect(freezeCalls[0].address).toBe('0x0000000000000000000000000000000000000011');
-  expect(freezeCalls[0].on).toBe(false);   // 해제이므로 false
-  expect(freezeCalls[0].idempotencyKey).toBeTruthy();
 });
 
 test('audit log opens for anyone who reached the admin console', async ({ page }) => {
