@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner,
   Success, RR, Li, Won, Ic, Qr, PersonaPicker, StatusBadge, statusLabel,
@@ -410,7 +410,7 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
           />
 
           <StatCard
-            icon="coin"
+            icon="bank"
             label="총 출금(정산) 금액"
             more="출금내역보기"
             onMore={() => go({ s: 'sales', tab: 'settle' })}
@@ -501,7 +501,9 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
                     : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
                       : <span className="stag qr">{mediumInfo(mediumOf(p)).short}</span>
                 }
-                sub={`${hhmm(p.createdAt)} · ${statusLabel(p.status)}`}
+                // 오늘만 볼 때는 시각이면 충분하지만, 일주일·1개월에서는 날짜가
+                // 없으면 '18:00'이 어느 날인지 알 수 없다
+                sub={`${period === 'today' ? hhmm(p.createdAt) : mdhm(p.createdAt)} · ${statusLabel(p.status)}`}
                 amount={<PayAmount p={p} />}
                 tone={isRefunded(p) ? undefined : 'pos'}
               />
@@ -579,15 +581,92 @@ function MenuEditSheet({
 
 // ─── 결제 받기 (QR) ────────────────────────────────────────────────
 
-function QrIssue({ go, push }: any) {
+/**
+ * 스탠드 QR — 금액이 없는 고정 QR (매뉴얼 p.76, 블로그 '방법① 금액 미입력 QR').
+ *
+ * 결제받기를 누르면 여기부터 나온다. 카운터에서 가장 잦은 일이 "QR 보여 주고
+ * 손님이 금액을 넣는 것"이기 때문이다 — 블로그가 "QR 스탠드가 없어도 휴대폰
+ * 하나면 된다"고 말하는 자리가 정확히 이 화면이다.
+ *
+ * 서명만 있고 nonce가 없어 만료도 재사용 제한도 없다(apps/api/src/qr.ts).
+ * 그래서 스탠드에 붙여 두는 QR과 같은 물건이고, 매출에는 STAND QR로 잡힌다.
+ */
+function StandQr({ me, go }: any) {
+  const [qr, setQr] = useState<any>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api('/merchant/qr')
+      .then((r) => alive && setQr(r))
+      .catch((e: any) => alive && setErr(e.message));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return (
+    <Screen>
+      <NavBar title="스탠드 QR" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <Scroll white>
+        <div className="standqr">
+          <div className="sq-store">{me.name}</div>
+          <div className="sq-row">
+            {/* 스탠드 QR은 하나뿐이다. 매뉴얼의 좌우 넘김 자리는 그대로 두되
+                넘길 곳이 없으므로 눌리지 않는다 */}
+            <button className="sq-arrow" aria-label="이전 QR" disabled>
+              <Ic n="back" className="ic sm" />
+            </button>
+            {qr ? (
+              <Qr value={qr.payload} size={188} />
+            ) : (
+              <div className="li__empty" style={{ width: 188 }}>
+                {err ?? 'QR 발급 중…'}
+              </div>
+            )}
+            <button className="sq-arrow" aria-label="다음 QR" disabled>
+              <Ic n="chevron" className="ic sm" />
+            </button>
+          </div>
+          <div className="sq-page tnum">1 / 1</div>
+
+          <p className="sq-guide">
+            고객에게 QR코드 이미지를 보여주고 앱을 통해 결제하도록 안내해 주십시오.
+            <em>(고객이 결제금액 입력)</em>
+          </p>
+          <p className="sq-guide">
+            고객에게 결제금액이 설정된 QR을 제공할 경우 아래 [APP 결제] 버튼을 누르십시오.
+            <em>(가맹점에서 결제금액 입력)</em>
+          </p>
+        </div>
+      </Scroll>
+      <Foot>
+        <button className="btn-block" onClick={() => go({ s: 'qr-amount' })}>
+          APP 결제
+        </button>
+      </Foot>
+    </Screen>
+  );
+}
+
+/**
+ * APP QR 금액 설정 — 가맹점이 금액을 넣어 QR을 만든다
+ * (매뉴얼 p.77, 블로그 '방법② 금액 입력 QR').
+ *
+ * 과세/면세와 부가세 분해는 매뉴얼의 화면을 그대로 옮긴 것이되 표시일 뿐이다
+ * (vatOf 참조) — 고른 값은 QR에도 결제에도 실리지 않는다.
+ */
+function AppQrAmount({ go, push }: any) {
   const [amount, setAmount] = useState('');
+  const [taxable, setTaxable] = useState(true);
   const [busy, setBusy] = useState(false);
   const gross = BigInt(amount || '0');
+  const { supply, vat } = vatOf(gross);
 
-  const issue = async (dynamic: boolean) => {
+  const issue = async () => {
     setBusy(true);
     try {
-      go({ s: 'qr-show', qr: await api(`/merchant/qr${dynamic ? `?amount=${amount}` : ''}`) });
+      go({ s: 'qr-show', qr: await api(`/merchant/qr?amount=${gross}`) });
     } catch (e: any) {
       push(e.message, 'err');
     } finally {
@@ -597,16 +676,34 @@ function QrIssue({ go, push }: any) {
 
   return (
     <Screen>
-      <NavBar title="결제받기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="결제하기" onBack={() => go({ s: 'qr' })} onHome={() => go({ s: 'home' })} />
       <Scroll white>
-        <div className="amt-display">
-          <div className={`big tnum ${gross > 0n ? '' : 'ph'}`}>{num(gross)}원</div>
-          <div className="hint">받을 금액을 입력하십시오</div>
+        <div className="sec-row" style={{ marginTop: 4 }}>
+          <b>결제 금액정보</b>
         </div>
+
+        <button
+          className={`taxopt ${taxable ? 'on' : ''}`}
+          aria-pressed={taxable}
+          onClick={() => setTaxable(true)}
+        >
+          <span className="tk">{taxable && <Ic n="check" className="ic" />}</span>
+          과세상품 (부가세 포함)
+        </button>
+        <button
+          className={`taxopt ${taxable ? '' : 'on'}`}
+          aria-pressed={!taxable}
+          onClick={() => setTaxable(false)}
+        >
+          <span className="tk">{!taxable && <Ic n="check" className="ic" />}</span>
+          면세상품
+        </button>
+
         <input
-          className="amt-input"
+          className="amt-input tnum"
+          style={{ marginTop: 10 }}
           inputMode="numeric"
-          aria-label="받을 금액"
+          aria-label="결제할 금액"
           placeholder="금액입력(원)"
           value={gross > 0n ? num(gross) : ''}
           onChange={(e) => setAmount(e.target.value.replace(/\D/g, '').slice(0, 12))}
@@ -622,16 +719,32 @@ function QrIssue({ go, push }: any) {
           금액 클릭시 받을 금액에 증가됩니다.
         </p>
 
+        <div className="taxbox">
+          <h6>최종 결제 금액</h6>
+          {taxable ? (
+            <>
+              <KRow k="과세 공급가액">{won(supply)}</KRow>
+              <KRow k="부가세">{won(vat)}</KRow>
+            </>
+          ) : (
+            <KRow k="면세 공급가액">{won(gross)}</KRow>
+          )}
+          <div className="tb-total">
+            <span>결제 금액</span>
+            <b className="tnum">{num(gross)}원</b>
+          </div>
+        </div>
       </Scroll>
       <Foot>
-        <button className="btn-block" disabled={busy || gross <= 0n} onClick={() => void issue(true)}>
-          {busy ? <span className="spin" /> : '결제 QR 발급'}
+        <button className="btn-block" disabled={busy || gross <= 0n} onClick={() => void issue()}>
+          {busy ? <span className="spin" /> : '결제 QR코드 생성'}
         </button>
       </Foot>
     </Screen>
   );
 }
 
+/** 발급된 QR — 금액이 박힌 APP QR을 손님에게 내미는 화면 (매뉴얼 p.77) */
 function QrShow({ qr, me, go, push }: any) {
   const now = useNow(1000);
   const left = qr.expiresAt ? Math.max(0, Math.floor((+new Date(qr.expiresAt) - now) / 1000)) : null;
@@ -644,7 +757,7 @@ function QrShow({ qr, me, go, push }: any) {
     <Screen>
       <NavBar
         title="결제 QR"
-        onBack={() => go({ s: 'qr' })}
+        onBack={() => go({ s: qr.amount ? 'qr-amount' : 'qr' })}
         onHome={() => go({ s: 'home' })}
       />
       <Scroll>
@@ -655,7 +768,7 @@ function QrShow({ qr, me, go, push }: any) {
             {qr.amount && (
               <div className="amt-display" style={{ padding: '8px 0 0' }}>
                 <div className="big tnum" style={{ fontSize: 28 }}>
-                  {num(qr.amount)}원
+                  결제금액 {num(qr.amount)}원
                 </div>
               </div>
             )}
@@ -667,6 +780,9 @@ function QrShow({ qr, me, go, push }: any) {
             )}
             {left === 0 && <div className="warncheck">만료되었습니다 · 다시 발급하십시오</div>}
           </div>
+          <p className="cnote center" style={{ marginTop: 14 }}>
+            고객 휴대폰의 지역상품권 chak 앱에서 결제를 선택한 다음 스캔해 주십시오.
+          </p>
         </div>
       </Scroll>
       <Foot>
@@ -680,8 +796,8 @@ function QrShow({ qr, me, go, push }: any) {
           >
             결제 코드 복사
           </button>
-          <button className="btn-block" onClick={() => go({ s: 'qr' })}>
-            새 QR 발급
+          <button className="btn-block" onClick={() => go({ s: 'home' })}>
+            완료
           </button>
         </div>
       </Foot>
@@ -1115,117 +1231,241 @@ function SwapDone({ scr, go }: any) {
 const SALES_TABS = [
   { id: 'pay', label: '결제' },
   { id: 'refund', label: '환불' },
-  { id: 'settle', label: '출금' },
+  { id: 'settle', label: '출금(정산)' },
   { id: 'tax', label: '세금계산서', off: true },
 ];
 
-function Sales({ history, go }: any) {
-  const [tab, setTab] = useState('pay');
-  const [month, setMonth] = useState(thisMonth);
-  const payments: any[] = history?.payments ?? [];
+/**
+ * 이 결제가 지금 어디에 있는가 — 매뉴얼의 '정산상태' 자리 (p.79).
+ *
+ * 이 PoC에는 은행 정산이 없으므로 '정산예정' 대신 그 돈을 지금 뺄 수 있는지를
+ * 적는다. 환불 승인 대기분은 소프트 홀드로 묶여 실제로 뺄 수 없다 (spec §5.4).
+ */
+const payoutState = (p: any) =>
+  netOf(p) === 0n ? '전액 환불'
+    : BigInt(p.pendingCancel ?? '0') > 0n ? '환불 승인 대기로 보류'
+      : ['completed', 'preconfirmed'].includes(p.status) ? '출금 가능'
+        : statusLabel(p.status);
 
-  const settlements: any[] = history?.settlements ?? [];
+/**
+ * 매출내역 — 매뉴얼의 '매출요약'(p.78).
+ *
+ * 결제 탭은 기간 총계 한 줄 아래에 결제매체별 줄을 세우고, 줄을 누르면 그 매체의
+ * 건들로 들어간다. 100건을 한 번에 쏟는 것보다 "어느 QR로 얼마가 들어왔나"를
+ * 먼저 보여 주는 편이 카운터에서 읽힌다.
+ */
+function Sales({ history, period, setPeriod, initialTab, go }: any) {
+  const [tab, setTab] = useState<string>(initialTab ?? 'pay');
+  const [receipt, setReceipt] = useState<any>(null);
 
-  const rows = useMemo(() => {
-    const inMonth = payments.filter((p) => monthOf(p.createdAt) === month);
+  const r = periodRange(period);
+  const payments: any[] = (history?.payments ?? []).filter((p: any) => inRange(p.createdAt, r));
+  const settlements: any[] = (history?.settlements ?? []).filter((x: any) =>
+    inRange(x.createdAt, r),
+  );
+
+  const body = () => {
     if (tab === 'settle') {
-      // 상품권을 원화로 바꿔 출금 지갑까지 보낸 기록을 한 줄기로 보여 준다.
-      // 가맹점 입장에서는 '돈이 어디까지 왔는가' 하나의 흐름이다.
-      return settlements
-        .filter((r) => monthOf(r.createdAt) === month)
-        .map((r) => (
-          <Li
-            key={r.id}
-            icon={<Ic n={r.kind === 'redeem' ? 'swap' : 'bank'} className="ic" />}
-            title={r.kind === 'redeem' ? '원화로 전환' : '지갑으로 출금'}
-            tag={<StatusBadge status={r.status} />}
-            sub={mdhm(r.createdAt)}
-            amount={<>{num(r.amount)}원</>}
-          />
-        ));
+      // 상품권을 원화로 바꾼 기록과 출금 지갑으로 보낸 기록을 한 줄기로 보여 준다.
+      // 합계는 지갑 밖으로 나간 쪽만 센다 — 둘을 더하면 같은 돈이 두 번 잡힌다
+      const out = settlements
+        .filter((x) => x.kind === 'withdraw')
+        .reduce((a: bigint, x: any) => a + BigInt(x.amount), 0n);
+      return (
+        <>
+          <div style={{ padding: '0 0 14px' }}>
+            <KRow k="이 기간 출금(정산) 합계">{won(out)}</KRow>
+          </div>
+          {settlements.length ? (
+            <div className="list flat">
+              {settlements.map((x) => (
+                <Li
+                  key={x.id}
+                  icon={<Ic n={x.kind === 'redeem' ? 'swap' : 'bank'} className="ic" />}
+                  title={x.kind === 'redeem' ? '원화로 전환' : '지갑으로 출금'}
+                  tag={<StatusBadge status={x.status} />}
+                  sub={mdhm(x.createdAt)}
+                  amount={<>{num(x.amount)}원</>}
+                />
+              ))}
+            </div>
+          ) : (
+            <Empty icon="bank" text="출금 내역이 없습니다." />
+          )}
+        </>
+      );
     }
-    if (tab === 'refund') {
-      return inMonth
-        .filter((p) => isRefunded(p) || BigInt(p.pendingCancel ?? '0') > 0n)
-        .map((p) => (
-          <Li
-            key={p.id}
-            icon={<Ic n="refund" className="ic" />}
-            title={p.userName}
-            tag={
-              BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span> : null
-            }
-            sub={`${mdhm(p.createdAt)} · 원 결제 ${won(p.amount)}`}
-            amount={<>-{num(p.cancelledAmount ?? p.pendingCancel)}원</>}
-          />
-        ));
-    }
-    return inMonth.map((p) => (
-      <Li
-        key={p.id}
-        icon={<Ic n="won" className="ic" />}
-        title={p.userName}
-        tag={
-          isRefunded(p) ? <span className="stag done">환불됨</span>
-            : <StatusBadge status={p.status} />
-        }
-        sub={
-          <>
-            {mdhm(p.createdAt)}
-            {/* 환불액은 금액 칸이 이미 말한다 (원 금액 취소선 → 남은 금액).
-                여기에 또 적으면 줄이 넘쳐 시각이 잘린다 */}
-            {BigInt(p.pendingCancel ?? '0') > 0n && ` · 승인 대기 ${won(p.pendingCancel)}`}
-          </>
-        }
-        amount={<PayAmount p={p} />}
-        tone={isRefunded(p) ? undefined : 'pos'}
-      />
-    ));
-  }, [tab, month, history]);
 
-  // 합계는 지금 보고 있는 탭을 따라간다 — 출금 목록 위에 결제 합계가 떠 있으면
-  // 둘이 안 맞는 것처럼 읽힌다
-  const summary = useMemo(() => {
-    const inMonth = <T extends { createdAt: string }>(rows: T[]) =>
-      rows.filter((r) => monthOf(r.createdAt) === month);
-    if (tab === 'settle') {
-      return {
-        label: '이 달 출금 합계',
-        value: inMonth(settlements).reduce((a: bigint, r: any) => a + BigInt(r.amount), 0n),
-      };
-    }
     if (tab === 'refund') {
-      return {
-        label: '이 달 환불 합계',
-        value: inMonth(payments).reduce(
-          (a: bigint, p: any) => a + BigInt(p.cancelledAmount ?? '0'),
-          0n,
-        ),
-      };
+      const rows = payments.filter(
+        (p) => isRefunded(p) || BigInt(p.pendingCancel ?? '0') > 0n,
+      );
+      const sum = payments.reduce((a: bigint, p: any) => a + BigInt(p.cancelledAmount ?? '0'), 0n);
+      return (
+        <>
+          <div style={{ padding: '0 0 14px' }}>
+            <KRow k="이 기간 환불 합계">{won(sum)}</KRow>
+          </div>
+          {rows.length ? (
+            <div className="list flat">
+              {rows.map((p) => (
+                <Li
+                  key={p.id}
+                  icon={<Ic n="refund" className="ic" />}
+                  title={mask(p.userName)}
+                  tag={
+                    BigInt(p.pendingCancel ?? '0') > 0n ? (
+                      <span className="stag wait">승인 대기</span>
+                    ) : null
+                  }
+                  sub={`${mdhm(p.createdAt)} · 원 결제 ${won(p.amount)}`}
+                  amount={<>-{num(p.cancelledAmount ?? p.pendingCancel)}원</>}
+                  onClick={() => setReceipt(p)}
+                />
+              ))}
+            </div>
+          ) : (
+            <Empty icon="refund" text="환불 내역이 없습니다." />
+          )}
+        </>
+      );
     }
-    // 환불된 만큼을 뺀 실매출이므로 '결제 합계'가 아니라 '매출 합계'다
-    return {
-      label: '이 달 매출 합계',
-      value: inMonth(payments).reduce((a: bigint, p: any) => a + netOf(p), 0n),
-    };
-  }, [tab, payments, settlements, month]);
+
+    // 결제 — 기간 총계 한 줄 + 결제매체별 요약
+    const total = payments.reduce((a: bigint, p: any) => a + netOf(p), 0n);
+    return (
+      <>
+        <SumRow
+          head
+          title="해당 기간 내 매출"
+          count={num(payments.length)}
+          amount={won(total)}
+        />
+        {MEDIA.map((m) => {
+          const rows = payments.filter((p) => mediumOf(p) === m.id);
+          const sum = rows.reduce((a: bigint, p: any) => a + netOf(p), 0n);
+          return (
+            <SumRow
+              key={m.id}
+              title={m.label}
+              sub={m.sub}
+              count={num(rows.length)}
+              amount={won(sum)}
+              onClick={rows.length ? () => go({ s: 'sales-medium', medium: m.id }) : undefined}
+            />
+          );
+        })}
+      </>
+    );
+  };
 
   return (
     <Screen>
       <NavBar title="매출내역" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       <UTabs tabs={SALES_TABS} value={tab} onChange={setTab} />
-      <MonthNav value={month} onChange={setMonth} />
+      <PeriodBar bar value={period} onChange={setPeriod} />
+      <Scroll white>{body()}</Scroll>
+      {receipt && <Receipt p={receipt} onClose={() => setReceipt(null)} />}
+    </Screen>
+  );
+}
+
+/** 결제매체별 매출 상세 — 매뉴얼 p.79의 '매출내역 상세' */
+function SalesMedium({ history, period, setPeriod, medium, go }: any) {
+  const [receipt, setReceipt] = useState<any>(null);
+  const m = mediumInfo(medium);
+  const r = periodRange(period);
+  const rows: any[] = (history?.payments ?? []).filter(
+    (p: any) => inRange(p.createdAt, r) && mediumOf(p) === medium,
+  );
+  const sum = rows.reduce((a: bigint, p: any) => a + netOf(p), 0n);
+
+  return (
+    <Screen>
+      <NavBar
+        title="매출내역"
+        onBack={() => go({ s: 'sales', tab: 'pay' })}
+        onHome={() => go({ s: 'home' })}
+      />
+      <PeriodBar bar value={period} onChange={setPeriod} />
       <Scroll white>
-        <div style={{ padding: '0 0 14px' }}>
-          <KRow k={summary.label}>{won(summary.value)}</KRow>
-        </div>
+        <SumRow head title={m.label} sub={m.sub} count={num(rows.length)} amount={won(sum)} />
         {rows.length ? (
-          <div className="list flat">{rows}</div>
+          <div className="list flat">
+            {rows.map((p) => (
+              <Li
+                key={p.id}
+                icon={<Ic n="won" className="ic" />}
+                title={mask(p.userName)}
+                tag={
+                  isRefunded(p) ? <span className="stag done">환불됨</span>
+                    : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
+                      : null
+                }
+                sub={`${mdhm(p.createdAt)} · ${payoutState(p)}`}
+                amount={<PayAmount p={p} />}
+                tone={isRefunded(p) ? undefined : 'pos'}
+                onClick={() => setReceipt(p)}
+              />
+            ))}
+          </div>
         ) : (
           <Empty icon="receipt" text="매출 내역이 없습니다." />
         )}
       </Scroll>
+      {receipt && <Receipt p={receipt} onClose={() => setReceipt(null)} />}
     </Screen>
+  );
+}
+
+/**
+ * 결제 상세(영수증) — 매뉴얼 p.79의 시트.
+ *
+ * 새 화면으로 밀지 않고 목록 위를 덮는다. 어느 줄을 열었는지 뒤에 그대로 보인다.
+ */
+function Receipt({ p, onClose }: { p: any; onClose: () => void }) {
+  const gross = BigInt(p.amount);
+  const { supply, vat } = vatOf(gross);
+  const m = mediumInfo(mediumOf(p));
+  const pending = BigInt(p.pendingCancel ?? '0');
+
+  return (
+    <BottomSheet title="결제 상세" onClose={onClose}>
+      <div className="rcpt-top">
+        <div className="who">{mask(p.userName)}</div>
+        <div className="amt tnum">{num(gross)} 원</div>
+      </div>
+
+      <div className="rcpt-sec">
+        <KRow k="과세 공급가액">{won(supply)}</KRow>
+        <KRow k="부가가치세">{won(vat)}</KRow>
+        <KRow k="면세 공급가액">{won(0)}</KRow>
+        <KRow k="결제일시">{`${ymdDot(p.createdAt)} ${hhmm(p.createdAt)}`}</KRow>
+        <KRow k="결제코드">
+          <span className="mono">{String(p.id).slice(0, 8).toUpperCase()}</span>
+        </KRow>
+        <KRow k="출금(정산) 상태">{payoutState(p)}</KRow>
+      </div>
+
+      <div className="rcpt-sec">
+        <h6>고객 결제방법</h6>
+        <KRow k="결제 유형">{m.label}</KRow>
+        <KRow k="지역사랑상품권">{won(gross)}</KRow>
+      </div>
+
+      {(isRefunded(p) || pending > 0n) && (
+        <div className="rcpt-sec">
+          <h6>환불</h6>
+          {isRefunded(p) && <KRow k="환불 완료">-{num(p.cancelledAmount)}원</KRow>}
+          {pending > 0n && <KRow k="승인 대기">-{num(pending)}원</KRow>}
+          <KRow k="남은 금액">{won(netOf(p))}</KRow>
+        </div>
+      )}
+
+      <p className="cnote" style={{ padding: '12px 0 4px' }}>
+        고객 상세정보는 가맹점에 표시되지 않습니다.
+      </p>
+    </BottomSheet>
   );
 }
 

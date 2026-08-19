@@ -708,7 +708,20 @@ const AUDIT_KIND: Record<string, string> = {
   shield: '예치',
   send: '은닉 전송',
   unshield: '인출',
+  change: '거스름',
 };
+
+/**
+ * 보낸 사람과 받는 사람이 같은 전송은 결제가 아니라 거스름 노트다.
+ *
+ * 풀은 노트 단위로 움직인다. 50,000짜리 노트에서 40,000을 보내면 10,000이
+ * 자기에게 돌아오고, PB 인덱서는 그것도 transfer로 적는다. 그대로 두면
+ * '이서연 → 이서연 200,000원'이 결제처럼 읽혀 건수와 금액이 함께 부풀었다.
+ * (프로덕션 33건 중 7건이 이것이었다.)
+ */
+const isChange = (e: any) =>
+  e.kind === 'send' && e.from && e.to && e.from.toLowerCase() === e.to.toLowerCase();
+const kindOf = (e: any) => (isChange(e) ? 'change' : e.kind);
 
 /** 바깥(블록 익스플로러)에서 그 사건이 어떻게 보이는지 */
 const PUBLIC_VIEW: Record<
@@ -718,6 +731,7 @@ const PUBLIC_VIEW: Record<
   shield: { tone: 'warn', label: '공개', detail: '지갑 → 풀 · 주소와 금액이 그대로 보입니다' },
   unshield: { tone: 'warn', label: '공개', detail: '풀 → 지갑 · 주소와 금액이 그대로 보입니다' },
   send: { tone: 'on', label: '비공개', detail: '풀 컨트랙트 호출만 보이고 당사자·금액은 가려집니다' },
+  change: { tone: 'on', label: '비공개', detail: '풀 내부에서 노트를 쪼갠 흔적입니다 — 결제가 아닙니다' },
 };
 
 /**
@@ -746,14 +760,17 @@ function Audit({ push }: any) {
   const rows = useMemo(
     () =>
       all.filter((e) => {
-        if (kind !== 'all' && e.kind !== kind) return false;
+        const k = kindOf(e);
+        if (kind !== 'all' && k !== kind) return false;
         if (exposure === 'public') return e.kind !== 'send';
         if (exposure === 'private') return e.kind === 'send';
         return true;
       }),
     [all, kind, exposure],
   );
-  const hidden = all.filter((e) => e.kind === 'send').length;
+  // 결제 건수에는 거스름을 넣지 않는다 — 그것이 애초에 부풀던 자리다
+  const hidden = all.filter((e) => e.kind === 'send' && !isChange(e)).length;
+  const changes = all.filter(isChange).length;
 
   return (
     <section className="cpage">
@@ -782,7 +799,10 @@ function Audit({ push }: any) {
 
       <Panel
         title="거래 열람"
-        note={`은닉 전송 ${hidden}건은 감사자에게만 평문으로 보입니다. 바깥에서는 같은 트랜잭션이 풀 컨트랙트 호출로만 보입니다.`}
+        note={
+          `은닉 전송 ${hidden}건은 감사자에게만 평문으로 보입니다. 바깥에서는 같은 트랜잭션이 풀 컨트랙트 호출로만 보입니다.`
+          + (changes ? ` 거스름 ${changes}건은 노트를 쪼갠 흔적이라 결제가 아닙니다.` : '')
+        }
         right={
           <div className="filterbar">
             <Seg
@@ -793,6 +813,7 @@ function Audit({ push }: any) {
                 { v: 'shield', label: '예치' },
                 { v: 'send', label: '은닉 전송' },
                 { v: 'unshield', label: '인출' },
+                { v: 'change', label: '거스름' },
               ]}
             />
             <Seg
@@ -821,12 +842,13 @@ function Audit({ push }: any) {
             </thead>
             <tbody>
               {rows.slice(0, 100).map((e) => {
-                const pub = PUBLIC_VIEW[e.kind] ?? PUBLIC_VIEW.send!;
+                const k = kindOf(e);
+                const pub = PUBLIC_VIEW[k] ?? PUBLIC_VIEW.send!;
                 return (
                   <tr key={e.ref}>
                     <td className="cnote nowrap">{stamp(e.at)}</td>
                     <td>
-                      <Pill tone="info">{AUDIT_KIND[e.kind] ?? e.kind}</Pill>
+                      <Pill tone={k === 'change' ? 'off' : 'info'}>{AUDIT_KIND[k] ?? k}</Pill>
                     </td>
                     <td>
                       <span className="flowcell">

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import { Ic, type IconName } from './icons.tsx';
 
 /**
@@ -652,9 +652,18 @@ export function BottomSheet({
   /** 시트 아래 고정 버튼 줄 */
   foot?: ReactNode;
 }) {
+  // 데스크톱에서 시연할 때 Esc가 먹지 않으면 시트가 갇힌 것처럼 보인다
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   return (
     <div className="bsheet" role="dialog" aria-modal="true" aria-label={title}>
-      <button className="bs-scrim" aria-label="닫기" onClick={onClose} />
+      {/* 바깥을 눌러도 닫힌다. 닫는 '버튼'은 X 하나뿐이어야 한다 — 같은 이름의
+          버튼이 둘이면 읽어 주는 쪽이 어느 것을 말하는지 알 수 없다 */}
+      <div className="bs-scrim" aria-hidden="true" onClick={onClose} />
       <div className="bs-panel">
         <div className="bs-head">
           <h3>{title}</h3>

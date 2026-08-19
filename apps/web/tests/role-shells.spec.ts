@@ -22,17 +22,20 @@ const personas = [
  * 가맹점 매출 픽스처. 환불이 매출에서 빠지는지 보려면 세 갈래가 다 필요하다:
  * 환불 없음 · 전액 환불 · 부분 환불. 실매출은 40,000 + 0 + 15,000 = 55,000원이고,
  * 환불을 빼지 않으면 90,000원이 된다.
+ *
+ * `qrKind`는 결제매체다 — 금액을 가맹점이 넣은 QR(app)과 손님이 넣은 QR(stand).
+ * 매출요약이 둘을 갈라 세우므로 양쪽에 최소 한 건씩 둔다.
  */
 const merchantPayments = [
-  { id: 'pay-1', amount: '40000', cancelledAmount: '0', pendingCancel: '0',
+  { id: 'pay-1', amount: '40000', cancelledAmount: '0', pendingCancel: '0', qrKind: 'app',
     status: 'completed', userName: '김민수', merchantName: '동네슈퍼' },
-  { id: 'pay-2', amount: '30000', cancelledAmount: '30000', pendingCancel: '0',
+  { id: 'pay-2', amount: '30000', cancelledAmount: '30000', pendingCancel: '0', qrKind: 'app',
     status: 'completed', userName: '이서연', merchantName: '동네슈퍼' },
-  { id: 'pay-3', amount: '20000', cancelledAmount: '5000', pendingCancel: '0',
+  { id: 'pay-3', amount: '20000', cancelledAmount: '5000', pendingCancel: '0', qrKind: 'stand',
     status: 'completed', userName: '박지훈', merchantName: '동네슈퍼' },
 ];
 
-/** 오늘 안에 두면 홈의 '오늘 매출'과 매출내역의 이번 달 합계가 같은 줄을 본다 */
+/** 오늘 안에 두면 어떤 조회기간(오늘·일주일·1개월)으로도 같은 줄을 본다 */
 const todayAt = (hour: number) => {
   const d = new Date();
   d.setHours(hour, 0, 0, 0);
@@ -92,6 +95,12 @@ const auditEntries = [
     fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
     amount: '12000', at: '2026-08-12T05:00:00.000Z', memo: null,
     tx: { hash: '0xaaaabbbbccccddddeeee1111', explorer: 'https://explorer.example/tx/0xaaaa' },
+  },
+  {
+    // 보낸 쪽과 받는 쪽이 같다 — 결제가 아니라 노트를 쪼갠 거스름이다
+    ref: '0xchange1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
+    fromName: '김민수', to: '0x0000000000000000000000000000000000000011', toName: '김민수',
+    amount: '38000', at: '2026-08-12T04:30:00.000Z', memo: null, tx: null,
   },
   {
     ref: '0xshield1', kind: 'shield', from: '0x0000000000000000000000000000000000000011',
@@ -210,6 +219,20 @@ async function mockPublicApi(page: Page) {
         json: {
           unsettledLct: '55000', shieldedLct: '55000', settledMkrw: '0',
           softHold: '0', redeemable: '55000', withdrawable: '0', pendingApprovals: 0,
+        },
+      });
+      return;
+    }
+    // 금액 없이 부르면 스탠드 QR, amount를 붙이면 만료가 있는 APP QR이 나온다
+    if (path.endsWith('/merchant/qr')) {
+      const amount = new URL(route.request().url()).searchParams.get('amount');
+      await route.fulfill({
+        json: {
+          payload: `chak://pay?d=${amount ?? 'static'}`,
+          raw: {},
+          nonce: amount ? 'nonce-1' : null,
+          amount,
+          expiresAt: amount ? new Date(Date.now() + 300_000).toISOString() : null,
         },
       });
       return;
@@ -366,12 +389,16 @@ test('merchant revenue excludes refunds, and refunded rows read as struck throug
   await page.goto('/merchant');
   await page.getByRole('button', { name: /동네슈퍼/ }).click();
 
-  // 오늘 매출 = 40,000 + (30,000 전액 환불 → 0) + (20,000 중 5,000 환불 → 15,000)
+  // 총 매출 = 40,000 + (30,000 전액 환불 → 0) + (20,000 중 5,000 환불 → 15,000)
   await expect(page.locator('.home-top')).toContainText('55,000');
   await expect(page.locator('.home-top')).not.toContainText('90,000');
 
-  // 당일 수령 내역: 환불된 건은 원 금액에 취소선이 그어지고 초록(pos)이 벗겨진다
-  const fullyRefunded = page.locator('.li', { hasText: '이서연' });
+  // 고객 이름은 가려서 보여 준다 — 가맹점에게 필요한 것은 신원이 아니라 구분이다
+  await expect(page.getByText('박*훈')).toBeVisible();
+  await expect(page.getByText('박지훈')).toHaveCount(0);
+
+  // 수령 내역: 환불된 건은 원 금액에 취소선이 그어지고 초록(pos)이 벗겨진다
+  const fullyRefunded = page.locator('.li', { hasText: '이*연' });
   await expect(fullyRefunded.locator('.li__amt .void')).toHaveText('+30,000원');
   await expect(fullyRefunded.locator('.li__amt .net')).toHaveCount(0);
   await expect(fullyRefunded.locator('.li__amt.pos')).toHaveCount(0);
@@ -380,19 +407,74 @@ test('merchant revenue excludes refunds, and refunded rows read as struck throug
   );
 
   // 부분 환불은 원 금액을 지우고 남은 금액을 옆에 세운다
-  const partlyRefunded = page.locator('.li', { hasText: '박지훈' });
+  const partlyRefunded = page.locator('.li', { hasText: '박*훈' });
   await expect(partlyRefunded.locator('.li__amt .void')).toHaveText('+20,000원');
   await expect(partlyRefunded.locator('.li__amt .net')).toHaveText('+15,000원');
 
   // 환불이 없는 건은 예전 그대로다
-  const untouched = page.locator('.li', { hasText: '김민수' });
+  const untouched = page.locator('.li', { hasText: '김*수' });
   await expect(untouched.locator('.li__amt')).toHaveText('+40,000원');
   await expect(untouched.locator('.li__amt .void')).toHaveCount(0);
 
-  // 매출내역의 이번 달 합계도 같은 숫자를 말한다
-  await page.getByRole('button', { name: '매출내역' }).first().click();
-  await expect(page.getByText('이 달 매출 합계')).toBeVisible();
-  await expect(page.locator('.krow')).toContainText('55,000원');
+  // 매출내역의 기간 합계도 같은 숫자를 말한다
+  await page.getByRole('button', { name: '매출내역보기' }).click();
+  await expect(page.locator('.sumrow.head')).toContainText('해당 기간 내 매출');
+  await expect(page.locator('.sumrow.head')).toContainText('55,000원');
+});
+
+test('sales summary splits by QR medium and drills down to a receipt', async ({ page }) => {
+  await page.goto('/merchant');
+  await page.getByRole('button', { name: /동네슈퍼/ }).click();
+  await page.getByRole('button', { name: '매출내역보기' }).click();
+
+  // 100건을 한 번에 쏟는 대신 "어느 QR로 얼마가 들어왔나"를 먼저 세운다
+  const app = page.locator('.sumrow', { hasText: '가맹점 APP QR' });
+  const stand = page.locator('.sumrow', { hasText: '가맹점 STAND QR' });
+  await expect(app).toContainText('40,000원');   // 40,000 + 전액 환불된 30,000 → 0
+  await expect(stand).toContainText('15,000원'); // 20,000 중 5,000 환불
+
+  await stand.click();
+  await expect(page.locator('.li', { hasText: '박*훈' })).toBeVisible();
+  await expect(page.locator('.li', { hasText: '김*수' })).toHaveCount(0);
+
+  // 상세는 새 화면으로 밀지 않고 목록 위를 시트로 덮는다
+  await page.locator('.li', { hasText: '박*훈' }).click();
+  const sheet = page.getByRole('dialog', { name: '결제 상세' });
+  await expect(sheet).toContainText('가맹점 STAND QR');
+  await expect(sheet).toContainText('18,181원'); // 20,000의 과세 공급가액
+  await expect(sheet).toContainText('1,819원');  // 부가가치세
+  await expect(sheet).toContainText('고객 상세정보는 가맹점에 표시되지 않습니다.');
+
+  await sheet.getByRole('button', { name: '닫기' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('taking a payment starts at the amount-free stand QR', async ({ page }) => {
+  await page.goto('/merchant');
+  await page.getByRole('button', { name: /동네슈퍼/ }).click();
+  await page.getByRole('button', { name: '결제받기' }).first().click();
+
+  // 카운터에서 가장 잦은 일 — QR을 보여 주고 손님이 금액을 넣는다
+  await expect(page.getByRole('heading', { name: '스탠드 QR' })).toBeVisible();
+  await expect(page.getByText('고객이 결제금액 입력')).toBeVisible();
+  await expect(page.locator('.standqr').getByAltText('QR')).toBeVisible();
+  await expect(page.locator('.sq-page')).toHaveText('1 / 1');
+
+  // 금액을 가맹점이 넣는 쪽은 한 번 더 들어간다
+  await page.getByRole('button', { name: 'APP 결제' }).click();
+  await expect(page.getByRole('heading', { name: '결제하기' })).toBeVisible();
+  await page.getByLabel('결제할 금액').fill('20000');
+
+  // 부가세 분해는 매뉴얼과 같은 값이 나와야 한다 — 20,000이면 18,181 + 1,819
+  await expect(page.locator('.taxbox')).toContainText('18,181원');
+  await expect(page.locator('.taxbox')).toContainText('1,819원');
+
+  await page.getByRole('button', { name: '면세상품' }).click();
+  await expect(page.locator('.taxbox')).toContainText('면세 공급가액');
+  await expect(page.locator('.taxbox')).not.toContainText('부가세');
+
+  await page.getByRole('button', { name: '결제 QR코드 생성' }).click();
+  await expect(page.getByText('결제금액 20,000원')).toBeVisible();
 });
 
 test('audit log shows the auditor view and the public view side by side, and filters', async ({ page }) => {
@@ -418,6 +500,13 @@ test('audit log shows the auditor view and the public view side by side, and fil
   // 없어진 문구
   await expect(page.getByText('감사 자체도 감사됩니다')).toHaveCount(0);
   await expect(page.getByText(/온체인 트랜잭션이 발생하지 않습니다/)).toHaveCount(0);
+
+  // 거스름 노트는 결제로 세지 않는다 — 은닉 전송은 1건이어야 한다
+  await expect(page.getByText(/은닉 전송 1건은 감사자에게만/)).toBeVisible();
+  await expect(page.getByText(/거스름 1건은 노트를 쪼갠 흔적/)).toBeVisible();
+  const change = page.locator('tbody tr', { hasText: '38,000' });
+  await expect(change).toContainText('거스름');
+  await expect(change).toContainText('결제가 아닙니다');
 
   // 유형 필터
   await page.getByRole('button', { name: '예치', exact: true }).click();

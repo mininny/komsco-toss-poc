@@ -545,8 +545,9 @@ svg.ic.thin { stroke-width: 1.6; }
 .li__amt { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
 .li__amt.pos { color: var(--p-primary); }
 /* 환불된 결제 — 원 금액은 취소선으로 남기고, 실제로 남은 금액을 옆에 세운다 */
-.li__amt .void { color: var(--p-sub); font-weight: 600; text-decoration: line-through; }
-.li__amt .net { margin-left: 6px; color: var(--p-primary); }
+.li__amt .void { display: block; font-size: 12.5px; color: var(--p-sub); font-weight: 600;
+  text-decoration: line-through; }
+.li__amt .net { display: block; color: var(--p-primary); }
 .li__chev { color: var(--p-sub); flex: none; margin-left: 2px; }
 .li.tap { cursor: pointer; }
 .li.tap:active { background: var(--p-bg2); }
@@ -1243,3 +1244,5 @@ svg.ic.thin { stroke-width: 1.6; }
 .meopt.on .me-l { font-weight: 700; }
 .meopt.on .me-k { background: var(--p-primary); border-color: var(--p-primary); }
 .meopt[disabled] .me-l, .meopt[disabled] .me-ic { color: var(--p-off); }
+/* 스탠드 QR은 좌우 넘김 화살표 사이에 놓이므로 폭을 스스로 잡는다 */
+.standqr .qr { flex: none; width: 188px; max-width: 60vw; background: #fff; border-radius: 12px; }
