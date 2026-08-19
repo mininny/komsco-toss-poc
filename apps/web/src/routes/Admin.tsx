@@ -257,8 +257,9 @@ function EventTable() {
                       {e.failureCode ? <span className="stag no" style={{ marginLeft: 6 }}>{e.failureCode}</span> : null}
                       {e.steps > 1 && (
                         <button
-                          className="steps"
+                          className={`steps ${expanded ? 'on' : ''}`}
                           aria-expanded={expanded}
+                          aria-label={`${e.steps}단계 전이 ${expanded ? '접기' : '펼치기'}`}
                           onClick={() =>
                             setOpen((prev) => {
                               const next = new Set(prev);
@@ -267,9 +268,11 @@ function EventTable() {
                             })
                           }
                         >
-                          <Ic n={expanded ? 'chevronDown' : 'chevron'} className="ic sm" />
-                          {e.steps}단계
-                          {took(e.startedAt, e.at) && <span> · {took(e.startedAt, e.at)}</span>}
+                          <Ic n="chevron" className="ic sm steps__chev" />
+                          <span className="steps__n">{e.steps}단계</span>
+                          {took(e.startedAt, e.at) && (
+                            <span className="steps__t">{took(e.startedAt, e.at)}</span>
+                          )}
                         </button>
                       )}
                     </td>
@@ -767,21 +770,18 @@ const isChange = (e: any) =>
 const kindOf = (e: any) => (isChange(e) ? 'change' : e.kind);
 
 /** 바깥(블록 익스플로러)에서 그 사건이 어떻게 보이는지 */
-const PUBLIC_VIEW: Record<
-  string,
-  { tone: 'on' | 'warn'; label: string; detail: string }
-> = {
-  // 링크는 셋 다 릴레이어가 풀에 낸 트랜잭션이다. 예치만 설명이 한 겹 더 필요하다:
-  // 그 트랜잭션에는 릴레이어만 찍히고, 예치자는 직전 블록의 '지갑 → 릴레이어'
-  // 전송에서 같은 금액으로 드러난다. '지갑 → 풀'이라고 적으면 링크를 열었을 때
-  // 기대한 주소가 없어 설명과 화면이 어긋난다.
-  shield: {
-    tone: 'warn', label: '공개',
-    detail: '릴레이어 → 풀 · 금액이 공개되고, 직전 전송으로 예치자까지 이어집니다',
-  },
-  unshield: { tone: 'warn', label: '공개', detail: '풀 → 지갑 · 받는 주소와 금액이 그대로 보입니다' },
-  send: { tone: 'on', label: '비공개', detail: '풀 컨트랙트 호출만 보이고 당사자·금액은 가려집니다' },
-  change: { tone: 'on', label: '비공개', detail: '풀 내부에서 노트를 쪼갠 흔적입니다 — 결제가 아닙니다' },
+/**
+ * 바깥에서 그 사건이 보이는가.
+ *
+ * 예치·인출은 풀을 드나드는 실제 토큰 이동이라 주소와 금액이 그대로 남고,
+ * 은닉 전송과 거스름은 풀 컨트랙트 호출로만 보인다. 설명을 길게 붙였던 칸은
+ * 걷어내고 한 낱말만 남겼다 — 표에서 눈이 머무는 곳은 유형과 금액이다.
+ */
+const PUBLIC_VIEW: Record<string, { tone: 'on' | 'warn'; label: string }> = {
+  shield: { tone: 'warn', label: '공개' },
+  unshield: { tone: 'warn', label: '공개' },
+  send: { tone: 'on', label: '비공개' },
+  change: { tone: 'on', label: '비공개' },
 };
 
 /**
@@ -884,9 +884,8 @@ function Audit({ push }: any) {
               <tr>
                 <th>시각</th>
                 <th>유형</th>
-                <th>당사자 — 감사자에게 보이는 것</th>
+                <th>당사자</th>
                 <th className="tnum">금액</th>
-                <th>바깥에서 보이는 것</th>
                 <th>트랜잭션</th>
               </tr>
             </thead>
@@ -897,8 +896,11 @@ function Audit({ push }: any) {
                 return (
                   <tr key={e.ref}>
                     <td className="cnote nowrap">{stamp(e.at)}</td>
-                    <td>
+                    <td className="nowrap">
                       <Pill tone={k === 'change' ? 'off' : 'info'}>{AUDIT_KIND[k] ?? k}</Pill>
+                      {/* 긴 설명 칸은 걷어냈다. 공개 여부는 이 화면의 질문이므로
+                          유형 옆에 한 낱말로만 남긴다 (필터 축과 같은 값이다) */}
+                      <Pill tone={pub.tone}>{pub.label}</Pill>
                     </td>
                     <td>
                       <span className="flowcell">
@@ -908,10 +910,6 @@ function Audit({ push }: any) {
                       </span>
                     </td>
                     <td className="tnum">{won(e.amount)}</td>
-                    <td>
-                      <Pill tone={pub.tone}>{pub.label}</Pill>
-                      <span className="cnote"> {pub.detail}</span>
-                    </td>
                     <td className="mono nowrap">
                       {e.tx ? (
                         <ExplorerLink href={e.tx.explorer}>{shortAddr(e.tx.hash)}</ExplorerLink>
@@ -924,7 +922,7 @@ function Audit({ push }: any) {
               })}
               {!rows.length && (
                 <tr>
-                  <td colSpan={6} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
+                  <td colSpan={5} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
                     조건에 맞는 기록이 없습니다
                   </td>
                 </tr>

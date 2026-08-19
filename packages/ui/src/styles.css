@@ -865,12 +865,25 @@ svg.ic.thin { stroke-width: 1.6; }
 .ctable .tnum, .ctable th.tnum { text-align: right; font-variant-numeric: tabular-nums; }
 .ctable .acts { text-align: right; white-space: nowrap; }
 /* 이벤트 이력: 한 건을 한 줄로 접고, 펼치면 낱낱의 전이가 아래에 붙는다 */
-.ctable .steps { margin-left: 8px; padding: 2px 8px 2px 5px; border-radius: 999px;
-  background: var(--p-bg2); border: 1px solid var(--p-line); color: var(--p-sub);
-  font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 3px;
-  vertical-align: 1px; }
-.ctable .steps:hover { border-color: var(--p-primary); color: var(--p-primary-d); }
-.ctable .steps span { font-weight: 600; }
+/* 전이 펼치기 칩.
+   예전에는 회색 알약에 '4단계 · 8초'가 한 덩어리로 들어 있어 누를 수 있는
+   것인지 그냥 딱지인지 구분되지 않았다. 화살표를 왼쪽에 고정해 방향으로
+   상태를 말하고(닫힘 ▸ / 열림 ▾), 단계 수와 걸린 시간은 굵기와 색으로
+   나눈다 — 앞은 '무엇을 펼치는가', 뒤는 곁들이는 사실이다. */
+.ctable .steps { margin-left: 8px; padding: 3px 10px 3px 6px; border-radius: 999px;
+  background: var(--p-surface); border: 1px solid var(--p-line); color: var(--p-sub);
+  font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px;
+  vertical-align: 1px; cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
+.ctable .steps__chev { transition: transform .15s ease; flex: none; }
+.ctable .steps.on .steps__chev { transform: rotate(90deg); }
+.ctable .steps__n { font-weight: 700; color: var(--p-text); }
+.ctable .steps__t { font-weight: 600; padding-left: 5px; border-left: 1px solid var(--p-line); }
+.ctable .steps:hover { background: var(--p-soft); border-color: var(--p-primary); }
+.ctable .steps:hover .steps__n, .ctable .steps:hover .steps__chev { color: var(--p-primary-d); }
+.ctable .steps.on { background: var(--p-soft); border-color: var(--p-primary);
+  color: var(--p-primary-d); }
+.ctable .steps.on .steps__n { color: var(--p-primary-d); }
+.ctable .steps.on .steps__t { border-left-color: var(--p-primary); }
 .ctable tr.substep td { background: var(--p-bg2); border-bottom-color: var(--p-bg2);
   padding-top: 7px; padding-bottom: 7px; }
 .ctable tr.substep + tr:not(.substep) td { border-top: 1px solid var(--p-line); }

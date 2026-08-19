@@ -545,9 +545,11 @@ test('audit log shows the auditor view and the public view side by side, and fil
   // 거스름 노트는 결제로 세지 않는다 — 은닉 전송은 1건이어야 한다
   await expect(page.getByText(/은닉 전송 1건은 감사자에게만/)).toBeVisible();
   await expect(page.getByText(/거스름 1건은 노트를 쪼갠 흔적/)).toBeVisible();
+  // 긴 설명 칸은 걷어냈다 — 유형과 공개 여부만 낱말로 남는다
   const change = page.locator('tbody tr', { hasText: '38,000' });
   await expect(change).toContainText('거스름');
-  await expect(change).toContainText('결제가 아닙니다');
+  await expect(change).toContainText('비공개');
+  await expect(page.getByText('바깥에서 보이는 것')).toHaveCount(0);
 
   // 유형 필터
   await page.getByRole('button', { name: '예치', exact: true }).click();
