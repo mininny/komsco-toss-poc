@@ -884,33 +884,23 @@ svg.ic.thin { stroke-width: 1.6; }
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .pill.info { background: var(--p-soft); color: var(--p-primary-d); }
 
-.audit-split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-@media (max-width: 900px) { .audit-split { grid-template-columns: 1fr; } }
-.audit-pane { border-radius: 16px; overflow: hidden; border: 1px solid var(--p-line); }
-.audit-pane__head { padding: 13px 16px; font-size: 12.5px; font-weight: 700;
-  display: flex; align-items: center; gap: 8px; }
-.audit-pane.op { background: var(--p-surface); }
-.audit-pane.op .audit-pane__head { background: var(--p-soft); color: var(--p-primary-d); }
-.arow { padding: 13px 16px; border-top: 1px solid var(--p-line); font-size: 13px; }
-.arow:first-of-type { border-top: 0; }
-.arow .t { font-family: var(--font-mono); font-size: 11px; color: var(--p-sub); }
-.arow .flow { display: flex; align-items: center; gap: 7px; margin-top: 4px; font-weight: 600; flex-wrap: wrap; }
-.arow .amt { float: right; font-weight: 800; font-variant-numeric: tabular-nums; }
-.arow.empty { color: var(--p-sub); text-align: center; padding: 22px 16px; }
-/* 방금 들어온 줄을 한 번 반짝인다 — 실시간이라는 것이 눈에 보여야 한다 */
-.arow.fresh, .ctable tr.fresh td { animation: freshRow 1.6s ease; }
-@keyframes freshRow { 0%, 40% { background: var(--p-soft); } 100% { background: transparent; } }
+/* 감사 로그 — 한 사건을 한 줄에 두고 감사자 시야와 바깥 시야를 나란히 세운다.
+   예전 2단 레이아웃(.audit-split/.arow/.xrow)은 같은 사건을 눈으로 짝지어야 했다 */
+.audit-table td { vertical-align: middle; }
+.ctable td.nowrap, .ctable th.nowrap { white-space: nowrap; }
+.audit-table .cnote { font-size: 11.5px; }
+.flowcell { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.flowcell .ic { color: var(--p-sub); flex: none; }
 
-.explorer { --x-bg:#0B0F17; --x-panel:#121826; --x-text:#C4CFDE; --x-sub:#66748A; --x-line:#1E2634;
-  --x-lock:#3DD68C; --x-accent:#4C9BF0; background: var(--x-bg); color: var(--x-text); border-color: var(--x-line); }
-.explorer .audit-pane__head { background: var(--x-panel); color: var(--x-sub); border-bottom: 1px solid var(--x-line); }
-.xrow { padding: 13px 16px; border-top: 1px solid var(--x-line); font-family: var(--font-mono); font-size: 12px; }
-.xrow:first-of-type { border-top: 0; }
-.xrow .xt { color: var(--x-sub); font-size: 10.5px; }
-.xrow .xhash { color: var(--x-accent); margin-top: 4px; word-break: break-all; text-decoration: none; display: block; }
-.xrow .xmeta { display: flex; gap: 14px; margin-top: 6px; color: var(--x-sub); font-size: 11px; flex-wrap: wrap; }
-.xrow .xshield { display: inline-flex; align-items: center; gap: 5px; color: var(--x-lock); font-weight: 700; }
-.xrow.empty { color: var(--x-sub); text-align: center; padding: 22px 16px; font-family: var(--font-sans); }
+/* 표 머리에 붙는 필터 묶음 */
+.filterbar { display: flex; gap: 8px; flex-wrap: wrap; }
+.seg { display: inline-flex; background: var(--p-bg2); border: 1px solid var(--p-line);
+  border-radius: 999px; padding: 2px; }
+.seg__b { border: 0; background: transparent; cursor: pointer; border-radius: 999px;
+  padding: 5px 11px; font-size: 12px; font-weight: 600; color: var(--p-sub); white-space: nowrap; }
+.seg__b:hover { color: var(--ink); }
+.seg__b.on { background: var(--p-surface); color: var(--p-primary-d);
+  box-shadow: 0 1px 2px rgba(16,24,40,.08); }
 
 .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 18px; }
 @media (max-width: 620px) { .compare { grid-template-columns: 1fr; } }

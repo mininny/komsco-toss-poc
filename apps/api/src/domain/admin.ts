@@ -130,17 +130,53 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
   );
   const nameOf = new Map(wallets.map((w) => [w.address.toLowerCase(), w.display_name]));
 
-  return entries.map((e) => ({
-    ref: e.ref,
-    kind: e.kind,
-    from: e.from,
-    fromName: e.from ? (nameOf.get(e.from.toLowerCase()) ?? null) : null,
-    to: e.to,
-    toName: e.to ? (nameOf.get(e.to.toLowerCase()) ?? null) : null,
-    amount: String(e.amount),
-    at: e.at,
-    memo: e.memo,
-  }));
+  // 같은 사건의 온체인 흔적을 붙인다. PB 감사 응답은 트랜잭션 해시를 주지 않으므로
+  // (ref는 PB 내부 식별자다) 우리가 제출하며 적어 둔 저널에서 되찾는다.
+  //
+  // 이 화면의 요점이 "감사자에게는 보이고 바깥에는 안 보인다"인데, 바깥에서 실제로
+  // 무엇이 보이는지를 링크로 열어 보여 주지 못하면 주장에 그친다.
+  const ops = await q<{
+    kind: string; from_addr: string | null; to_addr: string | null;
+    amount: string; tx_hash: string | null; created_at: string;
+  }>(
+    `SELECT kind, from_addr, to_addr, amount, tx_hash, created_at
+       FROM pb_operations
+      WHERE status='completed' AND tx_hash IS NOT NULL`,
+  );
+  const party = (e: { from: string | null; to: string | null }) =>
+    (e.from ?? e.to ?? '').toLowerCase();
+  const candidates = new Map<string, typeof ops>();
+  for (const op of ops) {
+    const key = `${op.kind}:${op.amount}:${(op.from_addr ?? op.to_addr ?? '').toLowerCase()}`;
+    (candidates.get(key) ?? candidates.set(key, []).get(key)!).push(op);
+  }
+  /** 종류·금액·당사자가 같은 것 중 시각이 가장 가까운 하나 (같은 조합이 여러 번 있을 수 있다) */
+  const txFor = (e: { kind: string; amount: bigint; from: string | null; to: string | null; at: Date }) => {
+    const list = candidates.get(`${e.kind}:${String(e.amount)}:${party(e)}`);
+    if (!list?.length) return null;
+    const target = e.at.getTime();
+    const best = list.reduce((a, b) =>
+      Math.abs(+new Date(a.created_at) - target) <= Math.abs(+new Date(b.created_at) - target) ? a : b);
+    return best.tx_hash;
+  };
+
+  return entries.map((e) => {
+    const hash = txFor(e);
+    return {
+      ref: e.ref,
+      kind: e.kind,
+      from: e.from,
+      fromName: e.from ? (nameOf.get(e.from.toLowerCase()) ?? null) : null,
+      to: e.to,
+      toName: e.to ? (nameOf.get(e.to.toLowerCase()) ?? null) : null,
+      amount: String(e.amount),
+      at: e.at,
+      memo: e.memo,
+      // 바깥에서 보이는 것. 예치·인출은 지갑 주소와 금액이 그대로 드러나고,
+      // 은닉 전송은 트랜잭션 자체는 있으나 풀 컨트랙트 호출로만 보인다.
+      tx: hash ? { hash, explorer: explorerTx(hash) } : null,
+    };
+  });
 }
 
 export async function auditReads() {

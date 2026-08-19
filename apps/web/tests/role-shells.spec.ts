@@ -82,11 +82,22 @@ const chargeEvent = [
   },
 ];
 
+/**
+ * 은닉 전송과 예치를 하나씩 — 한 줄 안에서 '감사자에게 보이는 것'과 '바깥에서
+ * 보이는 것'이 갈리는지 보려면 노출 성격이 다른 두 건이 필요하다.
+ */
 const auditEntries = [
   {
     ref: '0xsend1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
     fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
     amount: '12000', at: '2026-08-12T05:00:00.000Z', memo: null,
+    tx: { hash: '0xaaaabbbbccccddddeeee1111', explorer: 'https://explorer.example/tx/0xaaaa' },
+  },
+  {
+    ref: '0xshield1', kind: 'shield', from: '0x0000000000000000000000000000000000000011',
+    fromName: '김민수', to: null, toName: null,
+    amount: '50000', at: '2026-08-12T04:00:00.000Z', memo: null,
+    tx: { hash: '0x9999888877776666555544', explorer: 'https://explorer.example/tx/0x9999' },
   },
 ];
 
@@ -384,6 +395,42 @@ test('merchant revenue excludes refunds, and refunded rows read as struck throug
   await expect(page.locator('.krow')).toContainText('55,000원');
 });
 
+test('audit log shows the auditor view and the public view side by side, and filters', async ({ page }) => {
+  await page.goto('/admin');
+  await page.getByRole('button', { name: /운영자/ }).click();
+  await page.getByRole('button', { name: '감사 로그' }).first().click();
+
+  const send = page.locator('tbody tr', { hasText: '동네슈퍼' });
+  const shield = page.locator('tbody tr', { hasText: '50,000' });
+
+  // 한 줄 안에 두 시야가 같이 선다: 감사자에게는 당사자·금액이, 바깥에는 노출 성격이
+  await expect(send).toContainText('은닉 전송');
+  await expect(send).toContainText('김민수');
+  await expect(send).toContainText('12,000원');
+  await expect(send).toContainText('비공개');
+  await expect(shield).toContainText('예치');
+  await expect(shield).toContainText('공개');
+
+  // 트랜잭션은 실제 익스플로러로 열린다 — 예전엔 PB 내부 식별자를 해시처럼 그렸다
+  await expect(send.getByRole('link')).toHaveAttribute('href', 'https://explorer.example/tx/0xaaaa');
+  await expect(page.getByText(/pb:audit:/)).toHaveCount(0);
+
+  // 없어진 문구
+  await expect(page.getByText('감사 자체도 감사됩니다')).toHaveCount(0);
+  await expect(page.getByText(/온체인 트랜잭션이 발생하지 않습니다/)).toHaveCount(0);
+
+  // 유형 필터
+  await page.getByRole('button', { name: '예치', exact: true }).click();
+  await expect(shield).toBeVisible();
+  await expect(send).toHaveCount(0);
+
+  // 노출 필터 — 비공개만 남기면 은닉 전송만 선다
+  await page.getByRole('button', { name: '전체', exact: true }).click();
+  await page.getByRole('button', { name: '비공개', exact: true }).click();
+  await expect(send).toBeVisible();
+  await expect(shield).toHaveCount(0);
+});
+
 test('a frozen account offers the way back out', async ({ page }) => {
   freezeCalls.length = 0;
   await page.goto('/admin');
@@ -418,7 +465,8 @@ test('audit log opens for anyone who reached the admin console', async ({ page }
   await expect(page.getByLabel('감사자 아이디')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '잠그기' })).toHaveCount(0);
 
-  await expect(page.getByText('운영자 열람 · 중앙원장 평문')).toBeVisible();
+  // 문이 열렸다는 증거는 평문 당사자가 보이는 것이다
+  await expect(page.getByRole('heading', { name: '거래 열람' })).toBeVisible();
   await expect(page.getByText('동네슈퍼')).toBeVisible();
 });
 

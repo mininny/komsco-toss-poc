@@ -704,16 +704,37 @@ const VOLUME_LABEL: Record<string, string> = {
 
 // ─── 감사 로그 ─────────────────────────────────────────────────────
 
+const AUDIT_KIND: Record<string, string> = {
+  shield: '예치',
+  send: '은닉 전송',
+  unshield: '인출',
+};
+
+/** 바깥(블록 익스플로러)에서 그 사건이 어떻게 보이는지 */
+const PUBLIC_VIEW: Record<
+  string,
+  { tone: 'on' | 'warn'; label: string; detail: string }
+> = {
+  shield: { tone: 'warn', label: '공개', detail: '지갑 → 풀 · 주소와 금액이 그대로 보입니다' },
+  unshield: { tone: 'warn', label: '공개', detail: '풀 → 지갑 · 주소와 금액이 그대로 보입니다' },
+  send: { tone: 'on', label: '비공개', detail: '풀 컨트랙트 호출만 보이고 당사자·금액은 가려집니다' },
+};
+
 /**
  * 감사 로그 — 운영자 콘솔에 들어온 사람이면 연다.
  *
- * 예전에는 여기에 감사자 계정 문이 하나 더 있었다. 데모 계정 자체가 이미
- * 화이트리스트라 두 번째 문이 걸러 내는 사람이 없었고, 시연 중에 비밀번호를
- * 한 번 더 대는 마찰만 남았다. 대신 누가 언제 무엇을 열람했는지는 그대로
- * 남긴다 — 열람 증적은 온체인에도 기록된다(오른쪽 '열람 증적' 칸).
+ * 한 사건을 한 줄에 두고, 감사자에게 보이는 것과 바깥에 보이는 것을 나란히 세운다.
+ * 예전에는 두 칸으로 나뉘어 있어 같은 사건을 눈으로 짝지어야 했고, 오른쪽 칸은
+ * 트랜잭션 해시 자리에 PB 내부 식별자(pb:audit:…)를 해시처럼 그리고 있었다.
+ *
+ * '은닉 전송은 온체인 트랜잭션이 없다'는 설명도 걷어냈다. Mock에서는 사실이지만
+ * PB에서는 릴레이어가 풀 컨트랙트를 실제로 호출한다 — 없는 것은 트랜잭션이 아니라
+ * 그 안에 담긴 당사자와 금액이다. 링크를 열어 직접 확인할 수 있게 했다.
  */
 function Audit({ push }: any) {
   const [target, setTarget] = useState('');
+  const [kind, setKind] = useState('all');
+  const [exposure, setExposure] = useState('all');
   const entries = usePoll<any[]>(
     () => api(`/admin/audit${target ? `?target=${target}` : ''}`),
     0,
@@ -721,8 +742,18 @@ function Audit({ push }: any) {
   );
   const reads = usePoll<any[]>(() => api('/admin/audit/reads'), 0, []);
   const all = entries.data ?? [];
-  // 온체인에 흔적이 남는 것은 예치·인출뿐이다. 결제(send)는 풀 안에서 끝난다.
-  const onchain = all.filter((e) => e.kind !== 'send');
+
+  const rows = useMemo(
+    () =>
+      all.filter((e) => {
+        if (kind !== 'all' && e.kind !== kind) return false;
+        if (exposure === 'public') return e.kind !== 'send';
+        if (exposure === 'private') return e.kind === 'send';
+        return true;
+      }),
+    [all, kind, exposure],
+  );
+  const hidden = all.filter((e) => e.kind === 'send').length;
 
   return (
     <section className="cpage">
@@ -749,60 +780,92 @@ function Audit({ push }: any) {
         </div>
       </div>
 
-      <div className="audit-split">
-        <div className="audit-pane op">
-          <div className="audit-pane__head">
-            <Ic n="eye" className="ic sm" />
-            운영자 열람 · 중앙원장 평문
+      <Panel
+        title="거래 열람"
+        note={`은닉 전송 ${hidden}건은 감사자에게만 평문으로 보입니다. 바깥에서는 같은 트랜잭션이 풀 컨트랙트 호출로만 보입니다.`}
+        right={
+          <div className="filterbar">
+            <Seg
+              value={kind}
+              onChange={setKind}
+              options={[
+                { v: 'all', label: '전체' },
+                { v: 'shield', label: '예치' },
+                { v: 'send', label: '은닉 전송' },
+                { v: 'unshield', label: '인출' },
+              ]}
+            />
+            <Seg
+              value={exposure}
+              onChange={setExposure}
+              options={[
+                { v: 'all', label: '노출 전체' },
+                { v: 'public', label: '공개' },
+                { v: 'private', label: '비공개' },
+              ]}
+            />
           </div>
-          {all.slice(0, 40).map((e) => (
-            <div key={e.ref} className="arow">
-              <span className="amt">{won(e.amount)}</span>
-              <div className="t">{new Date(e.at).toLocaleString('ko-KR')}</div>
-              <div className="flow">
-                <span className="pill info">
-                  {e.kind === 'send' ? '은닉 전송' : e.kind === 'shield' ? '예치' : '인출'}
-                </span>
-                <span>{e.fromName ?? shortAddr(e.from)}</span>
-                <Ic n="chevron" className="ic sm" />
-                <span>{e.toName ?? shortAddr(e.to)}</span>
-              </div>
-            </div>
-          ))}
-          {!all.length && <div className="arow empty">기록이 없습니다</div>}
+        }
+      >
+        <div className="tablescroll">
+          <table className="ctable audit-table">
+            <thead>
+              <tr>
+                <th>시각</th>
+                <th>유형</th>
+                <th>당사자 — 감사자에게 보이는 것</th>
+                <th className="tnum">금액</th>
+                <th>바깥에서 보이는 것</th>
+                <th>트랜잭션</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, 100).map((e) => {
+                const pub = PUBLIC_VIEW[e.kind] ?? PUBLIC_VIEW.send!;
+                return (
+                  <tr key={e.ref}>
+                    <td className="cnote nowrap">{stamp(e.at)}</td>
+                    <td>
+                      <Pill tone="info">{AUDIT_KIND[e.kind] ?? e.kind}</Pill>
+                    </td>
+                    <td>
+                      <span className="flowcell">
+                        <span>{e.fromName ?? shortAddr(e.from) ?? '—'}</span>
+                        <Ic n="chevron" className="ic sm" />
+                        <span>{e.toName ?? shortAddr(e.to) ?? '—'}</span>
+                      </span>
+                    </td>
+                    <td className="tnum">{won(e.amount)}</td>
+                    <td>
+                      <Pill tone={pub.tone}>{pub.label}</Pill>
+                      <span className="cnote"> {pub.detail}</span>
+                    </td>
+                    <td className="mono nowrap">
+                      {e.tx ? (
+                        <ExplorerLink href={e.tx.explorer}>{shortAddr(e.tx.hash)}</ExplorerLink>
+                      ) : (
+                        <span className="cnote">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!rows.length && (
+                <tr>
+                  <td colSpan={6} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
+                    조건에 맞는 기록이 없습니다
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
-
-        <div className="audit-pane explorer">
-          <div className="audit-pane__head">
-            <Ic n="blocks" className="ic sm" />
-            블록 익스플로러 · 외부 관찰자
-          </div>
-          {onchain.slice(0, 40).map((e) => (
-            <div key={e.ref} className="xrow">
-              <div className="xt">{new Date(e.at).toLocaleString('ko-KR')}</div>
-              <div className="xhash">{e.ref}</div>
-              <div className="xmeta">
-                <span>{e.kind === 'shield' ? 'pool ← 예치' : 'pool → 인출'}</span>
-                <span>{won(e.amount)}</span>
-              </div>
-            </div>
-          ))}
-          <div className="xrow">
-            <div className="xshield">
-              <Ic n="shield" className="ic sm" />
-              결제 {all.length - onchain.length}건은 조회되지 않음
-            </div>
-            <div className="xmeta">
-              <span>풀 내부 전송이라 온체인 트랜잭션이 발생하지 않습니다</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      </Panel>
 
       <div style={{ marginTop: 16 }}>
         <Panel
-          title="열람 이력 — 감사 자체도 감사됩니다"
-          note="PB 프로파일에서는 감사자 서명으로 AuditGateway를 조회하고 열람 증적을 온체인에 남깁니다. 백엔드 로그는 시연용 조회 이력을 함께 보존합니다 (spec §7.5)."
+          title="열람 이력"
+          note="누가 언제 무엇을 열어 봤는지 남습니다. PB 프로파일에서는 AuditGateway가 열람 증적을 온체인에도 기록합니다."
         >
           <div className="tablescroll">
             <table className="ctable">
@@ -818,7 +881,7 @@ function Audit({ push }: any) {
                   <tr key={r.id}>
                     <td className="mono">{shortAddr(r.auditor)}</td>
                     <td className="mono">{r.target ? shortAddr(r.target) : '전체'}</td>
-                    <td className="cnote">{new Date(r.created_at).toLocaleString('ko-KR')}</td>
+                    <td className="cnote nowrap">{stamp(r.created_at)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -827,6 +890,32 @@ function Audit({ push }: any) {
         </Panel>
       </div>
     </section>
+  );
+}
+
+/** 표 위에 붙는 작은 세그먼트 필터 */
+function Seg({
+  value,
+  onChange,
+  options,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: { v: string; label: string }[];
+}) {
+  return (
+    <div className="seg" role="group">
+      {options.map((o) => (
+        <button
+          key={o.v}
+          className={`seg__b ${value === o.v ? 'on' : ''}`}
+          aria-pressed={value === o.v}
+          onClick={() => onChange(o.v)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }
 
