@@ -42,22 +42,6 @@ const todayAt = (hour: number) => {
   return d.toISOString();
 };
 
-/** 대시보드의 계정 현황이 읽는 스냅샷 */
-const adminSnapshot = [
-  {
-    id: 'user-1', role: 'user', name: '김민수',
-    gov: '0x0000000000000000000000000000000000000011', explorerGov: null,
-    mkrwPersonal: '0', mkrwGov: '0', openLct: '0', shieldedLct: '0',
-    frozen: true, kycValid: true, merchantStatus: null,
-  },
-  {
-    id: 'user-2', role: 'user', name: '이서연',
-    gov: '0x0000000000000000000000000000000000000012', explorerGov: null,
-    mkrwPersonal: '0', mkrwGov: '0', openLct: '0', shieldedLct: '0',
-    frozen: false, kycValid: true, merchantStatus: null,
-  },
-];
-
 /** 콘솔이 스스로 어느 페르소나로 들어갔는지 확인한다 */
 const loginCalls: string[] = [];
 
@@ -175,10 +159,6 @@ async function mockPublicApi(page: Page) {
           subsidy: { available: '0', pulledTotal: '0' }, volume: {}, latency: {}, gas: [],
         },
       });
-      return;
-    }
-    if (path.endsWith('/admin/snapshot')) {
-      await route.fulfill({ json: adminSnapshot });
       return;
     }
     if (path.endsWith('/merchant/summary')) {
@@ -495,20 +475,18 @@ test('admin console signs itself in — there is no second door', async ({ page 
   expect(await page.evaluate(() => localStorage.getItem('chak.gate.token'))).toBeNull();
 });
 
-test('audit log shows the auditor view and the public view side by side, and filters', async ({ page }) => {
+test('audit log shows the auditor plaintext and filters by kind and exposure', async ({ page }) => {
   await page.goto('/admin');
   await page.getByRole('button', { name: '감사 로그' }).first().click();
 
   const send = page.locator('tbody tr', { hasText: '동네슈퍼' });
   const shield = page.locator('tbody tr', { hasText: '50,000' });
 
-  // 한 줄 안에 두 시야가 같이 선다: 감사자에게는 당사자·금액이, 바깥에는 노출 성격이
+  // 감사자에게는 당사자와 금액이 평문으로 선다
   await expect(send).toContainText('은닉 전송');
   await expect(send).toContainText('김민수');
   await expect(send).toContainText('12,000원');
-  await expect(send).toContainText('비공개');
   await expect(shield).toContainText('예치');
-  await expect(shield).toContainText('공개');
 
   // 트랜잭션은 실제 익스플로러로 열린다 — 예전엔 PB 내부 식별자를 해시처럼 그렸다
   await expect(send.getByRole('link')).toHaveAttribute('href', 'https://explorer.example/tx/0xaaaa');
@@ -517,15 +495,18 @@ test('audit log shows the auditor view and the public view side by side, and fil
   // 없어진 문구
   await expect(page.getByText('감사 자체도 감사됩니다')).toHaveCount(0);
   await expect(page.getByText(/온체인 트랜잭션이 발생하지 않습니다/)).toHaveCount(0);
+  await expect(page.getByText('바깥에서 보이는 것')).toHaveCount(0);
 
-  // 거스름 노트는 결제로 세지 않는다 — 은닉 전송은 1건이어야 한다
-  await expect(page.getByText(/은닉 전송 1건은 감사자에게만/)).toBeVisible();
-  await expect(page.getByText(/거스름 1건은 노트를 쪼갠 흔적/)).toBeVisible();
-  // 긴 설명 칸은 걷어냈다 — 유형과 공개 여부만 낱말로 남는다
+  // 노출은 칸에서 빼고 거르는 축으로만 남겼다 — 줄마다 붙던 알약도, 표 위의 긴
+  // 설명도 유형만 보면 이미 아는 값을 되풀이하고 있었다
+  await expect(page.getByText(/은닉 전송 \d+건은 감사자에게만/)).toHaveCount(0);
+  await expect(page.getByText(/노트를 쪼갠 흔적/)).toHaveCount(0);
+  await expect(send.getByText('비공개')).toHaveCount(0);
+  await expect(shield.getByText('공개')).toHaveCount(0);
+
+  // 거스름 노트는 결제가 아니다 — 유형으로 갈라 세운다
   const change = page.locator('tbody tr', { hasText: '38,000' });
   await expect(change).toContainText('거스름');
-  await expect(change).toContainText('비공개');
-  await expect(page.getByText('바깥에서 보이는 것')).toHaveCount(0);
 
   // 유형 필터
   await page.getByRole('button', { name: '예치', exact: true }).click();
@@ -545,8 +526,9 @@ test('the transaction table lives only in the audit log now, and folds the raw v
 
   // 같은 사건을 두 화면이 각자 그리던 표는 하나로 합쳤다
   await expect(page.getByRole('heading', { name: '시스템 이벤트 이력' })).toHaveCount(0);
-  // 대시보드에 남는 표는 활동 내역과 계정 현황뿐이다
-  await expect(page.locator('.cpage .ctable')).toHaveCount(2);
+  // 대시보드에 남는 표는 활동 내역 하나뿐이다 (계정 현황도 걷어냈다)
+  await expect(page.getByRole('heading', { name: '계정 현황' })).toHaveCount(0);
+  await expect(page.locator('.cpage .ctable')).toHaveCount(1);
 
   await page.getByRole('button', { name: '감사 로그' }).first().click();
   const send = page.locator('tbody tr', { hasText: '동네슈퍼' }).first();

@@ -4,7 +4,7 @@ import {
   api, embedded, getToken, pinnedRole,
   GATE_EXPIRED_EVENT, signOutDemo,
   useAutoSession, usePoll, useSSE, useToasts,
-  won, num, shortAddr, hhmm, type NavItem, type Persona,
+  won, num, shortAddr, type NavItem,
 } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
@@ -36,7 +36,6 @@ export function AdminApp() {
   const { toasts, push, dismiss } = useToasts();
 
   const metrics = usePoll<any>(() => api('/admin/metrics'), 3000, [me?.id]);
-  const snapshot = usePoll<any[]>(() => api('/admin/snapshot'), 5000, [me?.id]);
   // 피드는 게이지를 새로 읽는 신호로만 쓴다. 거래 목록은 감사 로그 화면이 스스로
   // 읽으므로(그것도 열람 증적이 남는 일이다) 여기서 쌓아 둘 이유가 없다.
   useSSE('/admin/feed', () => void metrics.refresh(), !!me && !!getToken());
@@ -88,20 +87,7 @@ export function AdminApp() {
 
   return shell(
     <>
-      {/* usePoll은 실패해도 직전 값을 들고 있다. 알리지 않으면 낡은 표를 지금
-          상태로 착각하게 되므로, 새로 읽지 못하고 있다는 사실을 먼저 말한다.
-          한 번도 읽지 못했을 때는 말하지 않는다 — 자동 로그인이 끝나기 전의 첫
-          폴링은 권한이 없어 반드시 실패하고, 그 실패는 사용자가 할 일이 없다 */}
-      {snapshot.data && snapshot.error && (
-        <div className="banner warn" style={{ margin: '0 0 16px' }}>
-          <Ic n="warn" className="ic sm" />
-          <p>
-            계정 현황을 새로 읽지 못했습니다 — 아래 표는 마지막으로 읽은 값입니다.
-            <span className="cnote"> ({snapshot.error.message})</span>
-          </p>
-        </div>
-      )}
-      {tab === 'dash' && <Dash m={m} snapshot={snapshot.data ?? []} />}
+      {tab === 'dash' && <Dash m={m} />}
       {tab === 'logs' && <LiveLogs enabled={tab === 'logs'} />}
       {tab === 'audit' && <Audit push={push} />}
       {tab === 'report' && <Report />}
@@ -403,7 +389,7 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
 }
 
 // ─── 게이지 ────────────────────────────────────────────────────────
-function Dash({ m, snapshot }: any) {
+function Dash({ m }: any) {
   if (!m) return <div className="cnote">불러오는 중…</div>;
 
   return (
@@ -441,51 +427,9 @@ function Dash({ m, snapshot }: any) {
           </table>
         </div>
       </Panel>
-
-      <Panel title="계정 현황" flush>
-        <div className="tablescroll">
-          <table className="ctable">
-            <thead>
-              <tr>
-                <th>역할</th>
-                <th>이름</th>
-                <th>지갑</th>
-                <th className="tnum">지갑 (상품권)</th>
-                <th className="tnum">정산 (원화 스테이블코인)</th>
-                <th className="tnum">지갑 (원화 스테이블코인)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {snapshot.map((s: any) => (
-                <tr key={s.id}>
-                  <td>
-                    <span className="badge">{ROLE_LABEL[s.role] ?? s.role}</span>
-                  </td>
-                  <td>{s.name}</td>
-                  <td className="mono">
-                    <ExplorerLink href={s.explorerGov}>{shortAddr(s.gov)}</ExplorerLink>
-                  </td>
-                  <td className="tnum">{amt(s.shieldedLct)}</td>
-                  <td className="tnum">{num(s.mkrwGov)}</td>
-                  <td className="tnum">{num(s.mkrwPersonal)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
     </section>
   );
 }
-
-/** 읽지 못한 값은 0이 아니라 '모름'이다 — 0으로 그리면 잔액이 비었다고 읽힌다 */
-const amt = (v: string | null | undefined) => (v == null ? '—' : num(v));
-
-const ROLE_LABEL: Record<string, string> = {
-  user: '사용자',
-  merchant: '가맹점',
-  admin: '운영자',
-};
 
 const VOLUME_LABEL: Record<string, string> = {
   charges: '충전 완료',
@@ -518,31 +462,20 @@ const isChange = (e: any) =>
   e.kind === 'send' && e.from && e.to && e.from.toLowerCase() === e.to.toLowerCase();
 const kindOf = (e: any) => (isChange(e) ? 'change' : e.kind);
 
-/** 바깥(블록 익스플로러)에서 그 사건이 어떻게 보이는지 */
-/**
- * 바깥에서 그 사건이 보이는가.
- *
- * 예치·인출은 풀을 드나드는 실제 토큰 이동이라 주소와 금액이 그대로 남고,
- * 은닉 전송과 거스름은 풀 컨트랙트 호출로만 보인다. 설명을 길게 붙였던 칸은
- * 걷어내고 한 낱말만 남겼다 — 표에서 눈이 머무는 곳은 유형과 금액이다.
- */
-const PUBLIC_VIEW: Record<string, { tone: 'on' | 'warn'; label: string }> = {
-  shield: { tone: 'warn', label: '공개' },
-  unshield: { tone: 'warn', label: '공개' },
-  send: { tone: 'on', label: '비공개' },
-  change: { tone: 'on', label: '비공개' },
-};
-
 /**
  * 감사 로그 — 운영자 콘솔에 들어온 사람이면 연다.
  *
- * 한 사건을 한 줄에 두고, 감사자에게 보이는 것과 바깥에 보이는 것을 나란히 세운다.
- * 예전에는 두 칸으로 나뉘어 있어 같은 사건을 눈으로 짝지어야 했고, 오른쪽 칸은
- * 트랜잭션 해시 자리에 PB 내부 식별자(pb:audit:…)를 해시처럼 그리고 있었다.
+ * 한 사건이 한 줄이다. 예전에는 감사자 시야와 바깥 시야가 두 칸으로 나뉘어 있어
+ * 같은 사건을 눈으로 짝지어야 했고, 오른쪽 칸은 트랜잭션 해시 자리에 PB 내부
+ * 식별자(pb:audit:…)를 해시처럼 그리고 있었다.
  *
  * '은닉 전송은 온체인 트랜잭션이 없다'는 설명도 걷어냈다. Mock에서는 사실이지만
  * PB에서는 릴레이어가 풀 컨트랙트를 실제로 호출한다 — 없는 것은 트랜잭션이 아니라
  * 그 안에 담긴 당사자와 금액이다. 링크를 열어 직접 확인할 수 있게 했다.
+ *
+ * 공개·비공개는 칸에서 빼고 거르는 축으로만 남겼다. 줄마다 붙어 있던 알약은 유형만
+ * 보면 이미 아는 값을 되풀이했고(예치·인출은 공개, 은닉 전송은 비공개), 표 위의
+ * 긴 설명도 마찬가지였다 — 궁금하면 필터로 갈라 보면 된다.
  *
  * 대시보드에 따로 서 있던 '시스템 이벤트 이력'은 이 표와 같은 사건을 다른 각도로
  * 한 번 더 그리고 있었다. 표는 여기 하나만 두고, 그 표가 가지고 있던 것 — 쪽
@@ -586,10 +519,6 @@ function Audit({ push }: any) {
       }),
     [all, kind, exposure],
   );
-  // 결제 건수에는 거스름을 넣지 않는다 — 그것이 애초에 부풀던 자리다
-  const hidden = all.filter((e) => e.kind === 'send' && !isChange(e)).length;
-  const changes = all.filter(isChange).length;
-
   // 거르고 나면 쪽수가 줄어든다. 3쪽에 서 있다가 한 쪽짜리 결과를 만나면 빈 화면이
   // 되므로, 그릴 때마다 있는 쪽 안으로 접어 넣는다
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -641,10 +570,6 @@ function Audit({ push }: any) {
 
       <Panel
         title="거래 열람"
-        note={
-          `은닉 전송 ${hidden}건은 감사자에게만 평문으로 보입니다. 바깥에서는 같은 트랜잭션이 풀 컨트랙트 호출로만 보입니다.`
-          + (changes ? ` 거스름 ${changes}건은 노트를 쪼갠 흔적이라 결제가 아닙니다.` : '')
-        }
         right={
           <div className="filterbar">
             <Seg
@@ -686,14 +611,12 @@ function Audit({ push }: any) {
                 <th>유형</th>
                 <th>당사자</th>
                 <th className="tnum">금액</th>
-                <th>노출</th>
                 <th>트랜잭션</th>
               </tr>
             </thead>
             <tbody>
               {shown.map((e) => {
                 const k = kindOf(e);
-                const pub = PUBLIC_VIEW[k] ?? PUBLIC_VIEW.send!;
                 const expanded = open.has(e.ref);
                 return (
                   <Fragment key={e.ref}>
@@ -726,11 +649,6 @@ function Audit({ push }: any) {
                         </span>
                       </td>
                       <td className="tnum">{won(e.amount)}</td>
-                      {/* 공개 여부는 이 화면의 질문이므로 한 낱말로만 세운다
-                          (필터 축과 같은 값이다) */}
-                      <td className="nowrap">
-                        <Pill tone={pub.tone}>{pub.label}</Pill>
-                      </td>
                       <td className="mono nowrap">
                         {e.tx ? (
                           <ExplorerLink href={e.tx.explorer}>{shortAddr(e.tx.hash)}</ExplorerLink>
@@ -753,7 +671,7 @@ function Audit({ push }: any) {
               })}
               {!rows.length && (
                 <tr>
-                  <td colSpan={7} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
+                  <td colSpan={6} className="cnote" style={{ textAlign: 'center', padding: 22 }}>
                     조건에 맞는 기록이 없습니다
                   </td>
                 </tr>
@@ -836,7 +754,7 @@ function Detail({
     <tr className="substep">
       <td className="expcell" />
       <td className="cnote nowrap">{k}</td>
-      <td colSpan={5} className={plain ? 'cnote' : 'mono cnote'}>
+      <td colSpan={4} className={plain ? 'cnote' : 'mono cnote'}>
         {v ?? '—'}
         {name ? <span className="cnote"> · {name}</span> : null}
       </td>
