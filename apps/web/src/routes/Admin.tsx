@@ -728,8 +728,15 @@ const PUBLIC_VIEW: Record<
   string,
   { tone: 'on' | 'warn'; label: string; detail: string }
 > = {
-  shield: { tone: 'warn', label: '공개', detail: '지갑 → 풀 · 주소와 금액이 그대로 보입니다' },
-  unshield: { tone: 'warn', label: '공개', detail: '풀 → 지갑 · 주소와 금액이 그대로 보입니다' },
+  // 링크는 셋 다 릴레이어가 풀에 낸 트랜잭션이다. 예치만 설명이 한 겹 더 필요하다:
+  // 그 트랜잭션에는 릴레이어만 찍히고, 예치자는 직전 블록의 '지갑 → 릴레이어'
+  // 전송에서 같은 금액으로 드러난다. '지갑 → 풀'이라고 적으면 링크를 열었을 때
+  // 기대한 주소가 없어 설명과 화면이 어긋난다.
+  shield: {
+    tone: 'warn', label: '공개',
+    detail: '릴레이어 → 풀 · 금액이 공개되고, 직전 전송으로 예치자까지 이어집니다',
+  },
+  unshield: { tone: 'warn', label: '공개', detail: '풀 → 지갑 · 받는 주소와 금액이 그대로 보입니다' },
   send: { tone: 'on', label: '비공개', detail: '풀 컨트랙트 호출만 보이고 당사자·금액은 가려집니다' },
   change: { tone: 'on', label: '비공개', detail: '풀 내부에서 노트를 쪼갠 흔적입니다 — 결제가 아닙니다' },
 };
