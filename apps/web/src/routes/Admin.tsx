@@ -129,6 +129,13 @@ export function AdminApp() {
  */
 const PAGE_SIZE = 25;
 
+/** 풀 트랜잭션의 종류 — 우리 큐가 낸 것과 구분해 적는다 */
+const POOL_TX: Record<string, string> = {
+  shield: '예치',
+  send: '은닉 전송',
+  unshield: '인출',
+};
+
 const stamp = (at: string) =>
   new Date(at).toLocaleString('ko-KR', {
     month: '2-digit', day: '2-digit',
@@ -242,10 +249,15 @@ function EventTable() {
                     <td className="tnum" style={{ textAlign: 'right' }}>{e.amount ? won(e.amount) : '-'}</td>
                     <td className="txcell">
                       {e.tx ? (
-                        <ExplorerLink href={e.tx.explorer}>
-                          {shortAddr(e.tx.hash)}
-                          {e.tx.blockNumber ? <span className="cnote"> · #{e.tx.blockNumber}</span> : null}
-                        </ExplorerLink>
+                        <>
+                          <ExplorerLink href={e.tx.explorer}>
+                            {shortAddr(e.tx.hash)}
+                            {e.tx.blockNumber ? <span className="cnote"> · #{e.tx.blockNumber}</span> : null}
+                          </ExplorerLink>
+                          {/* 우리 큐가 낸 것과 PB가 풀에 낸 것은 성격이 다르다.
+                              후자는 열어도 당사자·금액이 보이지 않으므로 미리 알린다 */}
+                          {e.tx.pool && <span className="cnote"> · 풀 {POOL_TX[e.tx.pool] ?? e.tx.pool}</span>}
+                        </>
                       ) : (
                         <span className="cnote">—</span>
                       )}

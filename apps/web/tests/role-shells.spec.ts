@@ -61,6 +61,9 @@ const adminSnapshot = [
 /** 동결 호출을 받아 적어 두고, 버튼이 정확히 무엇을 보냈는지 확인한다 */
 const freezeCalls: any[] = [];
 
+/** 콘솔이 스스로 어느 페르소나로 들어갔는지 확인한다 */
+const loginCalls: string[] = [];
+
 const GATE_TOKEN = 'test-gate-token';
 
 /** 충전 한 건 = 상태 전이 네 번. 표에서는 한 줄로 접혀야 한다 */
@@ -81,6 +84,24 @@ const chargeEvent = [
       { at: at('07:04:03'), from: 'chain_submitted', to: 'chain_confirmed', tx: chargeTx },
       { at: at('07:04:03'), from: 'chain_confirmed', to: 'shield_submitted', tx: null },
       { at: at('07:04:13'), from: 'shield_submitted', to: 'completed', tx: null },
+    ],
+  },
+  {
+    // 결제는 우리 큐를 거치지 않는다 — 온체인 흔적이 PB의 풀 트랜잭션뿐이다.
+    // 예전에는 이 줄의 트랜잭션 칸이 비어 있었다.
+    id: 'payments:p1', entity: 'payments', entityId: 'p1',
+    at: at('07:09:43'), startedAt: at('07:09:40'),
+    from: 'created', to: 'completed', steps: 2,
+    actor: '김민수', party: '동네슈퍼', amount: '20000', failureCode: null,
+    tx: {
+      hash: '0x3011cd3159d7ce501dfa64816b06cd5126583e7f',
+      blockNumber: null, gasUsed: null,
+      explorer: 'https://explorer.example/tx/0x3011cd', pool: 'send',
+    },
+    txCount: 1,
+    timeline: [
+      { at: at('07:09:40'), from: 'created', to: 'pb_submitted', tx: null },
+      { at: at('07:09:43'), from: 'pb_submitted', to: 'completed', tx: null },
     ],
   },
 ];
@@ -170,6 +191,7 @@ async function mockPublicApi(page: Page) {
     }
     if (path.endsWith('/auth/login')) {
       const { personaId } = route.request().postDataJSON();
+      loginCalls.push(personaId);
       signedIn = personas.find((p) => p.id === personaId || p.slug === personaId) ?? personas[2]!;
       await route.fulfill({
         json: {
@@ -210,7 +232,7 @@ async function mockPublicApi(page: Page) {
     if (path.endsWith('/admin/events')) {
       await route.fulfill({
         json: chargeEvent,
-        headers: { 'x-total-count': '1', 'access-control-expose-headers': 'x-total-count' },
+        headers: { 'x-total-count': '2', 'access-control-expose-headers': 'x-total-count' },
       });
       return;
     }
@@ -282,7 +304,7 @@ test('every route stays behind the demo gate until a whitelisted account signs i
 
   await page.getByLabel('비밀번호').fill('demo-password');
   await page.getByRole('button', { name: '로그인' }).click();
-  await expect(page.getByRole('heading', { name: '운영자 콘솔' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '대시보드' })).toBeVisible();
 });
 
 test('landing offers the three roles without operational chrome', async ({ page }) => {
@@ -363,8 +385,10 @@ test('user, merchant, and admin routes render their correct persona boundary', a
   await expect(page.getByRole('tablist', { name: '화면 전환' })).toHaveCount(0);
 
   await page.goto('/admin');
-  await expect(page.getByRole('heading', { name: '운영자 콘솔' })).toBeVisible();
-  await expect(page.getByText('운영자', { exact: true })).toBeVisible();
+  // 운영자 페르소나는 하나뿐이라 고르는 화면 없이 바로 열린다
+  await expect(page.getByRole('heading', { name: '대시보드' })).toBeVisible();
+  await expect(page.locator('.login')).toHaveCount(0);
+  await expect(page.getByText('동네슈퍼', { exact: true })).toHaveCount(0);
   await expect(page.locator('.console-viewport')).toBeVisible();
   await expect(page.locator('.browser, .browser__bar, .topbar')).toHaveCount(0);
   await expect(page.getByRole('tablist', { name: '화면 전환' })).toHaveCount(0);
@@ -477,9 +501,26 @@ test('taking a payment starts at the amount-free stand QR', async ({ page }) => 
   await expect(page.getByText('결제금액 20,000원')).toBeVisible();
 });
 
+test('admin console signs itself in — there is no second door', async ({ page }) => {
+  loginCalls.length = 0;
+  await page.goto('/admin');
+
+  // 게이트를 이미 지난 사람에게 페르소나를 한 번 더 묻지 않는다
+  await expect(page.getByRole('heading', { name: '대시보드' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '운영자 콘솔' })).toHaveCount(0);
+  await expect(page.locator('.login')).toHaveCount(0);
+
+  // 시드가 만든 운영자 하나로 스스로 들어갔다 (scripts/seed.ts의 slug)
+  expect(loginCalls).toEqual(['admin']);
+
+  // 고를 것이 없으므로 여기서 로그아웃은 데모에서 나가는 것을 뜻한다
+  await page.getByRole('button', { name: '로그아웃' }).first().click();
+  await expect(page.getByRole('heading', { name: '로그인', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('chak.gate.token'))).toBeNull();
+});
+
 test('audit log shows the auditor view and the public view side by side, and filters', async ({ page }) => {
   await page.goto('/admin');
-  await page.getByRole('button', { name: /운영자/ }).click();
   await page.getByRole('button', { name: '감사 로그' }).first().click();
 
   const send = page.locator('tbody tr', { hasText: '동네슈퍼' });
@@ -520,10 +561,27 @@ test('audit log shows the auditor view and the public view side by side, and fil
   await expect(shield).toHaveCount(0);
 });
 
+test('event history links pool transactions for payments, not just our own queue', async ({ page }) => {
+  await page.goto('/admin');
+  await expect(page.getByRole('heading', { name: '대시보드' })).toBeVisible();
+
+  const charge = page.locator('tbody tr', { hasText: '충전' }).first();
+  const payment = page.locator('tbody tr', { hasText: '동네슈퍼' }).first();
+
+  // 우리 큐가 낸 것은 해시와 블록 번호를 함께 세운다
+  // (이 픽스처는 explorer=null이라 링크가 아니라 글자로만 선다)
+  await expect(charge).toContainText('#2188864');
+
+  // 결제는 PB가 풀에 낸 트랜잭션이라 링크는 있되 '풀' 표시가 붙는다
+  const link = payment.getByRole('link');
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', 'https://explorer.example/tx/0x3011cd');
+  await expect(payment).toContainText('풀 은닉 전송');
+});
+
 test('a frozen account offers the way back out', async ({ page }) => {
   freezeCalls.length = 0;
   await page.goto('/admin');
-  await page.getByRole('button', { name: /운영자/ }).click();
   await page.getByRole('button', { name: '회원 · 가맹점' }).first().click();
 
   const frozen = page.locator('tr', { hasText: '김민수' }).last();
@@ -546,7 +604,6 @@ test('a frozen account offers the way back out', async ({ page }) => {
 
 test('audit log opens for anyone who reached the admin console', async ({ page }) => {
   await page.goto('/admin');
-  await page.getByRole('button', { name: /운영자/ }).click();
   await page.getByRole('button', { name: '감사 로그' }).first().click();
 
   // 두 번째 문은 없앴다 — 데모 계정 자체가 화이트리스트이므로 운영자로 들어왔으면 읽는다
@@ -576,7 +633,6 @@ test('admin exposes a dedicated readable Korean live backend log page', async ({
   });
 
   await page.goto('/admin');
-  await page.getByRole('button', { name: /운영자/ }).click();
   await expect(page.getByRole('heading', { name: '대시보드' })).toBeVisible();
   await page.getByRole('button', { name: '실시간 로그' }).first().click();
 
@@ -590,15 +646,15 @@ test('admin exposes a dedicated readable Korean live backend log page', async ({
 
 test('event history folds one charge into a single row that expands to its transitions', async ({ page }) => {
   await page.goto('/admin');
-  await page.getByRole('button', { name: /운영자/ }).click();
 
   const panel = page.locator('.panel', {
     has: page.getByRole('heading', { name: '시스템 이벤트 이력' }),
   });
 
-  // 전이는 네 번이지만 줄은 하나다 — 운영자가 보는 단위는 '전이'가 아니라 '건'
-  await expect(panel.locator('tbody tr')).toHaveCount(1);
-  await expect(panel.getByText('생성됨 → 완료')).toBeVisible();
+  // 전이는 네 번이지만 충전은 한 줄이다 — 운영자가 보는 단위는 '전이'가 아니라 '건'
+  // (픽스처에는 충전 1건 + 결제 1건이 있다)
+  await expect(panel.locator('tbody tr')).toHaveCount(2);
+  await expect(panel.getByText('생성됨 → 완료').first()).toBeVisible();
   await expect(panel.getByText('체인 제출됨 → 체인 확정')).toHaveCount(0);
 
   // 펼치면 접혀 있던 전이가 하나도 빠짐없이 나온다 (감사 기록은 잃지 않는다)

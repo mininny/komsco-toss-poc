@@ -488,7 +488,8 @@ export async function eventHistory(limit = 25, offset = 0) {
             COALESCE(cu.display_name, pu.display_name, rm.display_name, wm.display_name, xu.display_name) AS actor_name,
             -- 상대가 있는 흐름(결제·취소)만 채워진다
             COALESCE(pm.display_name, xm.display_name) AS party_name,
-            COALESCE(c.gross_amount, p.amount, r.amount, w.amount, x.amount)::text AS amount
+            COALESCE(c.gross_amount, p.amount, r.amount, w.amount, x.amount)::text AS amount,
+            pbop.tx_hash AS pb_tx_hash, pbop.kind AS pb_tx_kind
        FROM grouped g
        LEFT JOIN charges c          ON g.entity_type = 'charges'         AND c.id = g.entity_id
        LEFT JOIN actors  cu         ON cu.id = c.actor_id
@@ -502,6 +503,25 @@ export async function eventHistory(limit = 25, offset = 0) {
        LEFT JOIN cancel_requests x  ON g.entity_type = 'cancel_requests' AND x.id = g.entity_id
        LEFT JOIN actors  xu         ON xu.id = x.user_id
        LEFT JOIN actors  xm         ON xm.id = x.merchant_id
+       -- 결제·취소의 온체인 흔적은 chain_txs가 아니라 pb_operations에 있다.
+       -- 그쪽은 PB(또는 우리 릴레이어)가 풀에 직접 낸 트랜잭션이라 우리 큐를
+       -- 거치지 않는다. 그래서 이 표의 '트랜잭션' 칸이 결제·취소에서 늘 비어
+       -- 있었다 — 실제로는 체인에 있는데 이어 줄 곳이 없었을 뿐이다.
+       -- operation_key가 '{종류}:{엔티티ID}:{동작}'이라 엔티티로 곧장 잇는다.
+       LEFT JOIN LATERAL (
+         SELECT o.tx_hash, o.kind
+           FROM pb_operations o
+          WHERE o.tx_hash IS NOT NULL
+            AND split_part(o.operation_key, ':', 2) = g.entity_id::text
+            AND split_part(o.operation_key, ':', 1) = CASE g.entity_type
+                  WHEN 'charges'         THEN 'charge'
+                  WHEN 'payments'        THEN 'payment'
+                  WHEN 'redemptions'     THEN 'redemption'
+                  WHEN 'cancel_requests' THEN 'cancel'
+                END
+          ORDER BY o.created_at DESC
+          LIMIT 1
+       ) pbop ON TRUE
       ORDER BY g.last_id DESC
       LIMIT $1 OFFSET $2`,
     [Math.min(limit, 200), Math.max(offset, 0)],
@@ -527,8 +547,19 @@ export async function eventHistory(limit = 25, offset = 0) {
         tx: withTx(step),
       }));
       // 접힌 줄에는 마지막 온체인 흔적을 세운다 — 결제·취소처럼 체인 트랜잭션이
-      // 여러 번인 흐름에서도 가장 최근 것이 그 건의 현재 상태를 가리킨다
-      const lastTx = [...timeline].reverse().find((step: any) => step.tx)?.tx ?? null;
+      // 여러 번인 흐름에서도 가장 최근 것이 그 건의 현재 상태를 가리킨다.
+      // 우리 큐를 거친 것이 없으면 PB가 풀에 낸 트랜잭션으로 대신한다.
+      const lastTx = [...timeline].reverse().find((step: any) => step.tx)?.tx
+        ?? (r.pb_tx_hash
+          ? {
+              hash: r.pb_tx_hash,
+              blockNumber: null,
+              gasUsed: null,
+              explorer: explorerTx(r.pb_tx_hash),
+              // 풀 트랜잭션임을 화면이 구분해 표시할 수 있게 종류를 함께 준다
+              pool: r.pb_tx_kind as 'shield' | 'send' | 'unshield',
+            }
+          : null);
       return {
         id: `${r.entity_type}:${r.entity_id}`,
         entity: r.entity_type,
