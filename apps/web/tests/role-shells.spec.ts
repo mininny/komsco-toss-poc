@@ -56,7 +56,7 @@ const auditEntries = [
     ref: '0xsend1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
     fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
     amount: '12000', at: '2026-08-12T05:00:00.000Z', memo: null,
-    tx: { hash: '0xaaaabbbbccccddddeeee1111', explorer: 'https://explorer.example/tx/0xaaaa' },
+    tx: { hash: '0xaaaabbbbccccddddeeee1111222233334444555566667777888899990000aaaa', explorer: 'https://explorer.example/tx/0xaaaa' },
   },
   {
     // 보낸 쪽과 받는 쪽이 같다 — 결제가 아니라 노트를 쪼갠 거스름이다
@@ -538,13 +538,24 @@ test('the transaction table lives only in the audit log now, and folds the raw v
   await expect(send).not.toContainText('0x0000000000000000000000000000000000000011');
 
   // 펼치면 이름 뒤에 가려져 있던 주소 원문과 PB 참조가 나온다
+  const shape = () =>
+    page.$$eval('.audit-table th', (cells) => ({
+      columns: cells.map((c) => Math.round(c.getBoundingClientRect().width)),
+      table: Math.round(cells[0]!.closest('table')!.getBoundingClientRect().width),
+    }));
+  const folded = await shape();
+
   await send.getByRole('button', { name: /거래 낱낱/ }).click();
   const detail = page.locator('tr.substep', { hasText: '보낸 곳' });
   await expect(detail).toContainText('0x0000000000000000000000000000000000000011');
   await expect(detail).toContainText('김민수');
   await expect(page.locator('tr.substep', { hasText: 'PB 참조' })).toContainText('0xsend1');
   await expect(page.locator('tr.substep', { hasText: '트랜잭션 해시' }))
-    .toContainText('0xaaaabbbbccccddddeeee1111');
+    .toContainText('0xaaaabbbbccccddddeeee1111222233334444555566667777888899990000aaaa');
+
+  // 낱낱은 줄 전체를 쓰고 값은 어디서든 접힌다 — 주소 원문이 칸 하나에 들어앉으면
+  // 펼칠 때마다 열 너비가 다시 잡혀 표가 들썩였고, 표가 화면 밖으로 밀려 나갔다
+  expect(await shape()).toEqual(folded);
 });
 
 test('audit log opens for anyone who reached the admin console', async ({ page }) => {

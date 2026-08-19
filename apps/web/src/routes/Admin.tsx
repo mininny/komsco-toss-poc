@@ -658,13 +658,20 @@ function Audit({ push }: any) {
                       </td>
                     </tr>
                     {expanded && (
-                      <>
-                        <Detail k="보낸 곳" v={e.from} name={e.fromName} />
-                        <Detail k="받는 곳" v={e.to} name={e.toName} />
-                        <Detail k="PB 참조" v={e.ref} />
-                        {e.tx && <Detail k="트랜잭션 해시" v={e.tx.hash} />}
-                        {e.memo && <Detail k="메모" v={e.memo} plain />}
-                      </>
+                      <tr className="substep">
+                        {/* 낱낱은 칸을 나눠 쓰지 않고 줄 전체를 쓴다. 예전에는 주소
+                            원문이 표의 칸 하나에 들어앉아, 펼칠 때마다 칸 너비가
+                            다시 계산되면서 표 전체가 들썩였다 */}
+                        <td className="subdetail-cell" colSpan={6}>
+                          <dl className="subdetail">
+                            <Detail k="보낸 곳" v={e.from} name={e.fromName} />
+                            <Detail k="받는 곳" v={e.to} name={e.toName} />
+                            <Detail k="PB 참조" v={e.ref} />
+                            {e.tx && <Detail k="트랜잭션 해시" v={e.tx.hash} />}
+                            {e.memo && <Detail k="메모" v={e.memo} plain />}
+                          </dl>
+                        </td>
+                      </tr>
                     )}
                   </Fragment>
                 );
@@ -734,7 +741,7 @@ function Audit({ push }: any) {
 }
 
 /**
- * 펼친 줄 — 접힌 줄에서 이름과 짧은 해시 뒤에 가려져 있던 원문을 편다.
+ * 펼친 줄의 한 항목 — 접힌 줄에서 이름과 짧은 해시 뒤에 가려져 있던 원문을 편다.
  *
  * 감사자가 이 화면에서 하는 일은 결국 "이 주소가 맞는가"를 확인하는 것이라
  * 주소는 줄인 것이 아니라 온전한 것이 있어야 한다.
@@ -751,14 +758,13 @@ function Detail({
   plain?: boolean;
 }) {
   return (
-    <tr className="substep">
-      <td className="expcell" />
-      <td className="cnote nowrap">{k}</td>
-      <td colSpan={4} className={plain ? 'cnote' : 'mono cnote'}>
+    <>
+      <dt>{k}</dt>
+      <dd className={plain ? '' : 'mono'}>
         {v ?? '—'}
         {name ? <span className="cnote"> · {name}</span> : null}
-      </td>
-    </tr>
+      </dd>
+    </>
   );
 }
 
