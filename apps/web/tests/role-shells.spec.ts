@@ -50,6 +50,11 @@ const GATE_TOKEN = 'test-gate-token';
 /**
  * 은닉 전송과 예치를 하나씩 — 한 줄 안에서 '감사자에게 보이는 것'과 '바깥에서
  * 보이는 것'이 갈리는지 보려면 노출 성격이 다른 두 건이 필요하다.
+ *
+ * 은닉 전송에는 그 사건이 쓴 노트를 달아 둔다. 풀은 노트를 통째로 쓰고 남는 몫을
+ * 돌려보내므로 12,000원 결제 한 번이 50,000짜리 노트를 쓰고 38,000을 거슬러 받는
+ * 식으로 적힌다. 그 낱낱은 결제가 아니라 같은 트랜잭션의 나머지라 API가 parts로
+ * 접어 보낸다 (배포된 샌드박스에서 실제로 이 모양이었다).
  */
 const auditEntries = [
   {
@@ -57,18 +62,25 @@ const auditEntries = [
     fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
     amount: '12000', at: '2026-08-12T05:00:00.000Z', memo: null,
     tx: { hash: '0xaaaabbbbccccddddeeee1111222233334444555566667777888899990000aaaa', explorer: 'https://explorer.example/tx/0xaaaa' },
-  },
-  {
-    // 보낸 쪽과 받는 쪽이 같다 — 결제가 아니라 노트를 쪼갠 거스름이다
-    ref: '0xchange1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
-    fromName: '김민수', to: '0x0000000000000000000000000000000000000011', toName: '김민수',
-    amount: '38000', at: '2026-08-12T04:30:00.000Z', memo: null, tx: null,
+    parts: [
+      {
+        ref: '0xspent1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
+        fromName: '김민수', to: '0x0000000000000000000000000000000000000012', toName: '동네슈퍼',
+        amount: '50000', at: '2026-08-12T05:00:00.000Z', memo: null,
+      },
+      {
+        ref: '0xchange1', kind: 'send', from: '0x0000000000000000000000000000000000000011',
+        fromName: '김민수', to: '0x0000000000000000000000000000000000000011', toName: '김민수',
+        amount: '38000', at: '2026-08-12T05:00:00.000Z', memo: null,
+      },
+    ],
   },
   {
     ref: '0xshield1', kind: 'shield', from: '0x0000000000000000000000000000000000000011',
     fromName: '김민수', to: null, toName: null,
     amount: '50000', at: '2026-08-12T04:00:00.000Z', memo: null,
     tx: { hash: '0x9999888877776666555544', explorer: 'https://explorer.example/tx/0x9999' },
+    parts: [],
   },
 ];
 
@@ -585,9 +597,21 @@ test('audit log shows the auditor plaintext and filters by kind and exposure', a
   await expect(send.getByText('비공개')).toHaveCount(0);
   await expect(shield.getByText('공개')).toHaveCount(0);
 
-  // 거스름 노트는 결제가 아니다 — 유형으로 갈라 세운다
-  const change = page.locator('tbody tr', { hasText: '38,000' });
-  await expect(change).toContainText('거스름');
+  // 쓴 노트와 거스름은 줄을 따로 세우지 않는다 — 한 트랜잭션이므로 한 줄이다.
+  // 예전에는 노트 하나하나가 결제처럼 줄을 차지해 건수와 금액이 함께 부풀었다
+  await expect(page.locator('tbody tr', { hasText: '38,000' })).toHaveCount(0);
+  // 은닉 전송 한 줄과 예치 한 줄, 그것이 전부다 (노트는 줄이 아니다)
+  await expect(page.locator('.audit-table tbody tr')).toHaveCount(2);
+  await expect(send).toContainText('노트 2장');
+  await expect(page.getByRole('button', { name: '거스름', exact: true })).toHaveCount(0);
+
+  // 접힌 것은 펼치면 나온다 — 셈이 어떻게 맞는지 여기서 보여야 한다
+  await send.getByRole('button', { name: /거래 낱낱/ }).click();
+  await expect(page.locator('tr.substep', { hasText: '쓴 노트' })).toContainText('50,000원');
+  const change = page.locator('tr.substep', { hasText: '거스름' });
+  await expect(change).toContainText('38,000원');
+  await expect(change).toContainText('0xchange1');
+  await send.getByRole('button', { name: /거래 낱낱/ }).click();
 
   // 유형 필터
   await page.getByRole('button', { name: '예치', exact: true }).click();

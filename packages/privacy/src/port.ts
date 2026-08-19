@@ -28,6 +28,14 @@ export interface PbEntry {
   at: Date;
   /** 결제/취소 등 도메인 엔티티 역참조 (감사 뷰에서 사용) */
   memo?: Record<string, string> | null;
+  /**
+   * 이 기록을 어느 계정의 장부에서 읽었는지.
+   *
+   * PB 감사 응답은 계정별 시야다. 같은 전송이라도 보낸 쪽 장부에는 쓴 노트가
+   * 여러 줄로, 받는 쪽 장부에는 실제로 오간 금액이 한 줄로 적힌다. 어느 쪽에서
+   * 읽은 것인지 모르면 그 둘을 가릴 수 없다 (도메인의 auditFold가 쓴다).
+   */
+  viewer?: Address | null;
 }
 
 export type PbStatus = 'preconfirmed' | 'completed' | 'failed';

@@ -456,11 +456,17 @@ const AUDIT_KIND: Record<string, string> = {
  * 풀은 노트 단위로 움직인다. 50,000짜리 노트에서 40,000을 보내면 10,000이
  * 자기에게 돌아오고, PB 인덱서는 그것도 transfer로 적는다. 그대로 두면
  * '이서연 → 이서연 200,000원'이 결제처럼 읽혀 건수와 금액이 함께 부풀었다.
- * (프로덕션 33건 중 7건이 이것이었다.)
+ *
+ * 이제 쓴 노트와 거스름은 API가 그 사건의 parts로 접어 보내므로 여기까지 오는 것은
+ * 짝을 찾지 못한 것뿐이다. 그래도 이름은 붙여 준다 — 접히지 않았다고 결제로 읽히면
+ * 안 된다.
  */
 const isChange = (e: any) =>
   e.kind === 'send' && e.from && e.to && e.from.toLowerCase() === e.to.toLowerCase();
 const kindOf = (e: any) => (isChange(e) ? 'change' : e.kind);
+
+/** 노트를 합쳐 세운 줄. ref가 PB의 것이 아니라 우리가 지은 이름이다 */
+const isSummed = (e: any) => typeof e.ref === 'string' && e.ref.startsWith('chak:op:');
 
 /**
  * 감사 로그 — 운영자 콘솔에 들어온 사람이면 연다.
@@ -507,6 +513,13 @@ function Audit({ push }: any) {
   useEffect(() => {
     if (entries.data) void reads.refresh();
   }, [entries.data, reads.refresh]);
+
+  // 짝을 찾지 못한 잔돈이 실제로 있을 때만 거스름 축을 세운다. 늘 비어 있는
+  // 거름칸은 누르면 빈 표가 나오는 함정이다
+  const hasChange = useMemo(() => all.some(isChange), [all]);
+  useEffect(() => {
+    if (kind === 'change' && !hasChange) setKind('all');
+  }, [kind, hasChange]);
 
   const rows = useMemo(
     () =>
@@ -580,7 +593,7 @@ function Audit({ push }: any) {
                 { v: 'shield', label: '예치' },
                 { v: 'send', label: '은닉 전송' },
                 { v: 'unshield', label: '인출' },
-                { v: 'change', label: '거스름' },
+                ...(hasChange ? [{ v: 'change', label: '거스름' }] : []),
               ]}
             />
             <Seg
@@ -640,6 +653,11 @@ function Audit({ push }: any) {
                       <td className="cnote nowrap">{stamp(e.at)}</td>
                       <td className="nowrap">
                         <Pill tone={k === 'change' ? 'off' : 'info'}>{AUDIT_KIND[k] ?? k}</Pill>
+                        {/* 몇 장을 접었는지. 없으면 여는 손잡이가 무엇을 여는지
+                            알 길이 없다 */}
+                        {!!e.parts?.length && (
+                          <span className="cnote"> · 노트 {e.parts.length}장</span>
+                        )}
                       </td>
                       <td>
                         <span className="flowcell">
@@ -666,9 +684,13 @@ function Audit({ push }: any) {
                           <dl className="subdetail">
                             <Detail k="보낸 곳" v={e.from} name={e.fromName} />
                             <Detail k="받는 곳" v={e.to} name={e.toName} />
-                            <Detail k="PB 참조" v={e.ref} />
+                            {!isSummed(e) && <Detail k="PB 참조" v={e.ref} />}
                             {e.tx && <Detail k="트랜잭션 해시" v={e.tx.hash} />}
                             {e.memo && <Detail k="메모" v={e.memo} plain />}
+                            {/* 이 사건이 쓴 노트와, 쪼개고 남아 자기에게 돌아온 몫.
+                                같은 트랜잭션이라 줄을 따로 세우지 않고 여기서 편다 */}
+                            <Notes k="쓴 노트" of={(e.parts ?? []).filter((p: any) => !isChange(p))} />
+                            <Notes k="거스름" of={(e.parts ?? []).filter(isChange)} />
                           </dl>
                         </td>
                       </tr>
@@ -763,6 +785,30 @@ function Detail({
       <dd className={plain ? '' : 'mono'}>
         {v ?? '—'}
         {name ? <span className="cnote"> · {name}</span> : null}
+      </dd>
+    </>
+  );
+}
+
+/**
+ * 한 사건이 쓴 노트를 낱낱에 편다.
+ *
+ * 풀은 노트를 통째로 쓰고 남는 몫을 돌려보내므로 11,000원 결제 한 번이 10,000·9,000
+ * 두 노트를 쓰고 8,000을 거슬러 받는 식으로 적힌다. 표에는 사건 하나가 한 줄로 서고,
+ * 그 셈이 어떻게 맞는지는 펼쳐야 보인다.
+ */
+function Notes({ k, of }: { k: string; of: any[] }) {
+  if (!of.length) return null;
+  return (
+    <>
+      <dt>{k}</dt>
+      <dd>
+        {of.map((p) => (
+          <div key={p.ref}>
+            {won(p.amount)}
+            <span className="cnote mono"> · {p.ref}</span>
+          </div>
+        ))}
       </dd>
     </>
   );

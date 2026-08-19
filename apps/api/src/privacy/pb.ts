@@ -931,17 +931,25 @@ export class PbPrivacyPort implements PrivacyPort {
             to,
             amount: BigInt(record.amount),
             at: new Date(record.createdAt * 1_000),
+            viewer: owner as Address,
           });
         });
         offset += page.transactions.length;
         if (!page.transactions.length || offset >= page.total) break;
       } while (true);
     }
+    // PB 기록의 이름 그대로 겹친 것만 걷어낸다 (ref = 계정 · createdAt · nullifier).
+    //
+    // 예전에는 종류·금액·시각·당사자로 묶어 지웠다. 같은 전송이 보낸 쪽과 받는 쪽
+    // 장부에 두 번 잡히는 것을 하나로 만들려던 것인데, PB 감사 응답은 거래 단위가
+    // 아니라 노트 단위여서 그 둘은 애초에 같은 줄이 아니었다 — 보낸 쪽에 적히는
+    // 것은 쓴 노트고 받는 쪽에 적히는 것이 실제로 오간 금액이다. 그래서 그 키는
+    // 겹친 줄이 아니라 금액이 같은 **다른 노트**를 지웠고, 그만큼 감사 뷰의 합이
+    // 맞지 않았다 (인출 40,000이 35,000으로 보이는 식이다).
+    //
+    // 한 사건을 한 줄로 세우는 일은 도메인의 auditFold가 viewer를 보고 한다.
     const unique = new Map<string, PbEntry>();
-    for (const entry of entries) {
-      const parties = [entry.from ?? '', entry.to ?? ''].sort().join(':');
-      unique.set(`${entry.kind}:${entry.amount}:${entry.at.getTime()}:${parties}`, entry);
-    }
+    for (const entry of entries) unique.set(entry.ref, entry);
     const result = [...unique.values()].sort((a, b) => b.at.getTime() - a.at.getTime());
     recordActivity('privacy-boost', 'Privacy Boost 감사 조회 완료', {
       auditor,

@@ -13,6 +13,7 @@ import {
   publicClient, explorerAddress, explorerTx,
 } from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
+import { foldNotes } from './auditFold.ts';
 
 /**
  * 운영자 콘솔 (spec §10.6, §14).
@@ -191,27 +192,42 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
     return best.tx_hash;
   };
 
-  // 오래된 것부터 짝지어 소비 순서를 시간 순서와 맞춘다 (entries는 최신순이다)
+  // PB 감사 응답은 노트 단위다. 한 사건이 남긴 여러 노트를 한 줄로 접는다
+  // (규칙은 auditFold에 따로 두었다 — 잘못 접으면 진짜 결제가 소리 없이 사라진다).
+  const operations = foldNotes(entries);
+
+  // 오래된 것부터 짝지어 소비 순서를 시간 순서와 맞춘다 (entries는 최신순이다).
+  // 접힌 노트는 빼고 센다 — 같은 트랜잭션이므로 해시를 따로 먹으면 안 된다. 접기
+  // 전에는 쓴 노트 하나하나가 저널의 해시를 집어 가, 정작 그 사건의 줄이 비었다.
   const matched = new Map<string, string | null>();
-  for (const e of [...entries].sort((a, b) => a.at.getTime() - b.at.getTime())) {
-    matched.set(e.ref, txFor(e));
+  for (const { row } of [...operations].sort((a, b) => a.row.at.getTime() - b.row.at.getTime())) {
+    matched.set(row.ref, txFor(row));
   }
 
-  return entries.map((e) => {
-    const hash = matched.get(e.ref) ?? null;
+  const view = (e: {
+    ref: string; kind: string; from: string | null; to: string | null;
+    amount: bigint; at: Date; memo?: Record<string, string> | null;
+  }) => ({
+    ref: e.ref,
+    kind: e.kind,
+    from: e.from,
+    fromName: e.from ? (nameOf.get(e.from.toLowerCase()) ?? null) : null,
+    to: e.to,
+    toName: e.to ? (nameOf.get(e.to.toLowerCase()) ?? null) : null,
+    amount: String(e.amount),
+    at: e.at,
+    memo: e.memo,
+  });
+
+  return operations.map(({ row, parts }) => {
+    const hash = matched.get(row.ref) ?? null;
     return {
-      ref: e.ref,
-      kind: e.kind,
-      from: e.from,
-      fromName: e.from ? (nameOf.get(e.from.toLowerCase()) ?? null) : null,
-      to: e.to,
-      toName: e.to ? (nameOf.get(e.to.toLowerCase()) ?? null) : null,
-      amount: String(e.amount),
-      at: e.at,
-      memo: e.memo,
+      ...view(row),
       // 바깥에서 보이는 것. 예치·인출은 지갑 주소와 금액이 그대로 드러나고,
       // 은닉 전송은 트랜잭션 자체는 있으나 풀 컨트랙트 호출로만 보인다.
       tx: hash ? { hash, explorer: explorerTx(hash) } : null,
+      // 이 사건이 쓴 노트와 거스름. 접힌 줄이 없으면 빈 배열이다.
+      parts: parts.map(view),
     };
   });
 }
