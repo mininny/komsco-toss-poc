@@ -477,6 +477,39 @@ test('the camera opens once and survives the app polling behind it', async ({ pa
   expect(await page.evaluate(() => (window as any).__gumCalls)).toBe(1);
 });
 
+/**
+ * 앱 안쪽은 시스템 테마와 무관하게 늘 라이트다. 그런데 문서 배경과 theme-color가
+ * 다크를 따라가면 아이폰에서 흰 앱 아래로 까만 띠가 깔린다 — 사파리가 하단 툴바를
+ * theme-color로 칠하고, 튕기는 여백에는 body 배경이 비치기 때문이다.
+ * 반대로 역할 선택 화면(랜딩)은 원래대로 시스템 테마를 따라야 한다.
+ */
+test.describe('다크 모드 기기', () => {
+  test.use({ colorScheme: 'dark' });
+
+  const chrome = (page: Page) =>
+    page.evaluate(() => ({
+      body: getComputedStyle(document.body).backgroundColor,
+      themeColors: [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
+        .map((m) => m.content),
+    }));
+
+  test('the app paints the document chrome in its own light color', async ({ page }) => {
+    await page.goto('/user');
+    await expect(page.locator('.tabbar')).toBeVisible();
+    expect(await chrome(page)).toEqual({
+      body: 'rgb(242, 244, 246)',
+      themeColors: ['#F2F4F6', '#F2F4F6'],
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('link', { name: /사용자 앱/ })).toBeVisible();
+    expect(await chrome(page)).toEqual({
+      body: 'rgb(11, 17, 27)',
+      themeColors: ['#E7ECF2', '#0B111B'],
+    });
+  });
+});
+
 test('user and merchant apps open without choosing a persona', async ({ page }) => {
   loginCalls.length = 0;
   await page.goto('/user');

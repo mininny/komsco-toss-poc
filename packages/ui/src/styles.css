@@ -104,6 +104,9 @@ svg.ic.thin { stroke-width: 1.6; }
   min-height: 100dvh; display: flex; justify-content: center; align-items: center;
   padding: 20px; background: var(--canvas);
 }
+/* 앱을 띄운 동안의 문서 배경 (apps/web/src/App.tsx). 아이폰에서 위아래로 튕길 때
+   드러나는 여백이 시스템 다크 테마의 캔버스라서 흰 앱 밑에 까만 띠가 깔렸다. */
+body.in-app { background: var(--p-bg); }
 .app-shell--console { align-items: flex-start; }
 /* 화면(.screen) 아래에 하단 탭바가 형제로 붙을 수 있도록 세로 플렉스로 쌓는다 */
 .phone-viewport {
@@ -137,6 +140,9 @@ svg.ic.thin { stroke-width: 1.6; }
 /* 작은 기기에서는 제품 뷰포트가 실제 화면을 다 쓴다 */
 @media (max-width: 899px) {
   .app-shell { min-height: 100dvh; padding: 0; align-items: stretch; }
+  /* 폰에서는 이 셸이 눈에 띄지 않는다(뷰포트가 덮는다) — 그래도 다크 캔버스를
+     깔아 두면 dvh가 실제 화면보다 짧게 잡히는 순간에 까만 띠로 새어 나온다 */
+  body.in-app .app-shell { background: var(--p-bg); }
   .phone-viewport { width: 100%; height: 100dvh; }
   .console-viewport { max-width: none; min-height: 100dvh; }
   .screen > .phead:first-child, .screen > .appbar:first-child,
