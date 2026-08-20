@@ -32,6 +32,9 @@ const ROUTES: Record<string, Role> = {
   '/admin': 'admin',
 };
 
+/** 제품 배경(--p-bg) — 앱을 띄운 동안 문서 크롬이 쓰는 색 */
+const APP_CHROME = '#F2F4F6';
+
 export function navigate(path: string) {
   history.pushState({}, '', path);
   window.dispatchEvent(new PopStateEvent('popstate'));
@@ -69,13 +72,37 @@ export function App() {
     return () => window.removeEventListener(GATE_EXPIRED_EVENT, onExpired);
   }, []);
 
-  if (gate === 'checking') return <div className="gate" />;
-  if (gate === 'locked') return <DemoGate onUnlocked={() => setGate('open')} />;
-
   // 오리진이 한 역할에 고정된 배포에서는 경로와 무관하게 그 앱만 띄운다.
   // (역할 선택 화면·역할 전환도 사라진다 — packages/ui/src/api.ts)
   const pinned = pinnedRole();
   const role = pinned ?? ROUTES[path];
+  const inApp = !!role && gate === 'open';
+
+  /**
+   * 앱을 띄우는 동안에는 문서 크롬도 제품 색을 쓴다.
+   *
+   * 앱 안쪽은 시스템 테마와 무관하게 늘 라이트인데, 문서 배경과 theme-color는
+   * 다크 모드에서 #0B111B였다. 아이폰에서는 그 색이 두 군데로 새어 나온다 —
+   * 사파리가 자기 하단 툴바를 theme-color로 칠하고, 위아래로 튕기는(러버밴드)
+   * 여백에는 body 배경이 비친다. 흰 앱 아래에 까만 띠가 깔리던 이유다.
+   *
+   * 데스크톱 창틀(.app-shell)은 건드리지 않는다 — 거기서는 body를 셸이 덮으므로
+   * 바깥이 시스템 테마를 따르던 원래 의도가 그대로 남는다.
+   */
+  useEffect(() => {
+    if (!inApp) return;
+    const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];
+    const before = metas.map((m) => m.content);
+    document.body.classList.add('in-app');
+    metas.forEach((m) => (m.content = APP_CHROME));
+    return () => {
+      document.body.classList.remove('in-app');
+      metas.forEach((m, i) => (m.content = before[i]!));
+    };
+  }, [inApp]);
+
+  if (gate === 'checking') return <div className="gate" />;
+  if (gate === 'locked') return <DemoGate onUnlocked={() => setGate('open')} />;
 
   // 나란히 보기는 역할이 아니라 세 앱을 얹는 틀이다 — 고정 오리진에서는 뜻이 없다
   if (!pinned && path === '/stage') return <Stage />;
