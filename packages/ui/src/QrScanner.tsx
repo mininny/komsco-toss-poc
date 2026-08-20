@@ -260,7 +260,6 @@ export function QrScanner({
           />
           <Ic n="image" className="ic" style={{ width: 30, height: 30 }} />
           <div style={{ fontWeight: 600, color: 'var(--p-text)' }}>QR 사진을 찍거나 선택하십시오</div>
-          <div>클립보드 이미지는 붙여넣기(⌘V)도 됩니다</div>
         </label>
       )}
 
