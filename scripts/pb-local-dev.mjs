@@ -19,7 +19,10 @@ for (const line of readFileSync(ENV_FILE, 'utf8').split(/\r?\n/)) {
   const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
   if (!match) continue;
   let value = match[2];
-  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
     value = value.slice(1, -1);
   }
   profile[match[1]] = value;
@@ -29,7 +32,13 @@ if (profile.PRIVACY_ADAPTER !== 'pb') {
   console.error('Refusing to start: .env.pb does not contain PRIVACY_ADAPTER=pb.');
   process.exit(1);
 }
-for (const key of ['PB_SERVER_URL', 'PB_APP_ID', 'PB_ADMIN_KEY', 'PB_AUDIT_GATEWAY', 'PRIVACY_POOL_ADDR']) {
+for (const key of [
+  'PB_SERVER_URL',
+  'PB_APP_ID',
+  'PB_ADMIN_KEY',
+  'PB_AUDIT_GATEWAY',
+  'PRIVACY_POOL_ADDR',
+]) {
   if (!profile[key]) {
     console.error(`Refusing to start: .env.pb is missing ${key}.`);
     process.exit(1);
@@ -37,7 +46,9 @@ for (const key of ['PB_SERVER_URL', 'PB_APP_ID', 'PB_ADMIN_KEY', 'PB_AUDIT_GATEW
 }
 
 try {
-  const ready = await fetch(`${profile.PB_SERVER_URL}/ready`, { signal: AbortSignal.timeout(3_000) });
+  const ready = await fetch(`${profile.PB_SERVER_URL}/ready`, {
+    signal: AbortSignal.timeout(3_000),
+  });
   const body = await ready.json();
   if (!ready.ok || body.ready !== true) throw new Error(JSON.stringify(body));
 } catch (error) {
@@ -50,14 +61,23 @@ function portIsOpen(port) {
   return new Promise((resolvePort) => {
     const socket = createConnection({ host: '127.0.0.1', port: Number(port) });
     socket.setTimeout(400);
-    socket.once('connect', () => { socket.destroy(); resolvePort(true); });
-    socket.once('timeout', () => { socket.destroy(); resolvePort(false); });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolvePort(true);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolvePort(false);
+    });
     socket.once('error', () => resolvePort(false));
   });
 }
 
 const apiPort = profile.PORT || '3001';
-for (const [port, service] of [[apiPort, 'Chak API'], ['5180', 'Vite frontend']]) {
+for (const [port, service] of [
+  [apiPort, 'Chak API'],
+  ['5180', 'Vite frontend'],
+]) {
   if (await portIsOpen(port)) {
     console.error(`${service} port ${port} is already in use.`);
     console.error('Stop the older `pnpm dev` process, then run `pnpm pb:local:dev` again.');

@@ -1,12 +1,12 @@
 /**
- * VerifyPolicy 실행 래퍼.
+ * VerifyPolicy runner.
  *
- * forge는 환경변수를 프로세스에서 읽으므로 원래는 호출 전에
- * `set -a && . .env && set +a`를 해야 했다. 그 과정을 없애고, 대상 체인을
- * 환경 파일 하나로 고른다.
+ * forge reads env vars off the process, which used to require
+ * `set -a && . .env && set +a` before every call. This drops that step and picks
+ * the target chain with a single env file.
  *
- *   node scripts/verify-policy.mjs                   # .env      (데브넷)
- *   ENV_FILE=.env.local node scripts/verify-policy.mjs   # 로컬 anvil
+ *   node scripts/verify-policy.mjs                   # .env      (devnet)
+ *   ENV_FILE=.env.local node scripts/verify-policy.mjs   # local anvil
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

@@ -1,19 +1,19 @@
 /**
- * 로컬 체인 기동 — 데브넷 없이 전 플로우를 돌린다.
+ * Local chain bring-up — run the whole flow without the devnet.
  *
- *   anvil 기동 → 컨트랙트 6종 배포 → 시딩 → .env.local 작성
+ *   start anvil → deploy the 6 contracts → seed → write .env.local
  *
- * 왜 되는가: `.env`의 니모닉이 anvil 기본 니모닉(test…junk)과 같다. 게다가 D1
- * 모델에서 트랜잭션을 제출하는 주소는 idx 0–5(배포자·운영자·릴레이어·풀·감사자)
- * 뿐이고, 사용자·가맹점 지갑은 토큰을 보유만 한다. anvil이 기본으로 채워 주는
- * 10개 계정으로 충분하다.
+ * Why it works: the mnemonic in `.env` is anvil's default (test…junk), and under
+ * the D1 model only idx 0–5 (deployer, operator, relayers, pool, auditor) submit
+ * transactions — user and merchant wallets merely hold tokens. Anvil's 10 default
+ * accounts cover that.
  *
- * 데브넷과 다른 점은 **시퀀서 허용 목록이 없다**는 것뿐이다(anvil은 누구나 제출
- * 가능). 그 정책은 spec §2.2 Q0에서 실측으로 확인됐고, 나머지 온체인 정책은
- * 전부 컨트랙트 훅에 있으므로 로컬에서도 동일하게 동작한다.
+ * The only difference from the devnet is that there is **no sequencer allowlist**
+ * (anyone can submit on anvil). That policy was measured in spec §2.2 Q0, and every
+ * other on-chain policy lives in contract hooks, so it behaves identically here.
  *
- *   node scripts/local-chain.mjs          # 기동 + 배포 + 시딩
- *   node scripts/local-chain.mjs --stop   # anvil 종료
+ *   node scripts/local-chain.mjs          # start + deploy + seed
+ *   node scripts/local-chain.mjs --stop   # stop anvil
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, unlinkSync, openSync } from 'node:fs';
@@ -27,14 +27,13 @@ const ENV_LOCAL = join(ROOT, '.env.local');
 
 const PORT = Number(process.env.ANVIL_PORT ?? 8545);
 const RPC = `http://127.0.0.1:${PORT}`;
-// 데브넷과 같은 chainId·블록타임을 써서 지연 특성까지 비슷하게 맞춘다 (spec §2.1)
+// Same chainId and block time as the devnet, so latency behaves alike (spec §2.1).
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? 420120181);
 const BLOCK_TIME = Number(process.env.ANVIL_BLOCK_TIME ?? 1);
 
-const sh = (cmd, args, opts = {}) =>
-  spawnSync(cmd, args, { encoding: 'utf8', cwd: ROOT, ...opts });
+const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', cwd: ROOT, ...opts });
 
-// ─── 종료 ────────────────────────────────────────────────────────────
+// ─── Stop ────────────────────────────────────────────────────────────
 
 function stop() {
   if (!existsSync(PID_FILE)) return console.log('anvil이 실행 중이 아닙니다');
@@ -85,13 +84,18 @@ if (running !== null) {
   const child = spawn(
     'anvil',
     [
-      '--port', String(PORT),
-      '--chain-id', String(CHAIN_ID),
-      '--block-time', String(BLOCK_TIME),
-      '--mnemonic', 'test test test test test test test test test test test junk',
-      // 사용자·가맹점 지갑(idx 10–27)까지 파생해 둔다. 가스는 필요 없지만
-      // cast 등으로 조회할 때 편하다.
-      '--accounts', '30',
+      '--port',
+      String(PORT),
+      '--chain-id',
+      String(CHAIN_ID),
+      '--block-time',
+      String(BLOCK_TIME),
+      '--mnemonic',
+      'test test test test test test test test test test test junk',
+      // Derive the user and merchant wallets (idx 10–27) too. They need no gas,
+      // but it makes lookups with cast convenient.
+      '--accounts',
+      '30',
     ],
     { cwd: ROOT, detached: true, stdio: ['ignore', out, out] },
   );
@@ -111,10 +115,12 @@ if (running !== null) {
     console.error(`anvil이 뜨지 않았습니다. 로그: ${LOG_FILE}`);
     process.exit(1);
   }
-  console.log(`anvil 기동 완료 — chainId ${ok}, ${RPC}, 블록타임 ${BLOCK_TIME}s (pid ${child.pid})`);
+  console.log(
+    `anvil 기동 완료 — chainId ${ok}, ${RPC}, 블록타임 ${BLOCK_TIME}s (pid ${child.pid})`,
+  );
 }
 
-// ─── 2. 배포 ─────────────────────────────────────────────────────────
+// ─── 2. Deploy ───────────────────────────────────────────────────────
 
 const baseEnv = readFileSync(join(ROOT, '.env'), 'utf8');
 if (!existsSync(join(ROOT, '.env'))) {
@@ -122,7 +128,7 @@ if (!existsSync(join(ROOT, '.env'))) {
   process.exit(1);
 }
 
-/** .env를 파싱해 배포 스크립트에 넘길 환경을 만든다 */
+/** Parse .env into the environment handed to the deploy script. */
 function parseEnv(text) {
   const out = {};
   for (const line of text.split('\n')) {
@@ -148,7 +154,14 @@ if (deploy.status !== 0) {
 }
 
 const addrs = {};
-for (const key of ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE']) {
+for (const key of [
+  'ADDR_KRW',
+  'ADDR_KYC',
+  'ADDR_MERCHANT',
+  'ADDR_LCT',
+  'ADDR_SUBSIDY',
+  'ADDR_EXCHANGE',
+]) {
   const m = deploy.stdout.match(new RegExp(`${key}=(0x[0-9a-fA-F]{40})`));
   if (!m) {
     console.error(`배포 출력에서 ${key}를 찾지 못했습니다`);
@@ -164,14 +177,16 @@ for (const key of ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SU
 let localEnv = baseEnv;
 const put = (key, value) => {
   const re = new RegExp(`^${key}=.*$`, 'm');
-  localEnv = re.test(localEnv) ? localEnv.replace(re, `${key}=${value}`) : `${localEnv}\n${key}=${value}`;
+  localEnv = re.test(localEnv)
+    ? localEnv.replace(re, `${key}=${value}`)
+    : `${localEnv}\n${key}=${value}`;
 };
 
 put('RPC_URL', RPC);
 put('CHAIN_ID', String(CHAIN_ID));
-put('EXPLORER_URL', ''); // 로컬 체인에는 익스플로러가 없다
+put('EXPLORER_URL', ''); // no explorer on a local chain
 for (const [k, v] of Object.entries(addrs)) put(k, v);
-// 은닉 기장은 체인 상태와 1:1이므로 DB를 분리한다 (I3가 깨지지 않도록)
+// The shielded ledger tracks chain state 1:1, so keep its DB separate (protects I3).
 put('DATABASE_URL', 'postgres://chak:chak@localhost:5433/chak_local');
 
 localEnv =
@@ -183,7 +198,7 @@ localEnv =
 writeFileSync(ENV_LOCAL, localEnv);
 console.log(`\n.env.local 작성 완료`);
 
-// ─── 4. 시딩 ─────────────────────────────────────────────────────────
+// ─── 4. Seed ─────────────────────────────────────────────────────────
 
 console.log('\n온체인 시딩 중 (명부·linkedPayer·온램프·예산·permit)…');
 const seedEnv = { ...env, ...addrs };
@@ -202,10 +217,11 @@ const i1 = seed.stdout.match(/I1 collateral=(\d+) issued=(\d+)/);
 console.log(`  할인 예산 ${Number(budget ?? 0).toLocaleString()}`);
 console.log(`  I1  담보 ${i1?.[1] ?? '?'} == 발행 ${i1?.[2] ?? '?'}`);
 
-// ─── 5. DB 초기화 + 페르소나 시딩 ────────────────────────────────────
+// ─── 5. DB reset + persona seed ──────────────────────────────────────
 //
-// 체인만 새로 띄우고 DB를 두면 은닉 기장(shielded_balances)이 옛 체인 상태를
-// 가리켜 I3(풀 보유 == 은닉 잔액 합)가 즉시 깨진다. 둘은 항상 같이 초기화한다.
+// Restarting the chain while keeping the DB leaves shielded_balances pointing at
+// the old chain state, breaking I3 (pool holdings == sum of shielded balances)
+// on the spot. Always reset both together.
 
 console.log('\nDB 초기화 + 페르소나 시딩…');
 const apiEnv = { ...process.env, ENV_FILE: '.env.local' };
@@ -230,7 +246,7 @@ if (seedDb.status !== 0) {
 }
 console.log('  DB 준비 완료 (chak_local)');
 
-// ─── 안내 ────────────────────────────────────────────────────────────
+// ─── Summary ─────────────────────────────────────────────────────────
 
 console.log(`
 로컬 체인 준비 완료 — 체인·DB 모두 초기 상태입니다.

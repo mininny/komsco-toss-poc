@@ -5,39 +5,53 @@
 > **이 문서의 역할**: 기술계획서 v2와 현재 구현을 대조하는 명세다. 아래 표에서 `계획`과 `현재 구현`을 구분한다.
 > **v2 대비 신규 결정 사항**은 §0.2에 모아두었다. 그중 일부는 조폐공사 협의가 필요하며 §16에 별도 정리했다.
 
+> ### ⚠️ 갱신 상태
+>
+> 컨트랙트(§4)·취소 모델(§5)·데이터 모델(§9)·백엔드 구조(§8)는 코드와 일치한다.
+> 아래 네 곳은 이후 변경을 반영하지 못했으므로 그대로 따르면 안 된다.
+>
+> | 절                      | 어긋난 내용                                                                                                                                       |
+> | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+> | **§13 프론트엔드**      | 페르소나 선택 화면·담보 게이지·명부 관리·동결 조작·정책 차단 데모는 걷어냈다. 콘솔은 대시보드·로그·감사·리포트 4탭이다                            |
+> | **§15.5 시연 스크립트** | 위 화면을 전제로 쓰여 있어 그대로 수행할 수 없다. **시연은 루트 README를 따른다**                                                                 |
+> | **§10 API — 인증**      | "실명확인·비밀번호는 PoC 범위 외"는 더 이상 사실이 아니다. 데모 게이트(scrypt)가 모든 API 앞에 있고, 운영자 페르소나는 `is_admin` 계정에만 열린다 |
+> | **§2.4 환경 변수**      | 일부가 빠져 있다. 전체 목록의 기준은 [`../.env.example`](../.env.example)이다                                                                     |
+>
+> I5·I6은 §3에 추적 대상으로 적혀 있으나 구현된 것은 I1~I4다(README의 표가 맞다).
+
 ---
 
 ## 0. 요약
 
 ### 0.1 구현 범위 한 눈에
 
-| 레이어 | 산출물 | 실제 구현 / 목업 |
-|---|---|---|
-| 체인 | OP Stack 데브넷 (`toss-0`, chainId 420120181) | 실제 (기제공) |
-| 컨트랙트 | 6종 (`KRWMock` `KYCRegistry` `MerchantRegistry` `LocalCurrencyToken` `SubsidyTreasury` `ChakExchange`) | 실제 구현 |
-| 프라이버시 | Mock 풀 + 실제 PB SDK/풀/감사 뷰 | **Mock/PB 프로파일 완료**. 운영 TEE·프루버 배포 검증은 외부 환경 게이트 |
-| 백엔드 | Fastify 단일 서비스 + Postgres, 상태머신·릴레이어·복구 스윕 | 실제 구현 |
-| 프론트 | 사용자 앱 / 가맹점 앱 / 운영자 콘솔 (웹 3종) | 실제 구현 (시연용) |
-| 실명확인 | 관리자 등록으로 대체 | 목업 |
-| 은행 온램프 | `KRWMock.mint`로 대체 | 목업 |
+| 레이어      | 산출물                                                                                                 | 실제 구현 / 목업                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| 체인        | OP Stack 데브넷 (`toss-0`, chainId 420120181)                                                          | 실제 (기제공)                                                           |
+| 컨트랙트    | 6종 (`KRWMock` `KYCRegistry` `MerchantRegistry` `LocalCurrencyToken` `SubsidyTreasury` `ChakExchange`) | 실제 구현                                                               |
+| 프라이버시  | Mock 풀 + 실제 PB SDK/풀/감사 뷰                                                                       | **Mock/PB 프로파일 완료**. 운영 TEE·프루버 배포 검증은 외부 환경 게이트 |
+| 백엔드      | Fastify 단일 서비스 + Postgres, 상태머신·릴레이어·복구 스윕                                            | 실제 구현                                                               |
+| 프론트      | 사용자 앱 / 가맹점 앱 / 운영자 콘솔 (웹 3종)                                                           | 실제 구현 (시연용)                                                      |
+| 실명확인    | 관리자 등록으로 대체                                                                                   | 목업                                                                    |
+| 은행 온램프 | `KRWMock.mint`로 대체                                                                                  | 목업                                                                    |
 
 ### 0.2 이 문서에서 새로 확정한 설계 결정
 
 기술계획서 v2에는 없거나 모호했던 항목 중, 구현 착수 전에 반드시 확정해야 하는 것들이다.
 
-| # | 결정 | 근거 |
-|---|---|---|
-| **D1** | **릴레이어 전용 서명 모델**. 온체인 트랜잭션을 제출하는 EOA는 허용 목록의 10개 주소로 한정한다. 사용자·가맹점 지갑은 **토큰을 보유하기만 하고 트랜잭션을 제출하지 않는다.** | 데브넷 시퀀서 정책이 10개 주소만 트랜잭션 제출을 허용한다 (§2.2). v2의 "지갑당 가스 지급 후 approve 트랜잭션 전송" 방식은 현재 허용 목록에서 동작하지 않는다. 커스터디 모델에서는 릴레이어 전용이 오히려 더 단순하므로, **허용 목록 확장이 가능해진 뒤에도 이 모델을 유지**한다. |
-| **D2** | 모든 토큰 승인은 **EIP-2612 `permit`** 으로 처리한다. `KRWMock`·`LocalCurrencyToken` 둘 다 `ERC20Permit`을 구현하고, 서명은 백엔드가(키 보유) 만들고 제출은 릴레이어가 한다. | D1의 직접 귀결. 지갑별 가스 지급 절차 자체가 소멸한다. |
-| **D11** | **데모 규모를 사용자 5인 로테이션 + 가맹점 4곳으로 고정**한다. 지갑은 데브넷 니모닉 index 10–27에서 결정론적으로 파생하고, 데모 재실행용 리셋 커맨드를 제공한다. | 시연 시나리오에 필요한 최소 규모. 주소가 사전에 확정되므로 허용 목록 확장 요청도 주소 목록 한 줄로 끝난다 (§2.5). |
-| **D3** | 취소 분기를 **4가지 자금 소재 상태(S1~S4)** 로 정밀화한다. v2의 "정산 전/후" 2분기는 "가맹점이 unshield했지만 아직 redeem 안 한 상태"를 포함하지 못한다. | §5.2 |
-| **D4** | **정산 전 취소(S1)는 풀 내부 은닉 역전송으로 처리**한다. 온체인 `cancelBeforeRedeem` 호출은 S2(이미 unshield된 경우)에만 사용한다. | 취소를 unshield로 처리하면 취소의 존재·금액이 공개되어 프라이버시 목적이 훼손된다. 역전송은 가스도 최소다. |
-| **D5** | `ChakExchange`의 취소 함수에 **`bytes32 paymentRef` + `usedRef` 맵**을 추가해 온체인 멱등성을 확보한다. | 결제가 풀 내부에서 은닉되므로 컨트랙트는 결제 금액을 알 수 없다. 금액 수준 권한은 백엔드가 갖되, **동일 취소의 재실행만은 온체인에서 차단**한다. |
-| **D6** | 취소 분기 판정은 **요청 시점이 아니라 실행 시점**에 하고, revert 시 **1회 자동 재분기**한다. 추가로 `pending_approval` 취소 금액만큼 정산 가능액을 소프트 홀드한다(설정 플래그). | 사용자 취소 요청과 가맹점 정산이 경합하면 분기 판정이 뒤집힌다 (§5.4). |
-| **D7** | `ChakExchange`에 **`linkedPayer` 매핑**을 두고 `charge`에서 검증한다. | 백엔드 버그로 엉뚱한 개인지갑에서 출금되는 사고를 온체인에서 차단. |
-| **D8** | Privacy Boost는 **`PrivacyPort` 인터페이스로 격리**한다. `MockPrivacyPort`와 실제 SDK 기반 `PbPrivacyPort`를 동일 도메인 흐름에서 선택한다. | Mock은 빠른 개발용이고 PB는 실제 shield/send/unshield/audit를 수행한다. `pb` 설정은 배선 불일치 시 fail-closed한다 (§7.3). |
-| **D9** | 비용 리포트는 **`gasUsed`(측정값) × 가정 가스가격 × 가정 ETH/KRW** 의 파라미터 모델로 산출한다. | 데브넷 가스는 사실상 무료(baseFee 251 wei)라 "건당 1~2원"을 직접 측정할 수 없다. 측정 가능한 것은 `gasUsed`뿐이며 이를 정직하게 명시한다 (§14.3). |
-| **D10** | 담보 불변식을 `mKRW.balanceOf(Exchange) == LCT.totalSupply()` **등호**로 유지하고 모든 플로우가 이를 보존하도록 설계한다. | 4개 진입점 전부 양변을 동액 변동시킨다(§4.8 증명). 이 등호가 "대사 소멸" 가설의 온체인 증거물이다. |
+| #       | 결정                                                                                                                                                                             | 근거                                                                                                                                                                                                                                                                             |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **D1**  | **릴레이어 전용 서명 모델**. 온체인 트랜잭션을 제출하는 EOA는 허용 목록의 10개 주소로 한정한다. 사용자·가맹점 지갑은 **토큰을 보유하기만 하고 트랜잭션을 제출하지 않는다.**      | 데브넷 시퀀서 정책이 10개 주소만 트랜잭션 제출을 허용한다 (§2.2). v2의 "지갑당 가스 지급 후 approve 트랜잭션 전송" 방식은 현재 허용 목록에서 동작하지 않는다. 커스터디 모델에서는 릴레이어 전용이 오히려 더 단순하므로, **허용 목록 확장이 가능해진 뒤에도 이 모델을 유지**한다. |
+| **D2**  | 모든 토큰 승인은 **EIP-2612 `permit`** 으로 처리한다. `KRWMock`·`LocalCurrencyToken` 둘 다 `ERC20Permit`을 구현하고, 서명은 백엔드가(키 보유) 만들고 제출은 릴레이어가 한다.     | D1의 직접 귀결. 지갑별 가스 지급 절차 자체가 소멸한다.                                                                                                                                                                                                                           |
+| **D11** | **데모 규모를 사용자 5인 로테이션 + 가맹점 4곳으로 고정**한다. 지갑은 데브넷 니모닉 index 10–27에서 결정론적으로 파생하고, 데모 재실행용 리셋 커맨드를 제공한다.                 | 시연 시나리오에 필요한 최소 규모. 주소가 사전에 확정되므로 허용 목록 확장 요청도 주소 목록 한 줄로 끝난다 (§2.5).                                                                                                                                                                |
+| **D3**  | 취소 분기를 **4가지 자금 소재 상태(S1~S4)** 로 정밀화한다. v2의 "정산 전/후" 2분기는 "가맹점이 unshield했지만 아직 redeem 안 한 상태"를 포함하지 못한다.                         | §5.2                                                                                                                                                                                                                                                                             |
+| **D4**  | **정산 전 취소(S1)는 풀 내부 은닉 역전송으로 처리**한다. 온체인 `cancelBeforeRedeem` 호출은 S2(이미 unshield된 경우)에만 사용한다.                                               | 취소를 unshield로 처리하면 취소의 존재·금액이 공개되어 프라이버시 목적이 훼손된다. 역전송은 가스도 최소다.                                                                                                                                                                       |
+| **D5**  | `ChakExchange`의 취소 함수에 **`bytes32 paymentRef` + `usedRef` 맵**을 추가해 온체인 멱등성을 확보한다.                                                                          | 결제가 풀 내부에서 은닉되므로 컨트랙트는 결제 금액을 알 수 없다. 금액 수준 권한은 백엔드가 갖되, **동일 취소의 재실행만은 온체인에서 차단**한다.                                                                                                                                 |
+| **D6**  | 취소 분기 판정은 **요청 시점이 아니라 실행 시점**에 하고, revert 시 **1회 자동 재분기**한다. 추가로 `pending_approval` 취소 금액만큼 정산 가능액을 소프트 홀드한다(설정 플래그). | 사용자 취소 요청과 가맹점 정산이 경합하면 분기 판정이 뒤집힌다 (§5.4).                                                                                                                                                                                                           |
+| **D7**  | `ChakExchange`에 **`linkedPayer` 매핑**을 두고 `charge`에서 검증한다.                                                                                                            | 백엔드 버그로 엉뚱한 개인지갑에서 출금되는 사고를 온체인에서 차단.                                                                                                                                                                                                               |
+| **D8**  | Privacy Boost는 **`PrivacyPort` 인터페이스로 격리**한다. `MockPrivacyPort`와 실제 SDK 기반 `PbPrivacyPort`를 동일 도메인 흐름에서 선택한다.                                      | Mock은 빠른 개발용이고 PB는 실제 shield/send/unshield/audit를 수행한다. `pb` 설정은 배선 불일치 시 fail-closed한다 (§7.3).                                                                                                                                                       |
+| **D9**  | 비용 리포트는 **`gasUsed`(측정값) × 가정 가스가격 × 가정 ETH/KRW** 의 파라미터 모델로 산출한다.                                                                                  | 데브넷 가스는 사실상 무료(baseFee 251 wei)라 "건당 1~2원"을 직접 측정할 수 없다. 측정 가능한 것은 `gasUsed`뿐이며 이를 정직하게 명시한다 (§14.3).                                                                                                                                |
+| **D10** | 담보 불변식을 `mKRW.balanceOf(Exchange) == LCT.totalSupply()` **등호**로 유지하고 모든 플로우가 이를 보존하도록 설계한다.                                                        | 4개 진입점 전부 양변을 동액 변동시킨다(§4.8 증명). 이 등호가 "대사 소멸" 가설의 온체인 증거물이다.                                                                                                                                                                               |
 
 ---
 
@@ -75,13 +89,13 @@ toss-poc-impl/
 
 ### 1.1 기술 스택
 
-| 영역 | 선택 | 비고 |
-|---|---|---|
-| 컨트랙트 | Solidity 0.8.28, Foundry, OpenZeppelin 5.x | OZ v5의 `_update` 훅이 기술계획서 설계와 일치 |
-| 백엔드 | Node 22, TypeScript, Fastify 5, viem 2.x, `pg`, Postgres 16, zod, pino | viem: 타입 안전 + `signTypedData`(permit)가 편함 |
-| 프론트 | Vite + React 19 + 공유 CSS 디자인 시스템 | 통합 PWA가 역할별 라우트와 반응형 모바일 프레임을 제공 |
-| 실시간 | SSE (`fetch` stream + `Last-Event-ID`) | 커서를 직접 저장·복원하고 WebSocket은 사용하지 않음 |
-| 테스트 | Foundry(컨트랙트), Vitest(단위), Playwright(E2E 시연 시나리오) |
+| 영역     | 선택                                                                   | 비고                                                   |
+| -------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| 컨트랙트 | Solidity 0.8.28, Foundry, OpenZeppelin 5.x                             | OZ v5의 `_update` 훅이 기술계획서 설계와 일치          |
+| 백엔드   | Node 22, TypeScript, Fastify 5, viem 2.x, `pg`, Postgres 16, zod, pino | viem: 타입 안전 + `signTypedData`(permit)가 편함       |
+| 프론트   | Vite + React 19 + 공유 CSS 디자인 시스템                               | 통합 PWA가 역할별 라우트와 반응형 모바일 프레임을 제공 |
+| 실시간   | SSE (`fetch` stream + `Last-Event-ID`)                                 | 커서를 직접 저장·복원하고 WebSocket은 사용하지 않음    |
+| 테스트   | Foundry(컨트랙트), Vitest(단위), Playwright(E2E 시연 시나리오)         |
 
 ---
 
@@ -91,20 +105,20 @@ toss-poc-impl/
 
 2026-07-30 기준 직접 측정.
 
-| 항목 | 값 |
-|---|---|
-| RPC | `https://toss-0.optimism.io/rpc` |
-| 익스플로러 | `https://toss-0.blockexplorer.optimism.io/` |
-| chainId | **420120181** (`0x190a8675`) |
-| 클라이언트 | `reth/v2.3.0` (OP Stack L2) |
-| 블록 타임 | **1초** (100블록/100초 실측) |
-| 블록 가스 리밋 | 60,000,000 |
-| baseFee | ~251 wei |
-| `eth_gasPrice` | ~1,000,251 wei (≈0.001 gwei) |
-| 가스 토큰 | ETH |
-| OP 프리디플로이 | 존재 (`0x42...15` 등) |
+| 항목            | 값                                          |
+| --------------- | ------------------------------------------- |
+| RPC             | `https://toss-0.optimism.io/rpc`            |
+| 익스플로러      | `https://toss-0.blockexplorer.optimism.io/` |
+| chainId         | **420120181** (`0x190a8675`)                |
+| 클라이언트      | `reth/v2.3.0` (OP Stack L2)                 |
+| 블록 타임       | **1초** (100블록/100초 실측)                |
+| 블록 가스 리밋  | 60,000,000                                  |
+| baseFee         | ~251 wei                                    |
+| `eth_gasPrice`  | ~1,000,251 wei (≈0.001 gwei)                |
+| 가스 토큰       | ETH                                         |
+| OP 프리디플로이 | 존재 (`0x42...15` 등)                       |
 
-→ 블록 타임 1초는 기술계획서의 "확정 3~4초"와 정합(3~4블록). "승인 1초 미만"은 preconfirmation/flashblock 수준의 응답을 요구하므로 §7.4에서 별도로 다룬다.
+→ 블록 타임 1초는 기술계획서의 "확정 3~~4초"와 정합(3~~4블록). "승인 1초 미만"은 preconfirmation/flashblock 수준의 응답을 요구하므로 §7.4에서 별도로 다룬다.
 
 ### 2.2 시퀀서 허용 목록
 
@@ -131,19 +145,19 @@ toss-poc-impl/
 
 데브넷 허용 목록은 확장 가능하다. 확장이 필요한 경우는 두 가지뿐이다.
 
-| 상황 | 필요한 확장 |
-|---|---|
+| 상황                                             | 필요한 확장                                            |
+| ------------------------------------------------ | ------------------------------------------------------ |
 | ~~Q0 검증 결과가 touched-address gating인 경우~~ | **해당 없음 — sender-gating으로 확정됨(위 검증 결과)** |
-| 릴레이어를 늘려 부하 테스트를 병렬화하는 경우 | index 28–29 |
+| 릴레이어를 늘려 부하 테스트를 병렬화하는 경우    | index 28–29                                            |
 
 **요청 문구는 이미 확정 가능하다**: "동일 니모닉 index 10–27 (§2.5 표의 18개 주소)을 허용 목록에 추가". 주소가 사전에 결정론적으로 정해져 있고 이미 가스도 있으므로, 확장은 시퀀서 설정 변경 한 번으로 끝난다.
 
 **✅ Q0 검증 완료 (2026-07-30) — sender-gating 확정**
 
-| 테스트 | 결과 |
-|---|---|
-| (a) 허용 목록 밖 주소(index 10)에서 직접 트랜잭션 제출 | **거부** — `-32100 transaction rejected` |
-| (b) 릴레이어(index 2)가 제출, `owner`가 허용 목록 밖인 `permit` 18건 | **전건 성공** |
+| 테스트                                                                | 결과                                           |
+| --------------------------------------------------------------------- | ---------------------------------------------- |
+| (a) 허용 목록 밖 주소(index 10)에서 직접 트랜잭션 제출                | **거부** — `-32100 transaction rejected`       |
+| (b) 릴레이어(index 2)가 제출, `owner`가 허용 목록 밖인 `permit` 18건  | **전건 성공**                                  |
 | (c) 릴레이어가 제출, `payer`·`recipient` 모두 허용 목록 밖인 `charge` | **성공** — tx `0xc0736ae4…b4055`, block 537929 |
 
 (c)에서 mKRW 90,000이 허용 목록 밖 개인지갑(`0xBcd4042D…`)에서 실제로 출금되고, LCT 100,000이 허용 목록 밖 지자체지갑(`0x71bE63f3…`)으로 발행되었다. 결론:
@@ -154,22 +168,24 @@ toss-poc-impl/
 
 ### 2.3 허용 목록 10개 주소 역할 배분
 
-| idx | 주소 | 역할 | 온체인 권한 |
-|---|---|---|---|
-| 0 | `0xf39Fd6e5...92266` | Deployer / Owner (지자체 = 조폐공사 겸) | `DEFAULT_ADMIN_ROLE` |
-| 1 | `0x70997970...c79C8` | **OPERATOR** — 명부 관리, mKRW mint, freeze, forceTransfer, 예산 fund | `OPERATOR_ROLE` |
-| 2 | `0x3C44CdDd...4293BC` | **RELAYER_A** — 충전 / 정산 / 출금 | `RELAYER_ROLE` |
-| 3 | `0x90F79bf6...93b906` | **RELAYER_B** — 취소 (nonce 경합 분리) | `RELAYER_ROLE` |
-| 4 | `0x15d34AAf...C6A65` | **PB_RELAYER** — Privacy Boost 릴레이 제출자 | — |
-| 5 | `0x9965507D...B0A4dc` | **AUDITOR** — 감사자 EOA (감사 뷰 서명) | AuditGateway 등록 |
-| 6 | `0x976EA740...3a0aa9` | PB 컨트랙트 배포자 | — |
-| 7 | `0x14dC7996...3d9955` | 예비 릴레이어 (부하 테스트 병렬 nonce) | `RELAYER_ROLE` |
-| 8 | `0x23618e81...B21E8f` | 예비 | — |
-| 9 | `0xa0Ee7A14...a79720` | CI / E2E 전용 | `RELAYER_ROLE` |
+| idx | 주소                  | 역할                                                                  | 온체인 권한          |
+| --- | --------------------- | --------------------------------------------------------------------- | -------------------- |
+| 0   | `0xf39Fd6e5...92266`  | Deployer / Owner (지자체 = 조폐공사 겸)                               | `DEFAULT_ADMIN_ROLE` |
+| 1   | `0x70997970...c79C8`  | **OPERATOR** — 명부 관리, mKRW mint, freeze, forceTransfer, 예산 fund | `OPERATOR_ROLE`      |
+| 2   | `0x3C44CdDd...4293BC` | **RELAYER_A** — 충전 / 정산 / 출금                                    | `RELAYER_ROLE`       |
+| 3   | `0x90F79bf6...93b906` | **RELAYER_B** — 취소 (nonce 경합 분리)                                | `RELAYER_ROLE`       |
+| 4   | `0x15d34AAf...C6A65`  | **PB_RELAYER** — Privacy Boost 릴레이 제출자                          | —                    |
+| 5   | `0x9965507D...B0A4dc` | **AUDITOR** — 감사자 EOA (감사 뷰 서명)                               | AuditGateway 등록    |
+| 6   | `0x976EA740...3a0aa9` | PB 컨트랙트 배포자                                                    | —                    |
+| 7   | `0x14dC7996...3d9955` | 예비 릴레이어 (부하 테스트 병렬 nonce)                                | `RELAYER_ROLE`       |
+| 8   | `0x23618e81...B21E8f` | 예비                                                                  | —                    |
+| 9   | `0xa0Ee7A14...a79720` | CI / E2E 전용                                                         | `RELAYER_ROLE`       |
 
 사용자·가맹점 지갑은 **같은 니모닉의 index 10–27**에서 파생한다 (§2.5). D1 모델에서 이들은 트랜잭션을 제출하지 않으므로 허용 목록에 없어도 동작하며, 확장이 필요해질 경우 요청할 주소가 사전에 확정되어 있다.
 
 ### 2.4 환경 변수
+
+> ⚠️ **여기 표는 일부가 빠져 있다.** 기준은 [`../.env.example`](../.env.example)이다.
 
 ```bash
 # chain
@@ -238,23 +254,21 @@ pnpm pb:local:status      # PB readiness·배선·등록·API adapter 검증
 pnpm pb:local:fresh       # PB 로컬 체인/개발 DB까지 명시적으로 새로 생성
 ```
 
-
-
 ### 2.5 데모 규모 — 사용자 5인 로테이션 (D11)
 
 시연은 **사용자 5인 로테이션 + 가맹점 4곳**으로 고정한다. 지갑 18개는 데브넷 니모닉(`test ... junk`) index 10–27에서 파생한다. 별도 니모닉을 쓰지 않는 이유는 §2.2의 확장 시나리오에서 요청할 주소를 사전에 확정해 두기 위함이다. 전 주소 **가스 프리펀딩 완료 상태(10000 ETH)** 로 실측 확인했다.
 
-| 페르소나 | 개인 지갑 (mKRW) | 정산/지자체 지갑 (LCT) |
-|---|---|---|
-| 사용자 1 김민수 | idx10 `0xBcd4042D…54096` | idx11 `0x71bE63f3…c5788` |
-| 사용자 2 이서연 | idx12 `0xFABB0ac9…51694a` | idx13 `0x1CBd3b27…73C9Ec` |
-| 사용자 3 박지훈 | idx14 `0xdF3e18d6…C7097` | idx15 `0xcd3B766C…64ce71` |
-| 사용자 4 최유진 | idx16 `0x2546BcD3…ECEc30` | idx17 `0xbDA5747b…1B197E` |
-| 사용자 5 정하나 | idx18 `0xdD2FD458…Bf44C0` | idx19 `0x8626f694…9C1199` |
-| 가맹점 1 동네슈퍼 | idx20 `0x09DB0a93…2Dd55f` | idx21 `0x02484cb5…f6627D` |
+| 페르소나            | 개인 지갑 (mKRW)           | 정산/지자체 지갑 (LCT)    |
+| ------------------- | -------------------------- | ------------------------- |
+| 사용자 1 김민수     | idx10 `0xBcd4042D…54096`   | idx11 `0x71bE63f3…c5788`  |
+| 사용자 2 이서연     | idx12 `0xFABB0ac9…51694a`  | idx13 `0x1CBd3b27…73C9Ec` |
+| 사용자 3 박지훈     | idx14 `0xdF3e18d6…C7097`   | idx15 `0xcd3B766C…64ce71` |
+| 사용자 4 최유진     | idx16 `0x2546BcD3…ECEc30`  | idx17 `0xbDA5747b…1B197E` |
+| 사용자 5 정하나     | idx18 `0xdD2FD458…Bf44C0`  | idx19 `0x8626f694…9C1199` |
+| 가맹점 1 동네슈퍼   | idx20 `0x09DB0a93…2Dd55f`  | idx21 `0x02484cb5…f6627D` |
 | 가맹점 2 우리정육점 | idx22 `0x08135Da0…5CC1BbE` | idx23 `0x5E661B79…2743F1` |
-| 가맹점 3 헤어살롱 | idx24 `0x61097BA7…5fc295` | idx25 `0xDf37F81d…C70913` |
-| 가맹점 4 튼튼약국 | idx26 `0x553BC17A…3a7931` | idx27 `0x87BdCE72…C78b5e` |
+| 가맹점 3 헤어살롱   | idx24 `0x61097BA7…5fc295`  | idx25 `0xDf37F81d…C70913` |
+| 가맹점 4 튼튼약국   | idx26 `0x553BC17A…3a7931`  | idx27 `0x87BdCE72…C78b5e` |
 
 > 파생 규칙: `m/44'/60'/0'/0/{index}`. 개인 지갑 = `10 + 2k`, 정산 지갑 = `11 + 2k` (사용자 `k=0..4`), 가맹점은 `20 + 2j`, `21 + 2j` (`j=0..3`).
 > 공개된 테스트 니모닉을 쓰므로 **가치 없는 데브넷 전용**이다. 키는 그래도 §6.2의 AES-256-GCM 키스토어를 거쳐 저장한다 — 운영 전환 시 신규 니모닉 + KMS로 교체되는 경로를 PoC에서 그대로 검증하기 위함이다.
@@ -295,34 +309,34 @@ pnpm demo:seed       # 시딩만
 
 ### 3.1 자산
 
-| 자산 | 컨트랙트 | decimals | 의미 |
-|---|---|---|---|
-| mKRW | `KRWMock` | **0** | 원화 스테이블코인 목업. 1 = 1원 |
-| LCT | `LocalCurrencyToken` | **0** | 지역화폐 토큰. 1 = 1원 |
+| 자산 | 컨트랙트             | decimals | 의미                            |
+| ---- | -------------------- | -------- | ------------------------------- |
+| mKRW | `KRWMock`            | **0**    | 원화 스테이블코인 목업. 1 = 1원 |
+| LCT  | `LocalCurrencyToken` | **0**    | 지역화폐 토큰. 1 = 1원          |
 
 `decimals = 0`이므로 모든 금액은 `uint256` 정수 원 단위다. 스케일링·부동소수 오차가 구조적으로 발생하지 않는다. 프론트/백엔드도 전부 정수(원)로 다루며, `packages/shared/amount.ts`에서 표시 포맷만 담당한다.
 
 ### 3.2 지갑 4종
 
-| 지갑 | 보유 | 트랜잭션 제출 | 온체인 등록 |
-|---|---|---|---|
-| 사용자 개인 지갑 | mKRW | **없음** (D1) | 없음. `linkedPayer`로 Exchange에 연결 (D7) |
-| 사용자 지자체 지갑 | LCT (풀 내부) | **없음** | `KYCRegistry` |
-| 가맹점 지자체 지갑 (**정산 지갑**) | LCT (풀 내부) + 정산받은 mKRW | **없음** | `MerchantRegistry` |
-| 가맹점 개인 지갑 | 출금해 간 mKRW | **없음** | 없음 |
+| 지갑                               | 보유                          | 트랜잭션 제출 | 온체인 등록                                |
+| ---------------------------------- | ----------------------------- | ------------- | ------------------------------------------ |
+| 사용자 개인 지갑                   | mKRW                          | **없음** (D1) | 없음. `linkedPayer`로 Exchange에 연결 (D7) |
+| 사용자 지자체 지갑                 | LCT (풀 내부)                 | **없음**      | `KYCRegistry`                              |
+| 가맹점 지자체 지갑 (**정산 지갑**) | LCT (풀 내부) + 정산받은 mKRW | **없음**      | `MerchantRegistry`                         |
+| 가맹점 개인 지갑                   | 출금해 간 mKRW                | **없음**      | 없음                                       |
 
 키는 전부 지자체(백엔드)가 보관한다. "개인 지갑"은 **권한 경계**를 표현하는 개념이며 — 백엔드는 개인 지갑 자금을 본인 요청 없이 움직이지 않는다 — PoC에서 키 보관 주체는 동일하다. 이 점은 시연 시 명확히 설명해야 한다.
 
 ### 3.3 불변식 (테스트·모니터링 대상)
 
-| ID | 불변식 | 검증 위치 |
-|---|---|---|
-| **I1** | `mKRW.balanceOf(Exchange) == LCT.totalSupply()` | Foundry invariant test + `/admin/metrics` 게이지 |
-| **I2** | 모든 개인 지갑에 대해 `LCT.balanceOf(개인지갑) == 0` | 전송 훅이 구조적으로 보장 + 네거티브 테스트 |
-| **I3** | `LCT.balanceOf(PrivacyPool) == Σ(풀 내부 은닉 잔액)` | PB 인덱서 대조 잡 (5분 주기) |
-| **I4** | `Σ subsidy.pullSubsidy == Σ charge.grossAmount × bps / 10000` | 이벤트 대조 |
-| **I5** | 모든 결제에 대해 `cancelled_amount <= amount` | DB CHECK 제약 + 온체인 `usedRef` |
-| **I6** | `Σ redeem - Σ cancelAfterRedeem == Σ 가맹점 정산지갑 mKRW 유입` | 이벤트 대조 |
+| ID     | 불변식                                                          | 검증 위치                                        |
+| ------ | --------------------------------------------------------------- | ------------------------------------------------ |
+| **I1** | `mKRW.balanceOf(Exchange) == LCT.totalSupply()`                 | Foundry invariant test + `/admin/metrics` 게이지 |
+| **I2** | 모든 개인 지갑에 대해 `LCT.balanceOf(개인지갑) == 0`            | 전송 훅이 구조적으로 보장 + 네거티브 테스트      |
+| **I3** | `LCT.balanceOf(PrivacyPool) == Σ(풀 내부 은닉 잔액)`            | PB 인덱서 대조 잡 (5분 주기)                     |
+| **I4** | `Σ subsidy.pullSubsidy == Σ charge.grossAmount × bps / 10000`   | 이벤트 대조                                      |
+| **I5** | 모든 결제에 대해 `cancelled_amount <= amount`                   | DB CHECK 제약 + 온체인 `usedRef`                 |
+| **I6** | `Σ redeem - Σ cancelAfterRedeem == Σ 가맹점 정산지갑 mKRW 유입` | 이벤트 대조                                      |
 
 **I1이 가장 중요하다.** "원장 단일화로 대사 업무가 소멸하는가" 가설의 온체인 증거물이다. 현행은 조폐공사 원장과 은행 통장 2개를 맞춰야 하지만, 토큰화 시스템에서는 이 등호가 항상 성립하며 **불일치가 발생할 수 있는 상태 자체가 존재하지 않는다**. 운영자 콘솔에 실시간 게이지로 상시 노출한다.
 
@@ -334,19 +348,19 @@ pnpm demo:seed       # 시딩만
 
 ### 4.1 권한 매트릭스
 
-| 함수 | Owner | OPERATOR | RELAYER | Exchange | 그 외 |
-|---|:-:|:-:|:-:|:-:|:-:|
-| `KRWMock.mint` | | ✅ | | | |
-| `KYCRegistry.setKYC` / `revoke` | | ✅ | | | |
-| `MerchantRegistry.register` / `setStatus` | | ✅ | | | |
-| `LCT.mint` / `burn` | | | | ✅ | |
-| `LCT.freeze` / `unfreeze` / `pause` | | ✅ | | | |
-| `LCT.forceTransfer` | | ✅ | | | |
-| `LCT.setPrivacyPool` / `setExchange` | ✅ | | | | |
-| `SubsidyTreasury.fund` | | ✅ | | | |
-| `SubsidyTreasury.pullSubsidy` | | | | ✅ | |
-| `Exchange.charge` / `redeem` / `cancel*` | | | ✅ | | |
-| `Exchange.setDiscountRate` / `setLinkedPayer` | | ✅ | | | |
+| 함수                                          | Owner | OPERATOR | RELAYER | Exchange | 그 외 |
+| --------------------------------------------- | :---: | :------: | :-----: | :------: | :---: |
+| `KRWMock.mint`                                |       |    ✅    |         |          |       |
+| `KYCRegistry.setKYC` / `revoke`               |       |    ✅    |         |          |       |
+| `MerchantRegistry.register` / `setStatus`     |       |    ✅    |         |          |       |
+| `LCT.mint` / `burn`                           |       |          |         |    ✅    |       |
+| `LCT.freeze` / `unfreeze` / `pause`           |       |    ✅    |         |          |       |
+| `LCT.forceTransfer`                           |       |    ✅    |         |          |       |
+| `LCT.setPrivacyPool` / `setExchange`          |  ✅   |          |         |          |       |
+| `SubsidyTreasury.fund`                        |       |    ✅    |         |          |       |
+| `SubsidyTreasury.pullSubsidy`                 |       |          |         |    ✅    |       |
+| `Exchange.charge` / `redeem` / `cancel*`      |       |          |   ✅    |          |       |
+| `Exchange.setDiscountRate` / `setLinkedPayer` |       |    ✅    |         |          |       |
 
 ### 4.2 `KRWMock`
 
@@ -643,10 +657,10 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
 
 **`usedRef` 네임스페이스**는 4개 진입점이 공유한다. 따라서 `ref`는 **전역 유일**해야 한다:
 
-| 진입점 | `ref` |
-|---|---|
-| `charge` | `keccak256(charges.id)` |
-| `redeem` | `keccak256(redemptions.id)` |
+| 진입점                                     | `ref`                           |
+| ------------------------------------------ | ------------------------------- |
+| `charge`                                   | `keccak256(charges.id)`         |
+| `redeem`                                   | `keccak256(redemptions.id)`     |
 | `cancelBeforeRedeem` / `cancelAfterRedeem` | `keccak256(cancel_requests.id)` |
 
 전부 UUIDv4 기반이라 충돌하지 않는다. 각 테이블의 `onchain_ref UNIQUE` 제약이 백엔드 측에서도 이를 이중으로 보장한다. `RefAlreadyUsed` revert는 **실패가 아니라 "이미 처리됨"** 이므로, 백엔드는 이를 성공으로 수렴시키고 온체인 이벤트를 조회해 상태를 확정한다 (§8.6 표 참조).
@@ -655,15 +669,15 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
 
 ### 4.8 I1 보존 증명
 
-| 연산 | `mKRW.balanceOf(Exchange)` | `LCT.totalSupply()` |
-|---|---|---|
-| `charge(gross)` | `+payerAmount +subsidyAmount = +gross` | `+gross` |
-| `redeem(amount)` | `-amount` | `-amount` |
-| 결제 (풀 내부 전송) | `0` | `0` |
-| `cancelBeforeRedeem(amount)` | `0` | `-amount +amount = 0` |
-| `cancelAfterRedeem(amount)` | `+amount` | `+amount` |
-| `withdraw` (정산지갑→개인지갑) | `0` | `0` |
-| `forceTransfer` | `0` | `0` |
+| 연산                           | `mKRW.balanceOf(Exchange)`             | `LCT.totalSupply()`   |
+| ------------------------------ | -------------------------------------- | --------------------- |
+| `charge(gross)`                | `+payerAmount +subsidyAmount = +gross` | `+gross`              |
+| `redeem(amount)`               | `-amount`                              | `-amount`             |
+| 결제 (풀 내부 전송)            | `0`                                    | `0`                   |
+| `cancelBeforeRedeem(amount)`   | `0`                                    | `-amount +amount = 0` |
+| `cancelAfterRedeem(amount)`    | `+amount`                              | `+amount`             |
+| `withdraw` (정산지갑→개인지갑) | `0`                                    | `0`                   |
+| `forceTransfer`                | `0`                                    | `0`                   |
 
 **모든 진입점이 양변을 동액 변동시킨다.** 배포 직후 `0 == 0`에서 시작하므로 등호는 영구히 성립한다. Foundry invariant 테스트로 랜덤 콜 시퀀스에 대해 검증한다.
 
@@ -671,14 +685,15 @@ contract ChakExchange is AccessControl, ReentrancyGuard {
 
 기술계획서 §3에는 2종만 기재되어 있다. 구현 중 두 개가 더 필요함이 드러났다.
 
-| # | 소유자 | spender | 토큰 | 용도 |
-|---|---|---|---|---|
-| 1 | 사용자 개인 지갑 | `ChakExchange` | mKRW | 충전 |
-| 2 | 사용자·가맹점 지자체 지갑 | 프라이버시 어댑터 spender | LCT | shield / 은닉 전송 |
-| 3 | **가맹점 정산 지갑** | **`ChakExchange`** | **mKRW** | **정산 후 취소 (S3)** |
-| 4 | **가맹점 정산 지갑** | **`RELAYER_A`** | **mKRW** | **출금** |
+| #   | 소유자                    | spender                   | 토큰     | 용도                  |
+| --- | ------------------------- | ------------------------- | -------- | --------------------- |
+| 1   | 사용자 개인 지갑          | `ChakExchange`            | mKRW     | 충전                  |
+| 2   | 사용자·가맹점 지자체 지갑 | 프라이버시 어댑터 spender | LCT      | shield / 은닉 전송    |
+| 3   | **가맹점 정산 지갑**      | **`ChakExchange`**        | **mKRW** | **정산 후 취소 (S3)** |
+| 4   | **가맹점 정산 지갑**      | **`RELAYER_A`**           | **mKRW** | **출금**              |
 
 **#3과 #4의 spender가 다른 이유** — 승인은 `transferFrom`을 *호출하는 주체*에게 준다.
+
 - S3 취소에서는 `ChakExchange.cancelAfterRedeem`이 내부에서 `krw.transferFrom(merchant, exchange, amt)`을 호출한다 → spender = Exchange.
 - 출금은 릴레이어가 `krw.transferFrom(정산지갑, 개인지갑, amt)`을 직접 호출한다 → spender = 릴레이어.
 
@@ -708,12 +723,12 @@ flowchart LR
   S3 -->|withdraw| S4["S4<br/>가맹점 개인지갑<br/>(mKRW)"]
 ```
 
-| 상태 | 자금 소재 | 취소 처리 | 온체인 호출 | 실자금 이동 |
-|---|---|---|---|---|
-| **S1** | 가맹점 풀 계정 (LCT 은닉) | **풀 내부 은닉 역전송** (가맹점→사용자) | 없음 (PB만) | 없음 |
-| **S2** | 가맹점 정산지갑 (LCT 공개) | `cancelBeforeRedeem` → 사용자 풀에 재shield | 2 tx | 없음 |
-| **S3** | 가맹점 정산지갑 (mKRW) | `cancelAfterRedeem` → 사용자 풀에 재shield | 2 tx | mKRW 차감 |
-| **S4** | 가맹점 개인지갑 (mKRW) | **처리 불가** → `failed`, 직접 협의(민사) | 없음 | — |
+| 상태   | 자금 소재                  | 취소 처리                                   | 온체인 호출 | 실자금 이동 |
+| ------ | -------------------------- | ------------------------------------------- | ----------- | ----------- |
+| **S1** | 가맹점 풀 계정 (LCT 은닉)  | **풀 내부 은닉 역전송** (가맹점→사용자)     | 없음 (PB만) | 없음        |
+| **S2** | 가맹점 정산지갑 (LCT 공개) | `cancelBeforeRedeem` → 사용자 풀에 재shield | 2 tx        | 없음        |
+| **S3** | 가맹점 정산지갑 (mKRW)     | `cancelAfterRedeem` → 사용자 풀에 재shield  | 2 tx        | mKRW 차감   |
+| **S4** | 가맹점 개인지갑 (mKRW)     | **처리 불가** → `failed`, 직접 협의(민사)   | 없음        | —           |
 
 **정상 흐름에서는 S1이 압도적으로 많다.** 가맹점이 정산(redeem)하기 전까지 자금은 풀에 있고, 이때 취소는 결제의 정확한 역전송이다.
 
@@ -766,17 +781,20 @@ sequenceDiagram
 ### 5.3 자금 소재 판정 알고리즘
 
 ```ts
-async function resolveBranch(merchant: Merchant, amount: bigint): Promise<'S1'|'S2'|'S3'|'S4'> {
-  const poolLct = await privacy.balanceOf(merchant.govWallet);        // 은닉 잔액
+async function resolveBranch(
+  merchant: Merchant,
+  amount: bigint,
+): Promise<'S1' | 'S2' | 'S3' | 'S4'> {
+  const poolLct = await privacy.balanceOf(merchant.govWallet); // 은닉 잔액
   if (poolLct >= amount) return 'S1';
 
   const openLct = await lct.read.balanceOf([merchant.govWallet]);
-  if (poolLct + openLct >= amount) return 'S2';   // 필요 시 부분 조합 → 단순화: S2 단독 처리
+  if (poolLct + openLct >= amount) return 'S2'; // 필요 시 부분 조합 → 단순화: S2 단독 처리
 
   const mkrw = await krw.read.balanceOf([merchant.govWallet]);
   if (mkrw >= amount) return 'S3';
 
-  return 'S4';   // 처리 불가
+  return 'S4'; // 처리 불가
 }
 ```
 
@@ -791,10 +809,12 @@ async function resolveBranch(merchant: Merchant, amount: bigint): Promise<'S1'|'
 1. **실행 시점 재판정** — 분기 판정은 가맹점 승인 직후, 트랜잭션 생성 바로 앞에서 수행한다. 요청 시점에 계산한 값은 UI 표시용일 뿐 실행에 쓰지 않는다.
 2. **1회 자동 재분기** — 실행이 잔액 부족으로 revert하면 `resolveBranch`를 다시 돌려 한 단계 아래 상태로 1회 재시도한다. 두 번째도 실패하면 `failed`.
 3. **소프트 홀드** (`CANCEL_SOFT_HOLD=true`, 권장) — `pending_approval`/`approved` 상태 취소 금액의 합만큼 해당 가맹점의 **정산·출금 가능액을 차감**한다.
+
    ```
    redeemable = poolLct  - Σ(pending_cancel_amount)
    withdrawable = mkrw   - Σ(pending_cancel_amount where branch >= S3)
    ```
+
    이는 **운영자 담보금 적립이 아니다** — 가맹점 자기 자금의 인출 순서만 조정하는 것이므로 회의록의 "재원은 가맹점 개인 재원" 원칙에 위배되지 않는다. 시연을 결정론적으로 만들고 S4 실패 케이스를 사실상 제거한다. 홀드 지속 시간은 승인 타임아웃(§16 Q1)으로 상한이 잡힌다.
 
    막혔을 때 돌려주는 코드는 **보류가 없었더라면 됐을 일인지**로 가른다 —
@@ -878,46 +898,54 @@ CREATE TABLE relayer_nonces (
 
 ### 7.1 접점 5곳
 
-| 접점 | 언제 | 공개 여부 |
-|---|---|---|
-| `shield` (예치) | 충전 2단계, 취소 완료 후 사용자 재예치 | 입금 사실·금액 공개 |
-| `send` (은닉 전송) | 결제, **정산 전 취소(S1)** | 완전 은닉 (상대방·금액·잔액) |
-| `unshield` (인출) | 정산 1단계, S2 취소 준비 | 출금 사실·금액 공개, LCT 훅 통과 |
-| `balanceOf` | 잔액 조회 | 소유자·감사자만 |
-| `audit` | 운영자 콘솔 감사 뷰 | 등록된 감사자에게만 |
+| 접점               | 언제                                   | 공개 여부                        |
+| ------------------ | -------------------------------------- | -------------------------------- |
+| `shield` (예치)    | 충전 2단계, 취소 완료 후 사용자 재예치 | 입금 사실·금액 공개              |
+| `send` (은닉 전송) | 결제, **정산 전 취소(S1)**             | 완전 은닉 (상대방·금액·잔액)     |
+| `unshield` (인출)  | 정산 1단계, S2 취소 준비               | 출금 사실·금액 공개, LCT 훅 통과 |
+| `balanceOf`        | 잔액 조회                              | 소유자·감사자만                  |
+| `audit`            | 운영자 콘솔 감사 뷰                    | 등록된 감사자에게만              |
 
 ### 7.2 `PrivacyPort` 인터페이스 (D8)
 
 ```ts
 // packages/privacy/src/port.ts
-export type PbRef = string;    // PB 트랜잭션 참조
+export type PbRef = string; // PB 트랜잭션 참조
 export type Address = `0x${string}`;
 
 export interface PrivacyPort {
   registerAccount(govWallet: Address): Promise<void>;
 
   shield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
-  send(from: Address, to: Address, amount: bigint,
-       memo?: Record<string,string>, operationId?: string): Promise<PbRef>;
+  send(
+    from: Address,
+    to: Address,
+    amount: bigint,
+    memo?: Record<string, string>,
+    operationId?: string,
+  ): Promise<PbRef>;
   unshield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
 
   balanceOf(owner: Address): Promise<bigint>;
   history(owner: Address, limit?: number): Promise<PbEntry[]>;
 
   /** preconfirmed → completed 두 단계를 콜백으로 전달 */
-  watch(ref: PbRef, cb: (s: 'preconfirmed'|'completed'|'failed', d?: unknown) => void): Unsubscribe;
+  watch(
+    ref: PbRef,
+    cb: (s: 'preconfirmed' | 'completed' | 'failed', d?: unknown) => void,
+  ): Unsubscribe;
 
   /** 감사 뷰: 감사자 서명 세션으로 복호화 조회 */
-  auditDecrypt(auditor: Address, target: Address|null, range?: TimeRange): Promise<PbEntry[]>;
+  auditDecrypt(auditor: Address, target: Address | null, range?: TimeRange): Promise<PbEntry[]>;
 }
 ```
 
 ### 7.3 구현 프로파일과 완료 경계
 
-| 프로파일 | 어댑터 | 동작 | 상태 |
-|---|---|---|---|
-| Mock PoC | `MockPrivacyPort` | `shield`/`unshield` 실제 LCT 이동, `send`는 Postgres 내부 은닉 기장 | **완료·기본값** |
-| PB | `PbPrivacyPort` | 실제 SDK/인덱서/relay/pool/AuditGateway | **완료·명시적 설정 필요** |
+| 프로파일 | 어댑터            | 동작                                                                | 상태                      |
+| -------- | ----------------- | ------------------------------------------------------------------- | ------------------------- |
+| Mock PoC | `MockPrivacyPort` | `shield`/`unshield` 실제 LCT 이동, `send`는 Postgres 내부 은닉 기장 | **완료·기본값**           |
+| PB       | `PbPrivacyPort`   | 실제 SDK/인덱서/relay/pool/AuditGateway                             | **완료·명시적 설정 필요** |
 
 PB 계정은 커스터디 지갑 서명에서 파생하며, SDK가 생성한 복구 니모닉은 앱
 키스토어 master key로 AES-256-GCM 암호화해 `pb_accounts`에 저장한다. 계정/operation
@@ -948,10 +976,10 @@ PB WASM 암호화 transport로 전달한다. 운영에서 app-id bootstrap까지
 
 ### 7.4 지연 특성
 
-| 단계 | 목표 | 근거 |
-|---|---|---|
+| 단계           | 목표  | 근거                                                                                           |
+| -------------- | ----- | ---------------------------------------------------------------------------------------------- |
 | `preconfirmed` | < 1초 | 사용자 화면 "결제 완료" + 가맹점 실시간 알림. **손님이 보는 앞에서 1초 안에 울리는 것이 목표** |
-| `completed` | 3~4초 | 영수증 확정 = 정산 확정. 1초 블록 × 3~4블록 |
+| `completed`    | 3~4초 | 영수증 확정 = 정산 확정. 1초 블록 × 3~4블록                                                    |
 
 데브넷 블록 타임이 1초이므로 단순 블록 포함만으로는 1초 미만을 보장할 수 없다. **`preconfirmed`의 정의를 명확히 해야 한다** — PB 릴레이의 수락 응답(mempool/시퀀서 수락) 시점으로 정의하고, 실측 p50/p95/p99를 `/admin/metrics`에 상시 노출한다. 목표 미달 시 사용자 UX를 "승인 요청 중 → 승인 완료" 2단으로 조정하는 것을 대안으로 준비한다.
 
@@ -963,15 +991,16 @@ PB WASM 암호화 transport로 전달한다. 운영에서 app-id bootstrap까지
 - PB 감사 응답은 **거래 단위가 아니라 note 단위**이고, 계정별 시야다. 한 번의
   11,000원 전송이 샌드박스에서 이렇게 돌아왔다.
 
-  | 어느 장부 | from → to | 금액 |
-  |---|---|---|
-  | 보낸 쪽 | 김민수 → 동네슈퍼 | 10,000 (쓴 노트) |
-  | 보낸 쪽 | 김민수 → 동네슈퍼 | 9,000 (쓴 노트) |
-  | 보낸 쪽 | 김민수 → 김민수 | 8,000 (거스름) |
-  | 받는 쪽 | 김민수 → 동네슈퍼 | 11,000 (= 19,000 − 8,000) |
+  | 어느 장부 | from → to         | 금액                      |
+  | --------- | ----------------- | ------------------------- |
+  | 보낸 쪽   | 김민수 → 동네슈퍼 | 10,000 (쓴 노트)          |
+  | 보낸 쪽   | 김민수 → 동네슈퍼 | 9,000 (쓴 노트)           |
+  | 보낸 쪽   | 김민수 → 김민수   | 8,000 (거스름)            |
+  | 받는 쪽   | 김민수 → 동네슈퍼 | 11,000 (= 19,000 − 8,000) |
 
   인출도 같다 — 40,000원 인출이 5,000·10,000·20,000… 노트로 흩어져 적힌다.
   예치는 노트를 새로 만드는 일이라 쪼개지지 않는다.
+
 - 그래서 `PbEntry.viewer`(어느 계정 장부에서 읽었는지)를 함께 싣고, `domain/auditFold`가
   (사건을 낸 계정, `createdAt` 초)로 묶어 한 줄로 세운다. 받는 쪽 장부에서 읽은 줄이
   실제로 오간 금액이고, 없으면 쓴 노트에서 거스름을 빼서 셈한다. 쓴 노트와 거스름은
@@ -1049,30 +1078,35 @@ CREATE TABLE idempotency_keys (
 전이는 전부 `UPDATE ... WHERE id = $1 AND status = $expected` 형태의 낙관적 잠금이다. `rowCount === 0`이면 다른 워커가 이미 진행했다는 뜻이므로 조용히 종료한다 — **이중 실행이 구조적으로 불가능**하다.
 
 **charges**
+
 ```
 created → chain_submitted → chain_confirmed → shield_submitted → completed
    └────────────────────── failed ──────────────────────┘
 ```
 
 **payments**
+
 ```
 created → pb_submitted → preconfirmed → completed
    └──────────── failed ─────────────┘
 ```
 
 **redemptions**
+
 ```
 created → unshield_submitted → unshielded → redeem_submitted → completed
    └────────────────────── failed ──────────────────────┘
 ```
 
 **withdrawals**
+
 ```
 created → submitted → completed
    └──── failed ────┘
 ```
 
 **cancel_requests**
+
 ```
 pending_approval → approved → executing → post_shield → completed
        │              │           │
@@ -1088,12 +1122,16 @@ pending_approval → approved → executing → post_shield → completed
 ```ts
 // 부팅 직후 1회 + 5초 주기
 async function sweep() {
-  for (const t of ['charges','payments','redemptions','withdrawals','cancel_requests']) {
-    const stale = await db.selectFrom(t)
+  for (const t of ['charges', 'payments', 'redemptions', 'withdrawals', 'cancel_requests']) {
+    const stale = await db
+      .selectFrom(t)
       .where('status', 'not in', TERMINAL[t])
       .where('updated_at', '<', new Date(Date.now() - 10_000))
-      .forUpdate().skipLocked().limit(50).execute();
-    for (const row of stale) await resume(t, row);   // 상태별 핸들러로 디스패치
+      .forUpdate()
+      .skipLocked()
+      .limit(50)
+      .execute();
+    for (const row of stale) await resume(t, row); // 상태별 핸들러로 디스패치
   }
 }
 ```
@@ -1114,15 +1152,15 @@ enqueue(fn, relayer) → chain_txs(queued)
 
 revert reason은 커스텀 에러 셀렉터로 디코딩해 사용자에게 정확한 문구를 전달한다.
 
-| 커스텀 에러 | API 에러 코드 | 사용자 문구 |
-|---|---|---|
-| `InsufficientBudget` | `SUBSIDY_EXHAUSTED` | 금일 판매가 마감되었습니다 |
+| 커스텀 에러                 | API 에러 코드          | 사용자 문구                                                |
+| --------------------------- | ---------------------- | ---------------------------------------------------------- |
+| `InsufficientBudget`        | `SUBSIDY_EXHAUSTED`    | 금일 판매가 마감되었습니다                                 |
 | `InsufficientMerchantFunds` | `MERCHANT_FUNDS_SHORT` | 가맹점 정산 잔액이 부족합니다. 가맹점과 직접 협의해 주세요 |
-| `TransferNotAllowed` | `POLICY_BLOCKED` | 정책상 허용되지 않는 거래입니다 |
-| `AccountFrozen` | `ACCOUNT_FROZEN` | 계정이 일시 정지되었습니다 |
-| `NotActiveMerchant` | `MERCHANT_INACTIVE` | 가맹점 상태를 확인해 주세요 |
-| `RefAlreadyUsed` | (내부) | — (멱등 처리, 성공으로 수렴) |
-| `PayerNotLinked` | (내부 500) | 일시적인 오류 (버그 신호) |
+| `TransferNotAllowed`        | `POLICY_BLOCKED`       | 정책상 허용되지 않는 거래입니다                            |
+| `AccountFrozen`             | `ACCOUNT_FROZEN`       | 계정이 일시 정지되었습니다                                 |
+| `NotActiveMerchant`         | `MERCHANT_INACTIVE`    | 가맹점 상태를 확인해 주세요                                |
+| `RefAlreadyUsed`            | (내부)                 | — (멱등 처리, 성공으로 수렴)                               |
+| `PayerNotLinked`            | (내부 500)             | 일시적인 오류 (버그 신호)                                  |
 
 ---
 
@@ -1322,22 +1360,33 @@ CREATE TABLE latency_samples (               -- preconfirm/complete 지연 분�
 
 ## 10. API 명세
 
+> ⚠️ **인증 관련 서술이 낡았다.** 데모 게이트(scrypt 로그인)가 `/health`와
+> `/auth/signin`을 뺀 모든 경로를 덮고, 단건 조회는 당사자에게만 열리며,
+> 운영자 페르소나는 `is_admin` 계정에만 발급된다. README의 '접근 통제'를 보라.
+
 인증: `POST /auth/login`으로 데모 페르소나 선택 → JWT(HS256, 12h) → `Authorization: Bearer`. 실명확인·비밀번호는 PoC 범위 외.
 
 공통 에러 포맷:
+
 ```json
-{ "error": { "code": "MERCHANT_FUNDS_SHORT", "message": "가맹점 정산 잔액이 부족합니다", "detail": {} } }
+{
+  "error": {
+    "code": "MERCHANT_FUNDS_SHORT",
+    "message": "가맹점 정산 잔액이 부족합니다",
+    "detail": {}
+  }
+}
 ```
 
 ### 10.1 공통 / 사용자
 
-| Method | Path | 설명 |
-|---|---|---|
-| `POST` | `/auth/login` | `{personaId}` → `{token, actor}` |
-| `GET` | `/me` | 프로필 + 지갑 주소 |
-| `GET` | `/me/balance` | `{lct, mkrwPersonal}` (풀·체인 직접 조회) |
-| `GET` | `/me/history?cursor=` | 충전·결제·취소 통합 내역 |
-| `GET` | `/me/feed` | **SSE** — 결제 상태, 취소 결과 |
+| Method | Path                  | 설명                                      |
+| ------ | --------------------- | ----------------------------------------- |
+| `POST` | `/auth/login`         | `{personaId}` → `{token, actor}`          |
+| `GET`  | `/me`                 | 프로필 + 지갑 주소                        |
+| `GET`  | `/me/balance`         | `{lct, mkrwPersonal}` (풀·체인 직접 조회) |
+| `GET`  | `/me/history?cursor=` | 충전·결제·취소 통합 내역                  |
+| `GET`  | `/me/feed`            | **SSE** — 결제 상태, 취소 결과            |
 
 ### 10.2 충전
 
@@ -1348,6 +1397,7 @@ POST /charges
 201 { "id":"...", "grossAmount":100000, "payerAmount":90000,
       "subsidyAmount":10000, "status":"chain_submitted" }
 ```
+
 `GET /charges/:id` 로 폴링 또는 SSE 수신. 실패 시 `failure_code` 포함.
 
 ### 10.3 QR 결제
@@ -1369,6 +1419,7 @@ POST /payments
 ```
 
 처리 순서 (§6 기술계획서 준수):
+
 1. HMAC 서명 검증 / `exp` 만료 / nonce 미사용 / 가맹점 활성 / 사용자 동결·KYC 유효
 2. `payments` 행 생성 (`created`). `qr_nonce UNIQUE` 제약이 **DB 레벨에서 이중 스캔을 차단**
 3. 풀 은닉 전송 제출 (`pb_submitted`)
@@ -1377,12 +1428,12 @@ POST /payments
 
 ### 10.4 정산 / 출금 (가맹점)
 
-| Method | Path | 본문 | 비고 |
-|---|---|---|---|
-| `POST` | `/redemptions` | `{amount, idempotencyKey}` | unshield + redeem, 같은 블록 목표 |
-| `GET` | `/merchant/summary` | — | 미정산 LCT, 정산된 mKRW, **소프트 홀드액**, 승인 대기 N건 |
-| `POST` | `/merchant/withdrawals` | `{amount, idempotencyKey}` | 정산지갑 mKRW → 개인지갑 |
-| `GET` | `/merchant/feed` | — | **SSE** — 결제 도착, 취소 승인 요청 |
+| Method | Path                    | 본문                       | 비고                                                      |
+| ------ | ----------------------- | -------------------------- | --------------------------------------------------------- |
+| `POST` | `/redemptions`          | `{amount, idempotencyKey}` | unshield + redeem, 같은 블록 목표                         |
+| `GET`  | `/merchant/summary`     | —                          | 미정산 LCT, 정산된 mKRW, **소프트 홀드액**, 승인 대기 N건 |
+| `POST` | `/merchant/withdrawals` | `{amount, idempotencyKey}` | 정산지갑 mKRW → 개인지갑                                  |
+| `GET`  | `/merchant/feed`        | —                          | **SSE** — 결제 도착, 취소 승인 요청                       |
 
 `/redemptions`와 `/merchant/withdrawals`는 소프트 홀드를 반영한 가능액을 초과하면 `409 AMOUNT_HELD_BY_PENDING_CANCEL`로 거절한다.
 
@@ -1394,31 +1445,32 @@ POST /refund-requests                          # 사용자. 정산 전/후 구�
 
 201 { "id":"...", "status":"pending_approval", "expiresAt":"..." }
 ```
+
 **즉시 집행이 아니다.** `pending_approval`을 만들고 가맹점 승인을 기다린다.
 
-| Method | Path | 설명 |
-|---|---|---|
-| `GET` | `/refund-requests/:id/status` | `pending_approval\|approved\|executing\|completed\|rejected\|expired\|failed` (+`failure_code`) |
-| `GET` | `/merchant/refund-approvals` | 가맹점 승인 대기 목록 |
-| `POST` | `/merchant/refund-approvals/:id` | `{approve: boolean, idempotencyKey}` |
+| Method | Path                             | 설명                                                                                            |
+| ------ | -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET`  | `/refund-requests/:id/status`    | `pending_approval\|approved\|executing\|completed\|rejected\|expired\|failed` (+`failure_code`) |
+| `GET`  | `/merchant/refund-approvals`     | 가맹점 승인 대기 목록                                                                           |
+| `POST` | `/merchant/refund-approvals/:id` | `{approve: boolean, idempotencyKey}`                                                            |
 
 > v1의 `GET /merchant/refund-notices`, `POST /merchant/refund-notices/:id/dispute`는 **제거**한다 — 가맹점 승인이 선행되므로 사후 이의제기 절차가 불필요하다.
 
 ### 10.6 운영자 콘솔
 
-| Method | Path | 설명 |
-|---|---|---|
-| `GET` | `/admin/metrics` | **I1 담보 게이지**, 거래량, 지연 분포(p50/p95/p99), 예산 잔액, 실패 건수 |
-| `GET` | `/admin/audit?target=&from=&to=` | 복호화된 풀 거래 조회 (감사 뷰). 열람 기록 남김 |
-| `GET` | `/admin/audit/reads` | 감사 열람 이력 |
-| `POST` | `/admin/kyc` | `{address, expiry}` / `DELETE` = revoke |
-| `POST` | `/admin/merchants` | `{address, regionCode, businessCode}` / `PATCH` = setStatus |
-| `POST` | `/admin/freeze` · `/admin/unfreeze` | `{address}` |
-| `POST` | `/admin/force-recover` | `{from, to, amount, reason}` → freeze 후 `forceTransfer` |
-| `POST` | `/admin/subsidy/fund` | `{amount}` |
-| `POST` | `/admin/onramp` | `{address, amount}` → `KRWMock.mint` (온램프 목업) |
-| `GET` | `/admin/report` | 비용 비교 리포트 (§14.3) |
-| `GET` | `/admin/feed` | **SSE** — 전체 이벤트 스트림 (시연 화면용) |
+| Method | Path                                | 설명                                                                     |
+| ------ | ----------------------------------- | ------------------------------------------------------------------------ |
+| `GET`  | `/admin/metrics`                    | **I1 담보 게이지**, 거래량, 지연 분포(p50/p95/p99), 예산 잔액, 실패 건수 |
+| `GET`  | `/admin/audit?target=&from=&to=`    | 복호화된 풀 거래 조회 (감사 뷰). 열람 기록 남김                          |
+| `GET`  | `/admin/audit/reads`                | 감사 열람 이력                                                           |
+| `POST` | `/admin/kyc`                        | `{address, expiry}` / `DELETE` = revoke                                  |
+| `POST` | `/admin/merchants`                  | `{address, regionCode, businessCode}` / `PATCH` = setStatus              |
+| `POST` | `/admin/freeze` · `/admin/unfreeze` | `{address}`                                                              |
+| `POST` | `/admin/force-recover`              | `{from, to, amount, reason}` → freeze 후 `forceTransfer`                 |
+| `POST` | `/admin/subsidy/fund`               | `{amount}`                                                               |
+| `POST` | `/admin/onramp`                     | `{address, amount}` → `KRWMock.mint` (온램프 목업)                       |
+| `GET`  | `/admin/report`                     | 비용 비교 리포트 (§14.3)                                                 |
+| `GET`  | `/admin/feed`                       | **SSE** — 전체 이벤트 스트림 (시연 화면용)                               |
 
 ---
 
@@ -1436,6 +1488,7 @@ POST /refund-requests                          # 사용자. 정산 전/후 구�
   "sig": "HMAC-SHA256(QR_HMAC_SECRET, canonical(v,merchantId,amount,nonce,exp))"
 }
 ```
+
 인코딩: `chak://pay?d=<base64url(JSON)>`
 
 - `canonical()`은 키 정렬 + 구분자 고정으로 서명 대상 바이트를 일의적으로 결정한다. 서명 검증은 `timingSafeEqual`.
@@ -1444,6 +1497,7 @@ POST /refund-requests                          # 사용자. 정산 전/후 구�
 - 정적 QR: `nonce` 없음, `exp` 없음. 금액은 사용자가 입력. 이중 스캔 방어는 멱등성 키에만 의존한다 — 정적 QR은 반복 결제가 정상 동작이므로 nonce를 붙일 수 없다. 이 차이를 문서화한다.
 
 **중복 결제 이중 방어**
+
 1. 모든 변경 API가 `idempotencyKey`를 요구한다. `(caller, key)` PK라 재시도는 DB에서 무시되고 기존 응답이 반환된다.
 2. 동적 QR의 `nonce`는 1회용이라, **다른 멱등성 키로 두 번 스캔해도 두 번째는 실패**한다.
 
@@ -1468,57 +1522,60 @@ GET /admin/feed
 
 ## 13. 프론트엔드
 
+> ⚠️ **이 절은 현재 구현과 다르다.** 페르소나 선택 화면과 콘솔의 여러 칸을
+> 이후 걷어냈다. 실제 화면 구성은 `apps/web/src/routes/`와 루트 README를 보라.
+
 단일 PWA(`apps/web`)가 `/user`, `/merchant`, `/admin` 역할별 라우트를 제공한다. 데스크톱에서는 사용자·가맹점 화면을 모바일 프레임 안에 렌더링하고, 실제 모바일 뷰포트에서는 프레임을 제거한다. 시연 분리가 필요하면 한 빌드를 역할별 오리진으로 제공한다.
 
 ### 13.1 사용자 라우트 (`/user`)
 
-| 화면 | 내용 |
-|---|---|
-| 로그인 | 데모 페르소나 선택 |
-| 홈 | LCT 잔액, 개인지갑 mKRW 잔액, 충전 버튼 |
-| 충전 | 금액 입력 → "9만원 내고 10만원" 분해 표시 → 진행 상태 |
-| QR 스캔 | 카메라 or **QR 이미지 붙여넣기/선택** (데스크톱 시연용 필수) |
-| 결제 확인 | 가맹점명·금액 확인 → 결제 |
-| 결제 완료 | 1초 내 "결제 완료". `completed` 시 영수증 확정 표시 |
-| 내역 | 결제·충전·취소 목록, 항목별 취소 요청 버튼 |
-| **취소 요청** | 금액 확인 → 요청 → **"가맹점 승인 대기중"** 상태 표시 (v2 §11) |
+| 화면          | 내용                                                                      |
+| ------------- | ------------------------------------------------------------------------- |
+| 로그인        | 데모 페르소나 선택                                                        |
+| 홈            | LCT 잔액, 개인지갑 mKRW 잔액, 충전 버튼                                   |
+| 충전          | 금액 입력 → "9만원 내고 10만원" 분해 표시 → 진행 상태                     |
+| QR 스캔       | 카메라 or **QR 이미지 붙여넣기/선택** (데스크톱 시연용 필수)              |
+| 결제 확인     | 가맹점명·금액 확인 → 결제                                                 |
+| 결제 완료     | 1초 내 "결제 완료". `completed` 시 영수증 확정 표시                       |
+| 내역          | 결제·충전·취소 목록, 항목별 취소 요청 버튼                                |
+| **취소 요청** | 금액 확인 → 요청 → **"가맹점 승인 대기중"** 상태 표시 (v2 §11)            |
 | **취소 결과** | 완료 / **거절·실패 시 안내 문구**("가맹점과 직접 협의해 주세요") (v2 §11) |
 
 ### 13.2 가맹점 라우트 (`/merchant`)
 
-| 화면 | 내용 |
-|---|---|
-| 대시보드 | 금일 매출, 미정산 LCT, 정산된 mKRW, 취소 N건, **승인 대기 N건** (v2 §11) |
-| QR 표시 | 금액 입력 → 동적 QR 표시 / 정적 QR 탭 |
-| 실시간 알림 | SSE 결제 도착 토스트 + 사운드 |
+| 화면          | 내용                                                                      |
+| ------------- | ------------------------------------------------------------------------- |
+| 대시보드      | 금일 매출, 미정산 LCT, 정산된 mKRW, 취소 N건, **승인 대기 N건** (v2 §11)  |
+| QR 표시       | 금액 입력 → 동적 QR 표시 / 정적 QR 탭                                     |
+| 실시간 알림   | SSE 결제 도착 토스트 + 사운드                                             |
 | **취소 승인** | 승인 대기 카드 목록 → 승인/거절 버튼. **취소 QR 발급 방식 폐기** (v2 §11) |
-| 정산 | 금액 입력 → 즉시 정산. 소프트 홀드액 별도 표시 |
-| 출금 | 정산지갑 mKRW → 개인지갑 |
-| 내역 | 결제·정산·출금·취소 |
+| 정산          | 금액 입력 → 즉시 정산. 소프트 홀드액 별도 표시                            |
+| 출금          | 정산지갑 mKRW → 개인지갑                                                  |
+| 내역          | 결제·정산·출금·취소                                                       |
 
 **v2 §11 화면 수정 사항 반영 확인표**
 
-| v2 요구 | 반영 |
-|---|---|
+| v2 요구                                                   | 반영                          |
+| --------------------------------------------------------- | ----------------------------- |
 | '법인지갑' → '정산 지갑' (아키텍처·지갑 구조·어드민 라벨) | ✅ 전체 문구 `정산 지갑` 통일 |
-| 취소 QR 발급 방식 → 승인 대기 카드 + 승인 버튼 | ✅ 가맹점 취소 승인 화면 |
-| 대시보드에 '승인 대기 N건' 추가 | ✅ |
-| 사용자 뷰 '가맹점 승인 대기중' 상태 화면 | ✅ |
-| 거절/실패 시 안내 문구 | ✅ |
+| 취소 QR 발급 방식 → 승인 대기 카드 + 승인 버튼            | ✅ 가맹점 취소 승인 화면      |
+| 대시보드에 '승인 대기 N건' 추가                           | ✅                            |
+| 사용자 뷰 '가맹점 승인 대기중' 상태 화면                  | ✅                            |
+| 거절/실패 시 안내 문구                                    | ✅                            |
 
 ### 13.3 운영자 라우트 (`/admin`)
 
-| 화면 | 내용 |
-|---|---|
+| 화면                   | 내용                                                                  |
+| ---------------------- | --------------------------------------------------------------------- |
 | **담보 불변식 게이지** | `mKRW(Exchange)` vs `LCT.totalSupply()` 실시간, 차이 0 상시 표시 (I1) |
-| 거래 모니터 | 전체 이벤트 스트림, 지연 분포 p50/p95/p99 |
-| **감사 뷰** | 계정 지정 → 복호화 조회. 열람 이력 함께 표시 |
-| 명부 관리 | KYC 등록·해제, 가맹점 등록·상태 변경 (지역·업종 코드) |
-| 계정 동결 | freeze/unfreeze, 강제 회수 |
-| 예산 | 할인 예산 잔액·편성. 소진 시 충전 실패 시연 |
-| 온램프 목업 | mKRW mint |
-| **비용 리포트** | 현행 vs 토큰화 비용 비교 (§14.3) |
-| **정책 차단 데모** | 미등록 주소로 직접 전송 시도 → revert 결과 표시 (§15.3) |
+| 거래 모니터            | 전체 이벤트 스트림, 지연 분포 p50/p95/p99                             |
+| **감사 뷰**            | 계정 지정 → 복호화 조회. 열람 이력 함께 표시                          |
+| 명부 관리              | KYC 등록·해제, 가맹점 등록·상태 변경 (지역·업종 코드)                 |
+| 계정 동결              | freeze/unfreeze, 강제 회수                                            |
+| 예산                   | 할인 예산 잔액·편성. 소진 시 충전 실패 시연                           |
+| 온램프 목업            | mKRW mint                                                             |
+| **비용 리포트**        | 현행 vs 토큰화 비용 비교 (§14.3)                                      |
+| **정책 차단 데모**     | 미등록 주소로 직접 전송 시도 → revert 결과 표시 (§15.3)               |
 
 ### 13.4 데모 시딩
 
@@ -1539,12 +1596,12 @@ PoC의 존재 이유는 기획서의 4개 가설 검증이다. 각 가설을 **�
 
 ### 14.1 가설 → 지표 매핑
 
-| 가설 | 지표 | 산출 방법 |
-|---|---|---|
-| **H1** 정산 갭(D+1~2) 제거 | `redemption.completed_at - created_at` p50/p95 | `latency_samples`. 현행 D+1~2(연휴 4~5영업일)와 대비 |
-| **H2** 송금 수수료 절감 | 건당 온체인 비용(원) vs 오픈뱅킹 30~50원 / 펌뱅킹 200~500원 | §14.3 |
-| **H3** 대사 업무 소멸 | I1 불일치 발생 건수 | 상시 게이지. **구조적으로 0** |
-| **H4** 접근 제어·프라이버시 현행 수준 유지 | 정책 차단 네거티브 테스트 통과 수 / 익스플로러 결제 미노출 확인 / 감사 뷰 열람 성공 | §15.3 |
+| 가설                                       | 지표                                                                                | 산출 방법                                              |
+| ------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| **H1** 정산 갭(D+1~2) 제거                 | `redemption.completed_at - created_at` p50/p95                                      | `latency_samples`. 현행 D+1~~2(연휴 4~~5영업일)와 대비 |
+| **H2** 송금 수수료 절감                    | 건당 온체인 비용(원) vs 오픈뱅킹 30~~50원 / 펌뱅킹 200~~500원                       | §14.3                                                  |
+| **H3** 대사 업무 소멸                      | I1 불일치 발생 건수                                                                 | 상시 게이지. **구조적으로 0**                          |
+| **H4** 접근 제어·프라이버시 현행 수준 유지 | 정책 차단 네거티브 테스트 통과 수 / 익스플로러 결제 미노출 확인 / 감사 뷰 열람 성공 | §15.3                                                  |
 
 ### 14.2 `/admin/metrics` 응답
 
@@ -1574,17 +1631,31 @@ PoC의 존재 이유는 기획서의 4개 가설 검증이다. 각 가설을 **�
 
 ```json
 {
-  "assumptions": { "gasPriceGwei": 0.001, "ethKrw": 4500000,
-                   "openBankingFeeKrw": 40, "firmBankingFeeKrw": 350,
-                   "note": "데브넷 가스는 무료에 가까워 gasUsed만 측정값이며 원화 환산은 가정 기반" },
-  "measured":    { "chargeGasUsed": 142310, "redeemGasUsed": 98220,
-                   "cancelBeforeGasUsed": 76540, "cancelAfterGasUsed": 91180 },
-  "perTxKrw":    { "charge": 0.64, "redeem": 0.44, "current_openbanking": 40, "current_firmbanking": 350 },
+  "assumptions": {
+    "gasPriceGwei": 0.001,
+    "ethKrw": 4500000,
+    "openBankingFeeKrw": 40,
+    "firmBankingFeeKrw": 350,
+    "note": "데브넷 가스는 무료에 가까워 gasUsed만 측정값이며 원화 환산은 가정 기반"
+  },
+  "measured": {
+    "chargeGasUsed": 142310,
+    "redeemGasUsed": 98220,
+    "cancelBeforeGasUsed": 76540,
+    "cancelAfterGasUsed": 91180
+  },
+  "perTxKrw": {
+    "charge": 0.64,
+    "redeem": 0.44,
+    "current_openbanking": 40,
+    "current_firmbanking": 350
+  },
   "annualModel": {
     "inputs": { "merchants": 5000, "settlementDaysPerYear": 250, "chargesPerYear": 1200000 },
-    "current":   { "chargeFeeKrw": 48000000, "settlementFeeKrw": 437500000, "totalKrw": 485500000 },
+    "current": { "chargeFeeKrw": 48000000, "settlementFeeKrw": 437500000, "totalKrw": 485500000 },
     "tokenized": { "chargeFeeKrw": 768000, "settlementFeeKrw": 550000, "totalKrw": 1318000 },
-    "savingKrw": 484182000, "savingPct": 99.7
+    "savingKrw": 484182000,
+    "savingPct": 99.7
   }
 }
 ```
@@ -1624,43 +1695,48 @@ function invariant_noLctInPersonalWallets() public {
         assertEq(lct.balanceOf(personalWallets[i]), 0);
 }
 ```
+
 핸들러가 `charge`/`redeem`/`cancel*`/`withdraw`를 랜덤 순서·랜덤 금액으로 호출한다. `runs = 1000, depth = 50`.
 
 ### 15.3 정책 네거티브 테스트 — H4의 증거물
 
 기획서 §5.1의 위반 시나리오를 **하나씩 테스트로 박아** 차단을 증명한다. 시연에서 콘솔의 "정책 차단 데모" 화면으로 그대로 보여준다.
 
-| 시나리오 | 테스트 | 기대 |
-|---|---|---|
-| 실명제 붕괴 | KYC 없는 주소로 LCT 전송 | `TransferNotAllowed` revert |
-| 미가맹 업소 수취 | `Suspended` 가맹점으로 전송 | `TransferNotAllowed` revert |
-| 2차 시장 (DEX) | 임의 컨트랙트로 LCT 전송 | `TransferNotAllowed` revert |
-| 깡 (현금화 경로) | Exchange 외 경로로 mKRW 획득 시도 | 경로 부재 — `redeem`만이 유일 |
-| 백엔드 우회 | 사용자 EOA가 직접 LCT 전송 트랜잭션 제출 | 시퀀서 정책 거부 + 훅 revert (**이중 차단**) |
-| 풀로 도피 | 풀 출금(unshield) → 미등록 주소 | 훅 revert (풀도 정책 밖으로 못 나감) |
-| 계정 동결 | freeze 후 결제·풀출금·정산 | 전 경로 revert |
-| 개인지갑에 LCT | 개인지갑으로 LCT 전송 | `TransferNotAllowed` revert (I2) |
+| 시나리오         | 테스트                                   | 기대                                         |
+| ---------------- | ---------------------------------------- | -------------------------------------------- |
+| 실명제 붕괴      | KYC 없는 주소로 LCT 전송                 | `TransferNotAllowed` revert                  |
+| 미가맹 업소 수취 | `Suspended` 가맹점으로 전송              | `TransferNotAllowed` revert                  |
+| 2차 시장 (DEX)   | 임의 컨트랙트로 LCT 전송                 | `TransferNotAllowed` revert                  |
+| 깡 (현금화 경로) | Exchange 외 경로로 mKRW 획득 시도        | 경로 부재 — `redeem`만이 유일                |
+| 백엔드 우회      | 사용자 EOA가 직접 LCT 전송 트랜잭션 제출 | 시퀀서 정책 거부 + 훅 revert (**이중 차단**) |
+| 풀로 도피        | 풀 출금(unshield) → 미등록 주소          | 훅 revert (풀도 정책 밖으로 못 나감)         |
+| 계정 동결        | freeze 후 결제·풀출금·정산               | 전 경로 revert                               |
+| 개인지갑에 LCT   | 개인지갑으로 LCT 전송                    | `TransferNotAllowed` revert (I2)             |
 
 프라이버시 측 증거물:
+
 - 결제 1건 실행 후 **익스플로러에서 해당 결제가 조회되지 않음**을 화면으로 확인
 - 같은 결제를 **감사 뷰에서는 평문으로 조회 가능**함을 확인
 - 가맹점 정산 지갑 주소를 익스플로러에 넣어도 **매출 내역이 안 보임**을 확인 (기획서 §4.1의 핵심 위협)
 
 ### 15.4 통합 · 카오스 테스트
 
-| 항목 | 방법 |
-|---|---|
-| API E2E 시연 시나리오 | `apps/api/src/scripts/e2e.ts`. 충전→결제→정산→출금 + 취소 S1~S4 + 동시 부분취소 |
-| 브라우저 E2E | Playwright desktop/mobile로 역할별 PWA 경계 smoke test |
-| **서버 강제종료 훈련** | `CHAOS_FAILPOINT` 8개 외부효과/DB커밋 창에서 SIGKILL 가능. 자동 재기동 매트릭스는 후속 CI 항목 |
-| 중복 결제 | 같은 동적 QR 2회 스캔(다른 멱등키) → 2번째 실패 |
-| 멱등성 재시도 | 같은 멱등키 10회 병렬 → 1건만 생성, 동일 응답 |
-| 취소 경합 | 취소 `pending_approval` 중 가맹점 정산 → 소프트 홀드로 차단 확인 / 홀드 off 시 재분기 확인 |
-| nonce 경합 | 릴레이어 1개로 50건 동시 요청 → nonce 갭·중복 없음 |
-| 어댑터 등가성 | 실제 PB stack에서 충전→shield→결제→취소 S1~S4→unshield→redeem→감사까지 **66/66 통과** (2026-08-12) |
-| 예산 소진 | 예산 < 요청 → 충전 실패 + "판매 마감" 문구 |
+| 항목                   | 방법                                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| API E2E 시연 시나리오  | `apps/api/src/scripts/e2e.ts`. 충전→결제→정산→출금 + 취소 S1~S4 + 동시 부분취소                    |
+| 브라우저 E2E           | Playwright desktop/mobile로 역할별 PWA 경계 smoke test                                             |
+| **서버 강제종료 훈련** | `CHAOS_FAILPOINT` 8개 외부효과/DB커밋 창에서 SIGKILL 가능. 자동 재기동 매트릭스는 후속 CI 항목     |
+| 중복 결제              | 같은 동적 QR 2회 스캔(다른 멱등키) → 2번째 실패                                                    |
+| 멱등성 재시도          | 같은 멱등키 10회 병렬 → 1건만 생성, 동일 응답                                                      |
+| 취소 경합              | 취소 `pending_approval` 중 가맹점 정산 → 소프트 홀드로 차단 확인 / 홀드 off 시 재분기 확인         |
+| nonce 경합             | 릴레이어 1개로 50건 동시 요청 → nonce 갭·중복 없음                                                 |
+| 어댑터 등가성          | 실제 PB stack에서 충전→shield→결제→취소 S1~S4→unshield→redeem→감사까지 **66/66 통과** (2026-08-12) |
+| 예산 소진              | 예산 < 요청 → 충전 실패 + "판매 마감" 문구                                                         |
 
 ### 15.5 시연 리허설 스크립트
+
+> ⚠️ **이 스크립트는 그대로 수행할 수 없다.** 1단계(페르소나 선택)와 10단계
+> (정책 차단 데모)가 참조하는 화면이 없다. 시연 절차는 루트 README를 따르라.
 
 3주차에 확정. 소요 12분 목표.
 
@@ -1683,19 +1759,19 @@ function invariant_noLctInPersonalWallets() public {
 
 ## 16. 미확정 사항 (협의 필요)
 
-| # | 항목 | 필요 결정 | 담당 | 시한 |
-|---|---|---|---|---|
-| ~~**Q0**~~ | ~~시퀀서 정책이 sender-gating인지~~ | **✅ 해소 (2026-07-30)** — sender-gating 확정. D1/D2 그대로 성립, 허용 목록 확장 불필요 (§2.2) | 토스 | 완료 |
-| **Q1** | 가맹점 승인 타임아웃 | v2 §5 미정. 제안: 5분(시연) / 운영 24시간 | 조폐공사 | 1주차 |
-| **Q2** | 부분 취소 시연 포함 여부 | 구현은 이미 지원. 시연 범위 결정 | 양측 | 1주차 |
-| **Q3** | 정산 소프트 홀드 채택 | D6. 권장: 채택 (담보금 아님을 명확히) | 조폐공사 | 1주차 |
-| **Q4** | 정산 후 잔액 부족 시 사용자 안내 문구 | v2 §11 미정 | 조폐공사 | 2주차 |
-| **Q5** | 충전 한도 (월/1회) | 현행 지역화폐엔 월 한도 존재. PoC 반영 여부 | 조폐공사 | 1주차 |
-| ~~**Q6**~~ | ~~Privacy Boost SDK 표면~~ | **✅ 해소 (2026-08-12)** — SDK rc.6 실제 shield/send/unshield/preconfirm/audit 및 relayed shield 검증. API-secret bootstrap 제약은 §7.3에 명시 | PB 팀 | 완료 |
-| **Q7** | 감사자 주체 | 조폐공사 / 지자체 / 감사기관 중 시연에 등장할 주체 | 조폐공사 | 2주차 |
-| **Q8** | 지역·업종 코드 강제 수준 | PoC는 기록만. 훅 강제까지 갈지 | 조폐공사 | 2주차 |
-| **Q9** | 데모 형태 | 웹 3화면 확정 여부 (회의록: 앱 아님, 추후 논의) | 양측 | 1주차 |
-| **Q10** | 비용 모델 입력값 | 가맹점 수, 연간 정산 건수, 충전 건수 — 리포트 정확도가 여기 달림 | 조폐공사 | 3주차 |
+| #          | 항목                                  | 필요 결정                                                                                                                                      | 담당     | 시한  |
+| ---------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----- |
+| ~~**Q0**~~ | ~~시퀀서 정책이 sender-gating인지~~   | **✅ 해소 (2026-07-30)** — sender-gating 확정. D1/D2 그대로 성립, 허용 목록 확장 불필요 (§2.2)                                                 | 토스     | 완료  |
+| **Q1**     | 가맹점 승인 타임아웃                  | v2 §5 미정. 제안: 5분(시연) / 운영 24시간                                                                                                      | 조폐공사 | 1주차 |
+| **Q2**     | 부분 취소 시연 포함 여부              | 구현은 이미 지원. 시연 범위 결정                                                                                                               | 양측     | 1주차 |
+| **Q3**     | 정산 소프트 홀드 채택                 | D6. 권장: 채택 (담보금 아님을 명확히)                                                                                                          | 조폐공사 | 1주차 |
+| **Q4**     | 정산 후 잔액 부족 시 사용자 안내 문구 | v2 §11 미정                                                                                                                                    | 조폐공사 | 2주차 |
+| **Q5**     | 충전 한도 (월/1회)                    | 현행 지역화폐엔 월 한도 존재. PoC 반영 여부                                                                                                    | 조폐공사 | 1주차 |
+| ~~**Q6**~~ | ~~Privacy Boost SDK 표면~~            | **✅ 해소 (2026-08-12)** — SDK rc.6 실제 shield/send/unshield/preconfirm/audit 및 relayed shield 검증. API-secret bootstrap 제약은 §7.3에 명시 | PB 팀    | 완료  |
+| **Q7**     | 감사자 주체                           | 조폐공사 / 지자체 / 감사기관 중 시연에 등장할 주체                                                                                             | 조폐공사 | 2주차 |
+| **Q8**     | 지역·업종 코드 강제 수준              | PoC는 기록만. 훅 강제까지 갈지                                                                                                                 | 조폐공사 | 2주차 |
+| **Q9**     | 데모 형태                             | 웹 3화면 확정 여부 (회의록: 앱 아님, 추후 논의)                                                                                                | 양측     | 1주차 |
+| **Q10**    | 비용 모델 입력값                      | 가맹점 수, 연간 정산 건수, 충전 건수 — 리포트 정확도가 여기 달림                                                                               | 조폐공사 | 3주차 |
 
 **Q0과 Q6은 해소되었다.** 남은 PB 관련 조건은 목표 환경의 TEE·프루버·인덱서
 운영 검증과 rc.6 이후 SDK에서 API-secret bootstrap 표면이 제공되는지 확인하는
@@ -1709,17 +1785,18 @@ function invariant_noLctInPersonalWallets() public {
 
 ### 17.1 트랙 분리
 
-| 트랙 | 범위 |
-|---|---|
-| **A. 컨트랙트** | 6종 + 테스트 + 불변식 + 배포 스크립트 |
-| **B. 체인 인프라** | 키스토어, 릴레이어, nonce, txQueue, watcher, 프로비저닝 |
-| **C. 도메인 백엔드** | 상태머신 5종, API, QR, SSE, 복구 스윕 |
-| **D. 프라이버시** | PB 환경 구축, Mock 어댑터, 실어댑터 교체, 감사 뷰 |
-| **E. 프론트** | 통합 PWA + 사용자·가맹점·운영자 라우트 |
+| 트랙                 | 범위                                                    |
+| -------------------- | ------------------------------------------------------- |
+| **A. 컨트랙트**      | 6종 + 테스트 + 불변식 + 배포 스크립트                   |
+| **B. 체인 인프라**   | 키스토어, 릴레이어, nonce, txQueue, watcher, 프로비저닝 |
+| **C. 도메인 백엔드** | 상태머신 5종, API, QR, SSE, 복구 스윕                   |
+| **D. 프라이버시**    | PB 환경 구축, Mock 어댑터, 실어댑터 교체, 감사 뷰       |
+| **E. 프론트**        | 통합 PWA + 사용자·가맹점·운영자 라우트                  |
 
 ### 17.2 주차별
 
 **W1 (7/28–8/1) — 기반**
+
 - ~~D+1: Q0 검증~~ → **완료. sender-gating 확정 (§2.2)**
 - ~~D+1: 컨트랙트 6종 구현·테스트~~ → **완료. 현재 65 테스트 통과(1000×50 invariant 포함)**
 - A: 컨트랙트 6종 구현 + 단위 테스트 + 데브넷 배포
@@ -1730,6 +1807,7 @@ function invariant_noLctInPersonalWallets() public {
 - **W1 종료 게이트**: Mock 어댑터로 충전→결제→정산 E2E가 데브넷에서 통과
 
 **W2 (8/4–8/8) — 취소와 통합**
+
 - A: 불변식 테스트, 정책 네거티브 테스트 8종
 - B: 프로비저닝 상태머신, permit 3종, 복구 스윕
 - C: 취소 상태머신(S1~S4), 승인 게이트, 소프트 홀드, SSE, 출금, admin API
@@ -1738,6 +1816,7 @@ function invariant_noLctInPersonalWallets() public {
 - **W2 종료 게이트**: 취소 4분기는 Mock에서 동작. PB 핵심 흐름 실연동 완료
 
 **W3 (8/11–8/15) — 검증과 다듬기**
+
 - 카오스 테스트 (`kill -9` 매트릭스), 경합 테스트
 - 비용 리포트, 지연 분포 측정
 - 정책 차단 데모 화면, 익스플로러/감사 뷰 대조 화면
@@ -1745,6 +1824,7 @@ function invariant_noLctInPersonalWallets() public {
 - **W3 종료 게이트**: 12분 시연 무중단 완주
 
 **W4 (8/18–8/22) — 테스트 주차**
+
 - 조폐공사 시연 → 피드백 반영 (회의록 합의: 선구축 → 시연 → 반영 반복)
 
 ### 17.3 크리티컬 패스와 리스크
@@ -1755,12 +1835,12 @@ Q0 검증 ──→ 컨트랙트 배포 ──→ Mock E2E ──→ 취소 상�
 PB 환경 구축 ──────── PB 실어댑터 ─┘   (완료; 운영 환경 검증은 배포 gate)
 ```
 
-| 리스크 | 영향 | 완화 |
-|---|---|---|
-| PB 운영 환경 구축 지연 | 프라이버시가 PoC 차별 포인트 | 검증된 PB adapter를 유지하고 Mock 프로파일로 비-PB 회귀 테스트를 독립 실행 |
-| ~~Q0이 sender-gating이 아님~~ | — | **해소됨** — sender-gating 확정 (§2.2) |
-| preconfirm 1초 미달 | 핵심 UX 주장 약화 | 실측 후 UX 2단 표현으로 조정, p50/p95 정직하게 공개 |
-| 취소 경합 | 시연 중 예상외 실패 | 소프트 홀드 기본 on |
+| 리스크                        | 영향                         | 완화                                                                       |
+| ----------------------------- | ---------------------------- | -------------------------------------------------------------------------- |
+| PB 운영 환경 구축 지연        | 프라이버시가 PoC 차별 포인트 | 검증된 PB adapter를 유지하고 Mock 프로파일로 비-PB 회귀 테스트를 독립 실행 |
+| ~~Q0이 sender-gating이 아님~~ | —                            | **해소됨** — sender-gating 확정 (§2.2)                                     |
+| preconfirm 1초 미달           | 핵심 UX 주장 약화            | 실측 후 UX 2단 표현으로 조정, p50/p95 정직하게 공개                        |
+| 취소 경합                     | 시연 중 예상외 실패          | 소프트 홀드 기본 on                                                        |
 
 ---
 

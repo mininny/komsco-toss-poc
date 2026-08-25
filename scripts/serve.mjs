@@ -1,24 +1,24 @@
 /**
- * 시연용 정적 서버 — 의존성 없음.
+ * Static demo server — no dependencies.
  *
- *   apps/web/dist  를 정적으로 서빙하고
- *   /api/*         를 백엔드로 프록시한다.
+ *   serves   apps/web/dist  statically
+ *   proxies  /api/*         to the backend
  *
- * 프론트와 API가 한 오리진에 있으면 휴대폰에서 기기별 설정이 필요 없고,
- * 앞에 HTTPS 터널 하나만 세우면 카메라 스캔까지 그대로 동작한다.
+ * One origin for the frontend and the API means phones need no per-device setup,
+ * and a single HTTPS tunnel in front makes camera scanning work as-is.
  *
- * 두 가지 모드가 있다.
+ * Two modes:
  *
- *   통합   node scripts/serve.mjs            :8080 하나에서 /user /merchant /admin /stage
- *   분리   node scripts/serve.mjs --split    역할마다 오리진을 따로 연다
+ *   combined   node scripts/serve.mjs            /user /merchant /admin /stage on :8080
+ *   split      node scripts/serve.mjs --split    one origin per role
  *
- * 분리 모드에서는 같은 빌드를 세 서버가 공유하되, 각 서버가 /config.js로
- * `window.__CHAK__.role`을 주입해 앱을 한 역할에 고정한다. 그래서 재빌드 없이
- * 기기마다 다른 URL을 줄 수 있고, 운영자 콘솔은 기본적으로 localhost에만
- * 바인딩되어 터널을 열어도 밖에서 닿지 않는다.
+ * In split mode three servers share one build, and each injects
+ * `window.__CHAK__.role` through /config.js to pin the app to a single role. That
+ * gives every device its own URL without rebuilding, and the operator console binds
+ * to localhost by default so opening a tunnel does not expose it.
  *
  *   PORT=9000 API_TARGET=http://... node scripts/serve.mjs
- *   ADMIN_HOST=0.0.0.0 node scripts/serve.mjs --split   # 콘솔도 외부 공개
+ *   ADMIN_HOST=0.0.0.0 node scripts/serve.mjs --split   # expose the console too
  */
 import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -42,10 +42,16 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
-/** 역할별 오리진 구성 — 콘솔은 기본이 localhost 전용이다 */
+/** Per-role origins — the console is localhost-only by default. */
 const ROLES = {
   user: { port: 8081, host: '0.0.0.0', path: '/user', label: '사용자 앱', name: '지역사랑상품권' },
-  merchant: { port: 8082, host: '0.0.0.0', path: '/merchant', label: '가맹점 앱', name: '지역사랑상품권 가맹점' },
+  merchant: {
+    port: 8082,
+    host: '0.0.0.0',
+    path: '/merchant',
+    label: '가맹점 앱',
+    name: '지역사랑상품권 가맹점',
+  },
   admin: {
     port: 8083,
     host: process.env.ADMIN_HOST ?? '127.0.0.1',
@@ -76,7 +82,7 @@ function proxy(req, res) {
     },
     (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers);
-      // SSE가 여기서 버퍼링되면 결제 알림이 뭉쳐서 도착한다
+      // Buffering SSE here makes payment notifications arrive in clumps.
       if (up.headers['content-type']?.includes('text/event-stream')) {
         res.flushHeaders?.();
         up.setEncoding('utf8');
@@ -92,8 +98,9 @@ function proxy(req, res) {
 
   req.pipe(upstream);
 
-  // 클라이언트가 먼저 끊었을 때만 업스트림을 정리한다.
-  // (req의 'close'는 본문을 다 읽은 시점에도 발생하므로 GET에서 즉시 끊겨 버린다)
+  // Tear the upstream down only when the client disconnected first.
+  // (req's 'close' also fires once the body is fully read, which would cut GETs off
+  // immediately.)
   res.on('close', () => {
     if (!res.writableEnded) upstream.destroy();
   });
@@ -103,8 +110,8 @@ function serveFile(res, filePath, { immutable = false } = {}) {
   const type = MIME[extname(filePath)] ?? 'application/octet-stream';
   res.writeHead(200, {
     'content-type': type,
-    // 해시가 박힌 자산만 장기 캐시한다. index.html·config.js는 항상 새로 받아야
-    // 배포 후 옛 화면이 남지 않는다.
+    // Only hashed assets get a long cache. index.html and config.js must always be
+    // refetched so a deploy does not leave the old UI behind.
     'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
   });
   createReadStream(filePath).pipe(res);
@@ -116,16 +123,24 @@ function serveText(res, body, type) {
 }
 
 /**
- * 역할 고정 오리진용 매니페스트.
+ * Manifest for a role-pinned origin.
  *
- * 홈 화면에 추가했을 때 기기마다 다른 이름·시작 경로를 갖게 한다 — 사용자용
- * 휴대폰과 가맹점용 휴대폰에 같은 아이콘이 두 개 뜨는 것을 막는다.
+ * Gives each device its own name and start path once added to the home screen, so a
+ * user's phone and a merchant's phone do not end up with identical icons.
  */
 function manifestFor(role) {
   const base = JSON.parse(readFileSync(join(ROOT, 'manifest.webmanifest'), 'utf8'));
   const r = ROLES[role];
   return JSON.stringify(
-    { ...base, name: r.name, short_name: r.label, id: r.path, start_url: r.path, scope: '/', shortcuts: undefined },
+    {
+      ...base,
+      name: r.name,
+      short_name: r.label,
+      id: r.path,
+      start_url: r.path,
+      scope: '/',
+      shortcuts: undefined,
+    },
     null,
     2,
   );
@@ -138,14 +153,17 @@ function createApp(role) {
     const rel = normalize(decodeURIComponent(req.url.split('?')[0])).replace(/^(\.\.[/\\])+/, '');
 
     if (role) {
-      // 이 오리진이 담당하지 않는 역할 경로로 들어오면 제자리로 돌려보낸다.
-      // (콘솔 오리진을 모르는 사람이 /admin을 눌러도 사용자 앱만 보인다)
-      const other = Object.values(ROLES).find((r) => r.path !== ROLES[role].path && rel.startsWith(r.path));
+      // Requests for a role this origin does not serve go back to its own path.
+      // (Someone who does not know the console origin sees only the user app when
+      // they hit /admin.)
+      const other = Object.values(ROLES).find(
+        (r) => r.path !== ROLES[role].path && rel.startsWith(r.path),
+      );
       if (other || rel === '/') {
         res.writeHead(302, { location: ROLES[role].path });
         return res.end();
       }
-      // 빌드된 config.js 대신 역할을 주입한 것을 내려보낸다
+      // Serve a role-injected config.js instead of the built one.
       if (rel === '/config.js') {
         const apiUrl = process.env.API_URL ? `apiUrl:${JSON.stringify(process.env.API_URL)},` : '';
         return serveText(
@@ -164,7 +182,7 @@ function createApp(role) {
       return serveFile(res, filePath, { immutable: rel.startsWith('/assets/') });
     }
 
-    // SPA 폴백 — /user, /merchant, /admin, /stage 직접 접속도 index.html로 받는다
+    // SPA fallback — direct hits on /user, /merchant, /admin, /stage get index.html.
     return serveFile(res, join(ROOT, 'index.html'));
   });
 }

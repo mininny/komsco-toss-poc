@@ -119,8 +119,14 @@ function portIsOpen(port) {
   return new Promise((resolvePort) => {
     const socket = createConnection({ host: '127.0.0.1', port: Number(port) });
     socket.setTimeout(400);
-    socket.once('connect', () => { socket.destroy(); resolvePort(true); });
-    socket.once('timeout', () => { socket.destroy(); resolvePort(false); });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolvePort(true);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolvePort(false);
+    });
     socket.once('error', () => resolvePort(false));
   });
 }
@@ -128,7 +134,10 @@ function portIsOpen(port) {
 async function requireAppStopped() {
   const existing = parseEnvFile(PROFILE_PATH);
   const apiPort = existing.PORT || '3001';
-  for (const [port, service] of [[apiPort, 'Chak API'], ['5180', 'Vite frontend']]) {
+  for (const [port, service] of [
+    [apiPort, 'Chak API'],
+    ['5180', 'Vite frontend'],
+  ]) {
     if (await portIsOpen(port)) {
       die(`${service} is still running on port ${port}. Stop pb:local:dev with Ctrl-C first.`);
     }
@@ -145,7 +154,13 @@ async function pbState() {
   const rpcUrl = parseEnvFile(join(PB_ROOT, '.env.local')).RPC_URL ?? 'http://127.0.0.1:8545';
   const chainId = await rpcChainId(rpcUrl);
   return {
-    healthy: health.ok && ready.ok && ready.body?.ready === true && adminHealth.ok && info.ok && chainId !== null,
+    healthy:
+      health.ok &&
+      ready.ok &&
+      ready.body?.ready === true &&
+      adminHealth.ok &&
+      info.ok &&
+      chainId !== null,
     partiallyRunning: health.ok || ready.ok || adminHealth.ok || info.ok || chainId !== null,
     info: info.body,
     rpcUrl,
@@ -162,7 +177,7 @@ async function ensurePbStack() {
   if (state.partiallyRunning) {
     die(
       'the Privacy Boost stack is only partially healthy. Run `pnpm pb:local:fresh` ' +
-      'to replace its local chain/database, or repair it in ../privacy-boost-backend.',
+        'to replace its local chain/database, or repair it in ../privacy-boost-backend.',
     );
   }
   log('Starting the real Privacy Boost backend, indexer, proof worker, MSSQL, and Anvil');
@@ -183,7 +198,9 @@ async function adminRequest(adminKey, path, options = {}) {
     },
   });
   if (!response.ok) {
-    throw new Error(`${options.method ?? 'GET'} ${path} returned HTTP ${response.status}: ${JSON.stringify(response.body)}`);
+    throw new Error(
+      `${options.method ?? 'GET'} ${path} returned HTTP ${response.status}: ${JSON.stringify(response.body)}`,
+    );
   }
   return response.body;
 }
@@ -241,9 +258,12 @@ function cast(args, options = {}) {
 }
 
 function derive(index) {
-  const privateKey = cast(['wallet', 'private-key', MNEMONIC, String(index)]).split(/\s+/).at(-1);
+  const privateKey = cast(['wallet', 'private-key', MNEMONIC, String(index)])
+    .split(/\s+/)
+    .at(-1);
   const address = cast(['wallet', 'address', '--private-key', privateKey]).split(/\s+/).at(-1);
-  if (!privateKey?.startsWith('0x') || !address?.startsWith('0x')) die(`failed to derive Anvil account ${index}`);
+  if (!privateKey?.startsWith('0x') || !address?.startsWith('0x'))
+    die(`failed to derive Anvil account ${index}`);
   return { privateKey, address };
 }
 
@@ -265,19 +285,24 @@ function registryTokenId(registry, token, rpcUrl) {
 }
 
 function callAddress(address, signature, rpcUrl) {
-  return cast(['call', address, signature, '--rpc-url', rpcUrl], { allowFailure: true })
-    .split(/\s+/).at(-1) ?? '';
+  return (
+    cast(['call', address, signature, '--rpc-url', rpcUrl], { allowFailure: true })
+      .split(/\s+/)
+      .at(-1) ?? ''
+  );
 }
 
 function callBool(address, signature, argument, rpcUrl) {
-  return cast(['call', address, signature, argument, '--rpc-url', rpcUrl], { allowFailure: true }) === 'true';
+  return (
+    cast(['call', address, signature, argument, '--rpc-url', rpcUrl], { allowFailure: true }) ===
+    'true'
+  );
 }
 
 function callUint(address, signature, args, rpcUrl) {
-  const first = cast(
-    ['call', address, signature, ...args, '--rpc-url', rpcUrl],
-    { allowFailure: true },
-  ).split(/\s+/)[0];
+  const first = cast(['call', address, signature, ...args, '--rpc-url', rpcUrl], {
+    allowFailure: true,
+  }).split(/\s+/)[0];
   try {
     return BigInt(first || '0');
   } catch {
@@ -290,10 +315,24 @@ function onchainSeedIsReady(values, actors, rpcUrl) {
     const personal = derive(Number(values.WALLET_INDEX_USER_BASE) + 2 * index).address;
     const gov = derive(Number(values.WALLET_INDEX_USER_BASE) + 2 * index + 1).address;
     if (!callBool(values.ADDR_KYC, 'isValid(address)(bool)', gov, rpcUrl)) return false;
-    if (callUint(values.ADDR_KRW, 'allowance(address,address)(uint256)', [personal, values.ADDR_EXCHANGE], rpcUrl) === 0n) {
+    if (
+      callUint(
+        values.ADDR_KRW,
+        'allowance(address,address)(uint256)',
+        [personal, values.ADDR_EXCHANGE],
+        rpcUrl,
+      ) === 0n
+    ) {
       return false;
     }
-    if (callUint(values.ADDR_LCT, 'allowance(address,address)(uint256)', [gov, values.PB_RELAYER_ADDR], rpcUrl) === 0n) {
+    if (
+      callUint(
+        values.ADDR_LCT,
+        'allowance(address,address)(uint256)',
+        [gov, values.PB_RELAYER_ADDR],
+        rpcUrl,
+      ) === 0n
+    ) {
       return false;
     }
   }
@@ -306,20 +345,32 @@ function onchainSeedIsReady(values, actors, rpcUrl) {
       [values.ADDR_KRW, actors.relayerA.address],
     ];
     for (const [token, spender] of allowances) {
-      if (callUint(token, 'allowance(address,address)(uint256)', [gov, spender], rpcUrl) === 0n) return false;
+      if (callUint(token, 'allowance(address,address)(uint256)', [gov, spender], rpcUrl) === 0n)
+        return false;
     }
   }
   return true;
 }
 
 function profileContractsAreReusable(profile, deployment) {
-  const required = ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE'];
-  if (profile.PRIVACY_ADAPTER !== 'pb' || Number(profile.CHAIN_ID) !== deployment.chainId) return false;
-  if (!required.every((key) => profile[key] && codeAt(profile[key], deployment.rpcUrl) !== '0x')) return false;
+  const required = [
+    'ADDR_KRW',
+    'ADDR_KYC',
+    'ADDR_MERCHANT',
+    'ADDR_LCT',
+    'ADDR_SUBSIDY',
+    'ADDR_EXCHANGE',
+  ];
+  if (profile.PRIVACY_ADAPTER !== 'pb' || Number(profile.CHAIN_ID) !== deployment.chainId)
+    return false;
+  if (!required.every((key) => profile[key] && codeAt(profile[key], deployment.rpcUrl) !== '0x'))
+    return false;
   const pool = callAddress(profile.ADDR_LCT, 'privacyPool()(address)', deployment.rpcUrl);
   const relayer = callAddress(profile.ADDR_LCT, 'privacyRelayer()(address)', deployment.rpcUrl);
-  return pool.toLowerCase() === deployment.pool.toLowerCase() &&
-    relayer.toLowerCase() === deployment.relayer.toLowerCase();
+  return (
+    pool.toLowerCase() === deployment.pool.toLowerCase() &&
+    relayer.toLowerCase() === deployment.relayer.toLowerCase()
+  );
 }
 
 function deployContracts(profileEnv, rpcUrl) {
@@ -340,7 +391,14 @@ function deployContracts(profileEnv, rpcUrl) {
     die('Chak contract deployment failed');
   }
   const addresses = {};
-  for (const key of ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE']) {
+  for (const key of [
+    'ADDR_KRW',
+    'ADDR_KYC',
+    'ADDR_MERCHANT',
+    'ADDR_LCT',
+    'ADDR_SUBSIDY',
+    'ADDR_EXCHANGE',
+  ]) {
     const match = result.stdout.match(new RegExp(`${key}=(0x[0-9a-fA-F]{40})`));
     if (!match) die(`could not extract ${key} from Forge deployment output`);
     addresses[key] = match[1];
@@ -351,24 +409,32 @@ function deployContracts(profileEnv, rpcUrl) {
 
 function seedContracts(profileEnv, rpcUrl) {
   log('Seeding on-chain KYC, merchants, mKRW, subsidy budget, and EIP-2612 permits');
-  run(
-    'forge',
-    ['script', 'script/Seed.s.sol:Seed', '--rpc-url', rpcUrl, '--broadcast', '--slow'],
-    {
-      cwd: join(ROOT, 'contracts'),
-      env: { ...process.env, ...profileEnv },
-    },
-  );
+  run('forge', ['script', 'script/Seed.s.sol:Seed', '--rpc-url', rpcUrl, '--broadcast', '--slow'], {
+    cwd: join(ROOT, 'contracts'),
+    env: { ...process.env, ...profileEnv },
+  });
 }
 
 function ensureTokenRegistered(deployment, lct, ownerPrivateKey) {
   let id = registryTokenId(deployment.tokenRegistry, lct, deployment.rpcUrl);
   if (id === 0) {
     log('Registering LCT in the real Privacy Boost TokenRegistry');
-    run('cast', [
-      'send', deployment.tokenRegistry, 'register(uint8,address,uint256)', '0', lct, '0',
-      '--rpc-url', deployment.rpcUrl, '--private-key', ownerPrivateKey,
-    ], { capture: false });
+    run(
+      'cast',
+      [
+        'send',
+        deployment.tokenRegistry,
+        'register(uint8,address,uint256)',
+        '0',
+        lct,
+        '0',
+        '--rpc-url',
+        deployment.rpcUrl,
+        '--private-key',
+        ownerPrivateKey,
+      ],
+      { capture: false },
+    );
     id = registryTokenId(deployment.tokenRegistry, lct, deployment.rpcUrl);
   }
   if (id === 0) die('LCT registration did not become visible on-chain');
@@ -379,8 +445,14 @@ function ensureAuditor(deployment, auditor, ownerPrivateKey) {
   if (!callBool(deployment.auditGateway, 'isAuditor(address)(bool)', auditor, deployment.rpcUrl)) {
     log('Registering the Chak auditor in the real PB AuditGateway');
     run('cast', [
-      'send', deployment.auditGateway, 'addAuditor(address)', auditor,
-      '--rpc-url', deployment.rpcUrl, '--private-key', ownerPrivateKey,
+      'send',
+      deployment.auditGateway,
+      'addAuditor(address)',
+      auditor,
+      '--rpc-url',
+      deployment.rpcUrl,
+      '--private-key',
+      ownerPrivateKey,
     ]);
   }
   if (!callBool(deployment.auditGateway, 'isAuditor(address)(bool)', auditor, deployment.rpcUrl)) {
@@ -417,32 +489,80 @@ async function seedThroughAuthenticatedSdk(appEnv) {
 function writeProfile(values) {
   const sections = [
     ['chain', ['RPC_URL', 'CHAIN_ID', 'EXPLORER_URL']],
-    ['transaction submitters', [
-      'DEPLOYER_PK', 'DEPLOYER_ADDR', 'OPERATOR_PK', 'OPERATOR_ADDR',
-      'RELAYER_A_PK', 'RELAYER_A_ADDR', 'RELAYER_B_PK', 'RELAYER_B_ADDR',
-      'PB_RELAYER_PK', 'PRIVACY_POOL_ADDR', 'AUDITOR_PK', 'AUDITOR_ADDR',
-    ]],
-    ['Chak contracts', ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE']],
-    ['wallets and local secrets', [
-      'WALLET_MNEMONIC', 'WALLET_INDEX_USER_BASE', 'WALLET_INDEX_MERCHANT_BASE',
-      'KEYSTORE_MASTER_KEY', 'JWT_SECRET', 'QR_HMAC_SECRET',
-    ]],
-    ['demo fixtures', [
-      'DEMO_USER_COUNT', 'DEMO_MERCHANT_COUNT', 'DEMO_USER_INITIAL_MKRW',
-      'DEMO_SUBSIDY_BUDGET', 'DEMO_REGION_CODE',
-    ]],
-    ['Chak API', [
-      'PORT', 'DATABASE_URL', 'CANCEL_APPROVAL_TIMEOUT_SEC', 'CANCEL_SOFT_HOLD',
-      'PRIVACY_ADAPTER', 'DISCOUNT_RATE_BPS',
-    ]],
-    ['real Privacy Boost deployment', [
-      'PB_SERVER_URL', 'PB_ADMIN_KEY', 'PB_APP_ID', 'PB_AUDIT_GATEWAY',
-      'PB_TOKEN_REGISTRY', 'PB_ALLOW_PLAINTEXT', 'PB_TIMEOUT_MS',
-    ]],
-    ['report assumptions', [
-      'REPORT_GAS_PRICE_GWEI', 'REPORT_ETH_KRW', 'REPORT_OPENBANKING_FEE_KRW',
-      'REPORT_FIRMBANKING_FEE_KRW',
-    ]],
+    [
+      'transaction submitters',
+      [
+        'DEPLOYER_PK',
+        'DEPLOYER_ADDR',
+        'OPERATOR_PK',
+        'OPERATOR_ADDR',
+        'RELAYER_A_PK',
+        'RELAYER_A_ADDR',
+        'RELAYER_B_PK',
+        'RELAYER_B_ADDR',
+        'PB_RELAYER_PK',
+        'PRIVACY_POOL_ADDR',
+        'AUDITOR_PK',
+        'AUDITOR_ADDR',
+      ],
+    ],
+    [
+      'Chak contracts',
+      ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE'],
+    ],
+    [
+      'wallets and local secrets',
+      [
+        'WALLET_MNEMONIC',
+        'WALLET_INDEX_USER_BASE',
+        'WALLET_INDEX_MERCHANT_BASE',
+        'KEYSTORE_MASTER_KEY',
+        'JWT_SECRET',
+        'QR_HMAC_SECRET',
+      ],
+    ],
+    [
+      'demo fixtures',
+      [
+        'DEMO_USER_COUNT',
+        'DEMO_MERCHANT_COUNT',
+        'DEMO_USER_INITIAL_MKRW',
+        'DEMO_SUBSIDY_BUDGET',
+        'DEMO_REGION_CODE',
+      ],
+    ],
+    [
+      'Chak API',
+      [
+        'PORT',
+        'DATABASE_URL',
+        'CANCEL_APPROVAL_TIMEOUT_SEC',
+        'CANCEL_SOFT_HOLD',
+        'PRIVACY_ADAPTER',
+        'DISCOUNT_RATE_BPS',
+      ],
+    ],
+    [
+      'real Privacy Boost deployment',
+      [
+        'PB_SERVER_URL',
+        'PB_ADMIN_KEY',
+        'PB_APP_ID',
+        'PB_AUDIT_GATEWAY',
+        'PB_TOKEN_REGISTRY',
+        'PB_ALLOW_PLAINTEXT',
+        'PB_TIMEOUT_MS',
+      ],
+    ],
+    [
+      'report assumptions',
+      [
+        'REPORT_GAS_PRICE_GWEI',
+        'REPORT_ETH_KRW',
+        'REPORT_OPENBANKING_FEE_KRW',
+        'REPORT_FIRMBANKING_FEE_KRW',
+      ],
+    ],
   ];
   const lines = [
     '# Generated by scripts/pb-local.mjs. Local-only secrets; do not commit.',
@@ -494,7 +614,7 @@ function profileValues(existing, deployment, pbEnv, appId, actors, contracts) {
     CANCEL_SOFT_HOLD: 'true',
     PRIVACY_ADAPTER: 'pb',
     DISCOUNT_RATE_BPS: 1000,
-    // 감사 로그 열람 계정 — 한 번 정하면 재생성해도 유지한다
+    // Audit log access account — set once, preserved across regeneration.
     PB_SERVER_URL: PB_PUBLIC_URL,
     PB_ADMIN_KEY: pbEnv.SUPERADMIN_KEY,
     PB_APP_ID: appId,
@@ -516,7 +636,10 @@ async function validateStatus({ requireApi = true } = {}) {
   if (!state.healthy) die('Privacy Boost /ready is not healthy');
   const [authConfig, chainConfig] = await Promise.all([
     adminRequest(profile.PB_ADMIN_KEY, `/api/v1/admin/apps/${profile.PB_APP_ID}/auth`),
-    adminRequest(profile.PB_ADMIN_KEY, `/api/v1/admin/apps/${profile.PB_APP_ID}/chains/${state.chainId}`),
+    adminRequest(
+      profile.PB_ADMIN_KEY,
+      `/api/v1/admin/apps/${profile.PB_APP_ID}/chains/${state.chainId}`,
+    ),
   ]);
   const appIdAuth = authConfig.configs?.some(
     (entry) => entry.auth_method === 'app_id_only' && entry.enabled === true,
@@ -532,20 +655,29 @@ async function validateStatus({ requireApi = true } = {}) {
   const pool = callAddress(profile.ADDR_LCT, 'privacyPool()(address)', state.rpcUrl);
   const relayer = callAddress(profile.ADDR_LCT, 'privacyRelayer()(address)', state.rpcUrl);
   const id = registryTokenId(profile.PB_TOKEN_REGISTRY, profile.ADDR_LCT, state.rpcUrl);
-  const auditor = callBool(profile.PB_AUDIT_GATEWAY, 'isAuditor(address)(bool)', profile.AUDITOR_ADDR, state.rpcUrl);
-  if (pool.toLowerCase() !== state.info.poolAddress.toLowerCase()) die('LCT pool wiring does not match PB');
-  if (relayer.toLowerCase() !== state.info.relayAddress.toLowerCase()) die('LCT relayer wiring does not match PB');
+  const auditor = callBool(
+    profile.PB_AUDIT_GATEWAY,
+    'isAuditor(address)(bool)',
+    profile.AUDITOR_ADDR,
+    state.rpcUrl,
+  );
+  if (pool.toLowerCase() !== state.info.poolAddress.toLowerCase())
+    die('LCT pool wiring does not match PB');
+  if (relayer.toLowerCase() !== state.info.relayAddress.toLowerCase())
+    die('LCT relayer wiring does not match PB');
   if (id === 0) die('LCT is not registered in PB TokenRegistry');
   if (!auditor) die('Chak auditor is not registered in PB AuditGateway');
 
   const api = await getJson(`http://127.0.0.1:${profile.PORT}/health`, { timeout: 4_000 });
-  if (requireApi && !api.ok) die(`Chak API is not running on port ${profile.PORT}; run pnpm pb:local:dev`);
-  if (api.ok && (
-    api.body?.ok !== true ||
-    api.body?.privacyAdapter !== 'pb' ||
-    api.body?.privacy?.adapter !== 'pb' ||
-    api.body?.privacy?.ready !== true
-  )) {
+  if (requireApi && !api.ok)
+    die(`Chak API is not running on port ${profile.PORT}; run pnpm pb:local:dev`);
+  if (
+    api.ok &&
+    (api.body?.ok !== true ||
+      api.body?.privacyAdapter !== 'pb' ||
+      api.body?.privacy?.adapter !== 'pb' ||
+      api.body?.privacy?.ready !== true)
+  ) {
     die(`Chak API is running but did not prove real PB readiness: ${JSON.stringify(api.body)}`);
   }
 
@@ -557,7 +689,9 @@ async function validateStatus({ requireApi = true } = {}) {
   console.log(`  Chak LCT token ID       : ${id}`);
   console.log(`  PB auditor registered   : yes`);
   console.log(`  PB app/auth/fees         : active / app_id_only / zero`);
-  console.log(`  Chak API                : ${api.ok ? `real PB ready (:${profile.PORT})` : 'not started yet'}`);
+  console.log(
+    `  Chak API                : ${api.ok ? `real PB ready (:${profile.PORT})` : 'not started yet'}`,
+  );
   console.log(`  Mock privacy fallback   : disabled`);
 }
 
@@ -568,7 +702,9 @@ if (down) {
   log('Stopping the Privacy Boost local infrastructure');
   if (existsSync(join(PB_ROOT, 'scripts/dev_down.sh'))) run('make', ['dev-down'], { cwd: PB_ROOT });
   run('docker', ['compose', '-f', join(ROOT, 'infra/docker-compose.yml'), 'down']);
-  console.log('\nStopped PB infrastructure and Chak Postgres. The foreground app should be stopped with Ctrl-C.');
+  console.log(
+    '\nStopped PB infrastructure and Chak Postgres. The foreground app should be stopped with Ctrl-C.',
+  );
   process.exit(0);
 }
 
@@ -590,7 +726,8 @@ if (statusOnly) {
 if (!fresh) await requireAppStopped();
 
 const pb = await ensurePbStack();
-if (pb.chainId !== pb.info.chainId) die(`PB RPC chain ${pb.chainId} != PB server chain ${pb.info.chainId}`);
+if (pb.chainId !== pb.info.chainId)
+  die(`PB RPC chain ${pb.chainId} != PB server chain ${pb.info.chainId}`);
 
 const pbEnvPath = join(PB_ROOT, '.env.local');
 requirePath(pbEnvPath, 'Privacy Boost generated .env.local');
@@ -598,7 +735,9 @@ const pbEnv = parseEnvFile(pbEnvPath);
 if (!pbEnv.RELAY_PRIVATE_KEY || !pbEnv.SUPERADMIN_KEY) {
   die('PB .env.local is missing RELAY_PRIVATE_KEY or SUPERADMIN_KEY');
 }
-const relayAddress = cast(['wallet', 'address', '--private-key', pbEnv.RELAY_PRIVATE_KEY]).split(/\s+/).at(-1);
+const relayAddress = cast(['wallet', 'address', '--private-key', pbEnv.RELAY_PRIVATE_KEY])
+  .split(/\s+/)
+  .at(-1);
 if (relayAddress.toLowerCase() !== pb.info.relayAddress.toLowerCase()) {
   die('PB RELAY_PRIVATE_KEY does not match the server-advertised relay address');
 }
@@ -633,12 +772,18 @@ let contracts;
 if (reusable) {
   console.log('Reusing the verified Chak contract deployment from .env.pb');
   contracts = Object.fromEntries(
-    ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE']
-      .map((key) => [key, existing[key]]),
+    ['ADDR_KRW', 'ADDR_KYC', 'ADDR_MERCHANT', 'ADDR_LCT', 'ADDR_SUBSIDY', 'ADDR_EXCHANGE'].map(
+      (key) => [key, existing[key]],
+    ),
   );
 } else {
   const deployEnv = profileValues(existing, deployment, pbEnv, appId, actors, {
-    ADDR_KRW: '', ADDR_KYC: '', ADDR_MERCHANT: '', ADDR_LCT: '', ADDR_SUBSIDY: '', ADDR_EXCHANGE: '',
+    ADDR_KRW: '',
+    ADDR_KYC: '',
+    ADDR_MERCHANT: '',
+    ADDR_LCT: '',
+    ADDR_SUBSIDY: '',
+    ADDR_EXCHANGE: '',
   });
   contracts = deployContracts(deployEnv, deployment.rpcUrl);
 }
