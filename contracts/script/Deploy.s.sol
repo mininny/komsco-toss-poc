@@ -12,10 +12,11 @@ import {ChakExchange} from "../src/ChakExchange.sol";
 import {IKYCRegistry, IMerchantRegistry, ILCT} from "../src/interfaces/IRegistries.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @notice 배포 순서: KRWMock → KYCRegistry → MerchantRegistry → LocalCurrencyToken
-///                   → SubsidyTreasury → ChakExchange → 상호 참조 배선
+/// @notice Deployment order: KRWMock → KYCRegistry → MerchantRegistry → LocalCurrencyToken
+///                           → SubsidyTreasury → ChakExchange → cross-reference wiring
 ///
-/// PoC에서는 배포자 EOA 하나가 지자체(발행·커스터디)와 조폐공사(위탁운영) 역할을 겸한다.
+/// In the PoC one deployer EOA plays both the municipality (issuance, custody) and
+/// KOMSCO (delegated operation).
 contract Deploy is Script {
     function run() external {
         uint256 deployerPk = vm.envUint("DEPLOYER_PK");
@@ -48,8 +49,8 @@ contract Deploy is Script {
             discountBps
         );
 
-        // 배선
-        lct.setExchange(address(exchange)); // EXCHANGE_ROLE도 함께 부여됨
+        // Wiring
+        lct.setExchange(address(exchange)); // also grants EXCHANGE_ROLE
         lct.setPrivacyPool(privacyPool);
         lct.setPrivacyRelayer(privacyRelayer);
         lct.setAuditor(auditor);

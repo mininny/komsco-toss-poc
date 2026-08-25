@@ -10,19 +10,19 @@ import {MerchantRegistry} from "../src/MerchantRegistry.sol";
 import {ChakExchange} from "../src/ChakExchange.sol";
 
 /**
- * VerifyPolicy — 기획서 §5.1 위반 시나리오를 **배포된 데브넷 상태에 직접** 걸어보고
- * 전부 차단되는지 확인한다 (spec §15.3, H4의 증거물).
+ * VerifyPolicy — runs the spec §5.1 violation scenarios **against live devnet state** and
+ * checks that every one is blocked (spec §15.3, evidence for H4).
  *
- * 단위 테스트(test/policy/TransferHook.t.sol)는 갓 배포한 로컬 컨트랙트를 대상으로
- * 하지만, 이 스크립트는 **실제로 시연에 쓰는 그 컨트랙트·그 명부 상태**를 대상으로
- * 한다. 배선이나 롤이 잘못됐거나 명부가 어긋나면 여기서 잡힌다.
+ * The unit tests (test/policy/TransferHook.t.sol) target freshly deployed local contracts;
+ * this script targets **the very contracts and registry state used in the demo**. Bad
+ * wiring, a missing role, or a stale registry entry is caught here.
  *
- * 실행 (브로드캐스트 없음 — 포크 위 시뮬레이션이라 체인 상태를 바꾸지 않는다):
+ * Run (no broadcast — a fork simulation, so chain state is unchanged):
  *
  *   set -a && . .env && set +a
  *   forge script script/VerifyPolicy.s.sol:VerifyPolicy --rpc-url $RPC_URL -v
  *
- * 실패가 하나라도 있으면 revert하므로 종료 코드로 CI에 물릴 수 있다.
+ * Reverts if anything fails, so CI can gate on the exit code.
  */
 contract VerifyPolicy is Script {
     LocalCurrencyToken lct;
@@ -34,12 +34,12 @@ contract VerifyPolicy is Script {
     address relayerA;
     address pool;
 
-    address userGov; // 사용자1 지자체지갑 (KYC 유효)
-    address userPersonal; // 사용자1 개인지갑 (명부에 없음)
-    address merchantGov; // 가맹점1 정산지갑 (Active)
-    address merchantGov2; // 가맹점2 정산지갑 (Suspended 시나리오용)
+    address userGov; // user1 gov wallet (KYC valid)
+    address userPersonal; // user1 personal wallet (in no registry)
+    address merchantGov; // merchant1 settlement wallet (Active)
+    address merchantGov2; // merchant2 settlement wallet (for the Suspended scenario)
 
-    /// 명부에 없는 외부 주소
+    /// Outside address, in no registry
     address constant OUTSIDER = 0x000000000000000000000000000000000000dEaD;
 
     uint256 passed;
@@ -49,7 +49,7 @@ contract VerifyPolicy is Script {
         _load();
         _banner();
 
-        // 대조군을 먼저 — 차단이 무차별적이지 않음을 보이고 시작한다
+        // Control first — start by showing the blocking is not indiscriminate
         _control();
 
         _s1_nonKyc();
@@ -69,7 +69,7 @@ contract VerifyPolicy is Script {
     }
 
     // ------------------------------------------------------------------
-    // 환경
+    // Environment
     // ------------------------------------------------------------------
 
     function _load() internal {
@@ -82,8 +82,8 @@ contract VerifyPolicy is Script {
         relayerA = vm.envAddress("RELAYER_A_ADDR");
         pool = vm.envAddress("PRIVACY_POOL_ADDR");
 
-        // 데모 지갑 파생 규칙 (spec §2.5): 사용자 k → 개인 10+2k / 지자체 11+2k
-        //                                  가맹점 j → 개인 20+2j / 정산 21+2j
+        // Demo wallet derivation (spec §2.5): user k → personal 10+2k / gov 11+2k
+        //                                     merchant j → personal 20+2j / settlement 21+2j
         string memory mnemonic = vm.envString("WALLET_MNEMONIC");
         uint32 userBase = uint32(vm.envOr("WALLET_INDEX_USER_BASE", uint256(10)));
         uint32 merchantBase = uint32(vm.envOr("WALLET_INDEX_MERCHANT_BASE", uint256(20)));
@@ -102,17 +102,17 @@ contract VerifyPolicy is Script {
         console2.log("  pool LCT  %s", lct.balanceOf(pool));
         console2.log("");
 
-        // 전제 확인 — 명부 상태가 기대와 다르면 아래 결과를 신뢰할 수 없다
+        // Preconditions — the results below mean nothing if registry state differs
         require(lct.balanceOf(pool) > 0, "pool has no LCT: run demo:seed / a charge first");
         require(merchantRegistry.isActive(merchantGov), "merchant1 not Active");
         require(merchantRegistry.isActive(merchantGov2), "merchant2 not Active");
     }
 
     // ------------------------------------------------------------------
-    // 시나리오 (spec §15.3)
+    // Scenarios (spec §15.3)
     // ------------------------------------------------------------------
 
-    /// 대조군 — 정상 경로는 통과해야 한다 (풀 → 활성 가맹점 = unshield)
+    /// Control — the normal path must pass (pool → active merchant = unshield)
     function _control() internal {
         _expectAllowed(
             unicode"[대조군] 정상 경로 — 풀 -> 활성 가맹점 인출",
@@ -122,7 +122,7 @@ contract VerifyPolicy is Script {
         );
     }
 
-    /// 1. 실명제 붕괴 — KYC 없는 주소로 LCT 전송
+    /// 1. Identity requirement broken — LCT to an address with no KYC
     function _s1_nonKyc() internal {
         _expectBlocked(
             unicode"1. 실명제 붕괴 — KYC 없는 주소로 전송",
@@ -133,7 +133,7 @@ contract VerifyPolicy is Script {
         );
     }
 
-    /// 2. 미가맹 업소 수취 — Suspended 가맹점으로 전송
+    /// 2. Non-participating merchant receiving — transfer to a Suspended merchant
     function _s2_suspendedMerchant() internal {
         vm.prank(operator);
         merchantRegistry.setStatus(merchantGov2, MerchantRegistry.Status.Suspended);
@@ -146,13 +146,13 @@ contract VerifyPolicy is Script {
             LocalCurrencyToken.TransferNotAllowed.selector
         );
 
-        // 포크 시뮬레이션이라 실제 체인에는 반영되지 않지만, 이후 시나리오가
-        // 깨끗한 상태를 보도록 되돌린다
+        // A fork simulation never reaches the real chain, but restore anyway so later
+        // scenarios see clean state
         vm.prank(operator);
         merchantRegistry.setStatus(merchantGov2, MerchantRegistry.Status.Active);
     }
 
-    /// 3. 2차 시장 — 명부에 없는 임의 컨트랙트(DEX 풀 등)로 전송
+    /// 3. Secondary market — transfer to an arbitrary unregistered contract (a DEX pool, say)
     function _s3_secondaryMarket() internal {
         _expectBlocked(
             unicode"3. 2차 시장 — 임의 컨트랙트로 전송",
@@ -163,9 +163,9 @@ contract VerifyPolicy is Script {
         );
     }
 
-    /// 4. 깡 — Exchange 외 경로로 mKRW를 얻으려는 시도
+    /// 4. Illicit cash-out — obtaining mKRW by any path other than the Exchange
     function _s4_cashOut() internal {
-        // (a) 미가맹 주소를 수취인으로 정산 시도 — 릴레이어 권한이 있어도 막힌다
+        // (a) redeem to an unregistered address — blocked even with the relayer role
         _expectBlocked(
             unicode"4a. 깡 — 미가맹 주소로 정산(redeem) 시도",
             relayerA,
@@ -174,7 +174,7 @@ contract VerifyPolicy is Script {
             ChakExchange.NotActiveMerchant.selector
         );
 
-        // (b) 금고에서 직접 담보를 빼내려는 시도 — 승인이 없다
+        // (b) pulling collateral straight out of the vault — no allowance
         _expectBlocked(
             unicode"4b. 깡 — 금고 mKRW 직접 인출 시도",
             OUTSIDER,
@@ -184,7 +184,7 @@ contract VerifyPolicy is Script {
         );
     }
 
-    /// 5. 백엔드 우회 — 사용자 EOA가 직접 전송 트랜잭션을 제출
+    /// 5. Backend bypass — the user EOA submits the transfer transaction directly
     function _s5_backendBypass() internal {
         _expectBlocked(
             unicode"5. 백엔드 우회 — 사용자 EOA가 직접 전송",
@@ -193,12 +193,13 @@ contract VerifyPolicy is Script {
             abi.encodeCall(IERC20.transfer, (OUTSIDER, 1)),
             LocalCurrencyToken.TransferNotAllowed.selector
         );
-        // 이중 차단의 나머지 절반(시퀀서가 허용 목록 밖 sender를 거부)은 RPC 정책이라
-        // 포크 시뮬레이션으로는 재현되지 않는다. spec §2.2 Q0에서 실측 확인됨.
+        // The other half of the double block (the sequencer rejecting senders off the
+        // allowlist) is RPC policy and cannot be reproduced in a fork simulation.
+        // Measured separately in spec §2.2 Q0.
         console2.log(unicode"      + 시퀀서 sender 게이팅은 RPC 정책 — spec 2.2 Q0에서 별도 실측");
     }
 
-    /// 6. 풀로 도피 — 풀에서 미등록 주소로 인출(unshield)
+    /// 6. Escape into the pool — unshield from the pool to an unregistered address
     function _s6_poolEscape() internal {
         _expectBlocked(
             unicode"6. 풀로 도피 — 풀에서 미등록 주소로 인출",
@@ -209,7 +210,7 @@ contract VerifyPolicy is Script {
         );
     }
 
-    /// 7. 계정 동결 — 동결 후 수취·정산 전 경로 차단
+    /// 7. Account freeze — receiving and redeem are both blocked once frozen
     function _s7_frozenAccount() internal {
         vm.prank(operator);
         lct.freeze(merchantGov);
@@ -234,7 +235,7 @@ contract VerifyPolicy is Script {
         lct.unfreeze(merchantGov);
     }
 
-    /// 8. 개인지갑에 LCT — I2 (개인 지갑에는 지역화폐가 존재할 수 없다)
+    /// 8. LCT in a personal wallet — I2 (local currency cannot exist in a personal wallet)
     function _s8_personalWallet() internal {
         _expectBlocked(
             unicode"8. I2 — 개인 지갑으로 LCT 전송",
@@ -246,7 +247,7 @@ contract VerifyPolicy is Script {
     }
 
     // ------------------------------------------------------------------
-    // 검증 헬퍼
+    // Assertion helpers
     // ------------------------------------------------------------------
 
     function _expectBlocked(string memory label, address from, address target, bytes memory data, bytes4 expected)
@@ -283,7 +284,7 @@ contract VerifyPolicy is Script {
         }
     }
 
-    /// @dev prank로 발신자를 바꿔 호출하고 성공 여부 + revert 셀렉터를 돌려준다
+    /// @dev Calls with a pranked sender and returns success plus the revert selector.
     function _tryCall(address from, address target, bytes memory data) internal returns (bool ok, bytes4 sel) {
         vm.prank(from);
         (bool s, bytes memory ret) = target.call(data);

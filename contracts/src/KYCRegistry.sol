@@ -4,12 +4,13 @@ pragma solidity 0.8.28;
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {IKYCRegistry} from "./interfaces/IRegistries.sol";
 
-/// @title KYCRegistry — 실명확인 완료 주소 명부
-/// @notice 만료는 상태 저장 없이 시간 비교로 자동 실효된다. 별도 만료 배치가 필요 없다.
+/// @title KYCRegistry — registry of identity-verified addresses
+/// @notice Expiry lapses automatically by timestamp comparison, storing no state and
+///         needing no expiry batch job.
 contract KYCRegistry is AccessControl, IKYCRegistry {
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
 
-    /// @dev 0 = 미등록
+    /// @dev 0 = not registered
     mapping(address => uint64) public expiryOf;
 
     event KYCSet(address indexed account, uint64 expiry);
@@ -30,7 +31,7 @@ contract KYCRegistry is AccessControl, IKYCRegistry {
         emit KYCSet(account, expiry);
     }
 
-    /// @notice 즉시 실효 (계정 정지)
+    /// @notice Immediate invalidation (account suspension)
     function revoke(address account) external onlyRole(OPERATOR_ROLE) {
         expiryOf[account] = 0;
         emit KYCRevoked(account);

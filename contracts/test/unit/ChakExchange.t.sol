@@ -18,7 +18,7 @@ contract ChakExchangeTest is BaseTest {
         assertEq(krw.balanceOf(address(exchange)), lct.totalSupply());
     }
 
-    // ================= 충전 =================
+    // ================= charge =================
 
     function test_charge_splits90_10() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
@@ -30,7 +30,8 @@ contract ChakExchangeTest is BaseTest {
         assertCollateralInvariant();
     }
 
-    /// @notice 보조금 내림 + 사용자 부담액이 나머지 흡수 → 합계가 gross와 정확히 일치
+    /// @notice Subsidy rounds down and the payer absorbs the remainder, so the parts sum
+    ///         to exactly gross.
     function test_charge_roundingLeavesNoLeak() public {
         doCharge(uPersonal, uGov, 10_005, "c-round");
 
@@ -60,7 +61,7 @@ contract ChakExchangeTest is BaseTest {
     }
 
     function test_charge_revertsWhenSubsidyExhausted() public {
-        // 예산 1,000만 → 10% 이므로 gross 1억까지 소진 가능. 그 이상은 실패
+        // a 10,000,000 budget at 10% covers gross up to 100,000,000; beyond that it fails
         vm.prank(operator);
         krw.mint(uPersonal, 200_000_000);
 
@@ -104,7 +105,7 @@ contract ChakExchangeTest is BaseTest {
         exchange.redeem(mGov, 1, ref("shared-ref"));
     }
 
-    // ================= 정산 =================
+    // ================= redeem =================
 
     function test_redeem_burnsAndPays() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
@@ -130,7 +131,8 @@ contract ChakExchangeTest is BaseTest {
         exchange.redeem(mGov, 30_000, ref("r-suspended"));
     }
 
-    /// @notice 깡 차단: 토큰을 현금화하는 경로는 redeem 하나뿐이며 가맹점 전용이다.
+    /// @notice Blocks illicit cash-out: redeem is the only token-to-cash path, and it is
+    ///         merchants only.
     function test_redeem_userCannotCashOut() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
 
@@ -139,7 +141,7 @@ contract ChakExchangeTest is BaseTest {
         exchange.redeem(uGov, 100_000, ref("r-user"));
     }
 
-    // ================= 취소 — 정산 전 (S2) =================
+    // ================= cancel — before redeem (S2) =================
 
     function test_cancelBeforeRedeem_movesTokenBackNoCash() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
@@ -179,7 +181,7 @@ contract ChakExchangeTest is BaseTest {
         exchange.cancelBeforeRedeem(uGov, mGov, 30_000, ref("x1"));
     }
 
-    // ================= 취소 — 정산 후 (S3) =================
+    // ================= cancel — after redeem (S3) =================
 
     function test_cancelAfterRedeem_deductsMerchantStablecoin() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
@@ -199,7 +201,7 @@ contract ChakExchangeTest is BaseTest {
         doPayment(uGov, mGov, 30_000);
         doRedeem(mGov, 30_000, "r1");
 
-        // 가맹점이 개인지갑으로 출금 → S4. 정산지갑 잔액 부족
+        // merchant withdraws to the personal wallet → S4, settlement wallet runs short
         vm.prank(mGov);
         krw.transfer(mPersonal, 30_000);
 
@@ -208,24 +210,24 @@ contract ChakExchangeTest is BaseTest {
         exchange.cancelAfterRedeem(uGov, mGov, 30_000, ref("x3"));
     }
 
-    /// @notice 출금 후 취소는 자동 상계·운영자 대납 없이 실패해야 한다.
+    /// @notice A cancel after withdrawal must fail — no auto-netting, no operator cover.
     function test_cancelAfterRedeem_noOperatorSubsidyOnShortfall() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
         doPayment(uGov, mGov, 30_000);
         doRedeem(mGov, 30_000, "r1");
         vm.prank(mGov);
-        krw.transfer(mPersonal, 20_000); // 10,000만 남김
+        krw.transfer(mPersonal, 20_000); // leaves 10,000
 
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(ChakExchange.InsufficientMerchantFunds.selector, mGov, 30_000, 10_000));
         exchange.cancelAfterRedeem(uGov, mGov, 30_000, ref("x4"));
 
-        // 부분 충당도 하지 않는다 — 상태 변화 없음
+        // no partial cover either — state unchanged
         assertEq(krw.balanceOf(mGov), 10_000);
         assertEq(lct.balanceOf(uGov), 70_000);
     }
 
-    // ================= 전체 플로우 =================
+    // ================= full flow =================
 
     function test_fullFlow_chargePaymentRedeemWithdraw() public {
         doCharge(uPersonal, uGov, 100_000, "c1");
@@ -237,7 +239,7 @@ contract ChakExchangeTest is BaseTest {
         doRedeem(mGov, 30_000, "r1");
         assertCollateralInvariant();
 
-        // 출금: 정산지갑 → 개인지갑
+        // withdraw: settlement wallet → personal wallet
         vm.prank(mGov);
         krw.transfer(mPersonal, 30_000);
         assertCollateralInvariant();

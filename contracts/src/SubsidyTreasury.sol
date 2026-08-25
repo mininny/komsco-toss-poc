@@ -5,9 +5,9 @@ import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @title SubsidyTreasury — 지자체 할인 보전 예산 금고
-/// @notice 예산 소진 시 charge가 revert된다. 이것이 현행의 "판매 중단"과 동일한
-///         동작이며, 의도된 실패다.
+/// @title SubsidyTreasury — municipal discount subsidy budget
+/// @notice charge reverts once the budget is exhausted. That is the intended failure,
+///         and it matches today's "sales suspended" behaviour.
 contract SubsidyTreasury is AccessControl {
     using SafeERC20 for IERC20;
 
@@ -31,13 +31,14 @@ contract SubsidyTreasury is AccessControl {
         krw = krw_;
     }
 
-    /// @notice 지자체 할인 보전 예산 편성. 호출자 지갑에서 pull (permit 또는 approve 선행)
+    /// @notice Funds the discount subsidy budget, pulling from the caller's wallet
+    ///         (permit or approve first).
     function fund(uint256 amount) external onlyRole(OPERATOR_ROLE) {
         krw.safeTransferFrom(msg.sender, address(this), amount);
         emit Funded(msg.sender, amount, krw.balanceOf(address(this)));
     }
 
-    /// @notice Exchange만, charge 트랜잭션 안에서만 호출 가능
+    /// @notice Callable only by the Exchange, only inside a charge transaction
     function pullSubsidy(uint256 amount) external {
         if (msg.sender != exchange) revert OnlyExchange(msg.sender);
         uint256 bal = krw.balanceOf(address(this));
@@ -46,7 +47,7 @@ contract SubsidyTreasury is AccessControl {
         emit SubsidyPulled(amount, bal - amount);
     }
 
-    /// @notice demo:reset 용 예산 회수
+    /// @notice Budget clawback for demo:reset
     function withdraw(address to, uint256 amount) external onlyRole(OPERATOR_ROLE) {
         krw.safeTransfer(to, amount);
         emit Withdrawn(to, amount);

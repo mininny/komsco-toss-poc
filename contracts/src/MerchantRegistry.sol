@@ -4,11 +4,12 @@ pragma solidity 0.8.28;
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {IMerchantRegistry} from "./interfaces/IRegistries.sol";
 
-/// @title MerchantRegistry — 가맹점 명부 (지역·업종 코드, 상태)
-/// @notice PoC에서 regionCode/businessCode는 기록·조회만 하고 전송 훅에서 강제하지 않는다.
-///         단일 지역 PoC라 지역 간 전송 케이스가 발생하지 않기 때문이며,
-///         "특정 지역·특정 가맹점만 사용" 요건은 isActive 게이트로 이미 충족된다.
-///         다지역 확장 시 훅에 조건을 추가할 자리를 예약해 둔 것이다.
+/// @title MerchantRegistry — merchant registry (region/business codes, status)
+/// @notice regionCode/businessCode are recorded and read but not enforced in the transfer
+///         hook: a single-region PoC never produces a cross-region transfer, and the
+///         "only this region, only these merchants" requirement is already met by the
+///         isActive gate. They reserve the place where the hook gains a condition on
+///         multi-region rollout.
 contract MerchantRegistry is AccessControl, IMerchantRegistry {
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
 

@@ -12,11 +12,12 @@ import {ChakExchange} from "../src/ChakExchange.sol";
 import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @notice 데모 시딩 — 사용자 5인 로테이션 + 가맹점 4곳 (spec §2.5, D11)
+/// @notice Demo seeding — 5 rotating users + 4 merchants (spec §2.5, D11)
 ///
-/// 핵심: 사용자·가맹점 지갑은 시퀀서 허용 목록에 없으므로 approve 트랜잭션을
-///       직접 제출할 수 없다. 모든 승인은 EIP-2612 permit으로 처리하며,
-///       서명은 지갑 키로 만들고 제출은 릴레이어가 한다. (spec D1/D2)
+/// Key point: user and merchant wallets are not on the sequencer allowlist, so they
+///            cannot submit approve transactions themselves. Every approval goes through
+///            an EIP-2612 permit, signed by the wallet key and submitted by a relayer.
+///            (spec D1/D2)
 contract Seed is Script {
     bytes32 internal constant PERMIT_TYPEHASH =
         keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)");
@@ -78,14 +79,14 @@ contract Seed is Script {
         return vm.addr(vm.deriveKey(mnemonic, merchBase + uint32(2 * j + 1)));
     }
 
-    // ---- 1) 명부 등록 / linkedPayer / 온램프 목업 / 예산 편성 ----
+    // ---- 1) registry entries / linkedPayer / on-ramp mock / budget funding ----
 
     function _registerAndFund() internal {
         uint64 expiry = uint64(block.timestamp + 365 days);
         uint256 initialMkrw = vm.envUint("DEMO_USER_INITIAL_MKRW");
         uint256 budget = vm.envUint("DEMO_SUBSIDY_BUDGET");
         uint16 region = uint16(vm.envUint("DEMO_REGION_CODE"));
-        uint16[4] memory bizCodes = [5100, 5200, 7200, 5910]; // 슈퍼·정육·미용·약국
+        uint16[4] memory bizCodes = [5100, 5200, 7200, 5910]; // grocery, butcher, salon, pharmacy
 
         vm.startBroadcast(operatorPk);
 
@@ -112,26 +113,26 @@ contract Seed is Script {
         vm.stopBroadcast();
     }
 
-    // ---- 2) permit 승인 4종 — 서명은 지갑 키, 제출은 릴레이어 ----
+    // ---- 2) four permit approvals — signed by wallet keys, submitted by a relayer ----
 
     function _grantPermits() internal {
         address exchangeAddr = address(exchange);
         for (uint256 k = 0; k < nUsers; k++) {
-            // #1 사용자 개인지갑 → Exchange (mKRW, 충전용)
+            // #1 user personal wallet → Exchange (mKRW, for charge)
             _permit(address(krw), userBase + uint32(2 * k), exchangeAddr);
-            // #2 사용자 지자체지갑 → 프라이버시 어댑터 spender (LCT, shield/send용)
+            // #2 user gov wallet → privacy adapter spender (LCT, for shield/send)
             _permit(address(lct), userBase + uint32(2 * k + 1), privacySpender);
         }
         address relayerAddr = vm.addr(relayerPk);
         for (uint256 j = 0; j < nMerchants; j++) {
             uint32 govIdx = merchBase + uint32(2 * j + 1);
-            // #2 가맹점 정산지갑 → 프라이버시 어댑터 spender (LCT)
+            // #2 merchant settlement wallet → privacy adapter spender (LCT)
             _permit(address(lct), govIdx, privacySpender);
-            // #3 가맹점 정산지갑 → Exchange (mKRW, 정산 후 취소용)
-            //    Exchange가 내부에서 transferFrom을 호출하므로 spender는 Exchange다.
+            // #3 merchant settlement wallet → Exchange (mKRW, for cancel after redeem)
+            //    The Exchange calls transferFrom internally, so it is the spender.
             _permit(address(krw), govIdx, exchangeAddr);
-            // #4 가맹점 정산지갑 → 릴레이어 (mKRW, 출금용)
-            //    출금은 릴레이어가 직접 transferFrom하므로 spender가 릴레이어여야 한다.
+            // #4 merchant settlement wallet → relayer (mKRW, for withdrawal)
+            //    The relayer calls transferFrom directly, so it must be the spender.
             _permit(address(krw), govIdx, relayerAddr);
         }
     }
@@ -139,10 +140,10 @@ contract Seed is Script {
     function _permit(address token, uint32 index, address spender) internal {
         uint256 pk = vm.deriveKey(mnemonic, index);
         address owner = vm.addr(pk);
-        if (IERC20(token).allowance(owner, spender) > 0) return; // 멱등
+        if (IERC20(token).allowance(owner, spender) > 0) return; // idempotent
 
         (uint8 v, bytes32 r, bytes32 s) = _sign(token, pk, owner, spender);
-        vm.broadcast(relayerPk); // 제출자는 릴레이어 (허용 목록 내)
+        vm.broadcast(relayerPk); // the relayer submits (it is on the allowlist)
         IERC20Permit(token).permit(owner, spender, type(uint256).max, deadline, v, r, s);
     }
 
@@ -158,7 +159,7 @@ contract Seed is Script {
         return vm.sign(pk, digest);
     }
 
-    // ---- 3) 리포트 ----
+    // ---- 3) report ----
 
     function _report() internal view {
         console2.log("");

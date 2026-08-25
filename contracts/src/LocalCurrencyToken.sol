@@ -6,18 +6,18 @@ import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20P
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {IKYCRegistry, IMerchantRegistry} from "./interfaces/IRegistries.sol";
 
-/// @title LocalCurrencyToken (LCT) — 지역화폐 토큰
-/// @notice 모든 전송이 정책 훅(_update)을 통과한다. 백엔드를 우회해 체인에 직접
-///         트랜잭션을 제출해도 정책에 의해 막힌다.
+/// @title LocalCurrencyToken (LCT) — local currency token
+/// @notice Every transfer passes the policy hook (_update). Submitting a transaction
+///         directly on-chain to bypass the backend is blocked all the same.
 ///
-///         전송이 허용되는 대상:
-///           - KYC 유효 사용자 지갑
-///           - 활성 가맹점 지갑
-///           - Privacy Boost 풀과 입금 릴레이어
-///           - Exchange (금고)
+///         Transfers are allowed only to:
+///           - KYC-valid user wallets
+///           - active merchant wallets
+///           - the Privacy Boost pool and its deposit relayer
+///           - the Exchange (vault)
 ///
-///         풀에서 나오는 출금(unshield)도 일반 전송이라 이 훅을 통과해야 하므로,
-///         풀 안으로 숨어도 정책 밖으로는 빠져나갈 수 없다.
+///         Unshielding from the pool is an ordinary transfer and hits the same hook,
+///         so hiding inside the pool is no way out of the policy.
 contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
     bytes32 public constant EXCHANGE_ROLE = keccak256("EXCHANGE_ROLE");
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
@@ -33,7 +33,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
     mapping(address => bool) public frozen;
     bool public paused;
 
-    /// @dev forceTransfer 중 훅 우회 플래그
+    /// @dev Hook bypass flag, set only during forceTransfer.
     bool private _forcing;
 
     error TransferNotAllowed(address account);
@@ -71,7 +71,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
     }
 
     // ------------------------------------------------------------------
-    // 정책 훅 — 접근 제어의 핵심
+    // Policy hook — the core of access control
     // ------------------------------------------------------------------
 
     function _update(address from, address to, uint256 value) internal override {
@@ -80,8 +80,8 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
             return;
         }
         if (paused) revert TokenPaused();
-        if (from != address(0)) _checkParty(from); // mint 시 from == 0
-        if (to != address(0)) _checkParty(to); //  burn 시 to   == 0
+        if (from != address(0)) _checkParty(from); // from == 0 on mint
+        if (to != address(0)) _checkParty(to); // to == 0 on burn
         super._update(from, to, value);
     }
 
@@ -93,7 +93,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
         revert TransferNotAllowed(account);
     }
 
-    /// @notice 훅 통과 여부 사전 조회 (백엔드·프론트에서 실패를 미리 감지)
+    /// @notice Preflight for the hook, so backend and frontend can catch failures early.
     function canTransfer(address from, address to) external view returns (bool) {
         if (paused) return false;
         if (from != address(0) && !_partyOk(from)) return false;
@@ -108,7 +108,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
     }
 
     // ------------------------------------------------------------------
-    // Exchange 전용 — allowance 불필요
+    // Exchange only — no allowance needed
     // ------------------------------------------------------------------
 
     function mint(address to, uint256 amount) external onlyRole(EXCHANGE_ROLE) {
@@ -138,16 +138,16 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
         emit PausedSet(p);
     }
 
-    /// @notice Mock privacy profile의 감사 열람 증적. 실제 PB profile에서는 PB의
-    ///         AuditGateway가 같은 역할을 한다. 감사자 EOA가 직접 제출해야 한다.
+    /// @notice Audit-read trail for the mock privacy profile; PB's AuditGateway plays
+    ///         this role in the real PB profile. Must be submitted by the auditor EOA.
     function logAuditRead(address target, uint64 rangeFrom, uint64 rangeTo, bytes32 resultDigest) external {
         if (msg.sender != auditor) revert NotConfiguredAuditor(msg.sender);
         emit AuditReadLogged(msg.sender, target, rangeFrom, rangeTo, resultDigest);
     }
 
-    /// @notice 부정 사용 강제 회수. 출발지는 먼저 freeze되어야 하고 목적지는 일반
-    ///         정책상 허용 주소여야 한다. 따라서 운영자 기능으로도 개인지갑에 LCT를
-    ///         보내 I2를 깨뜨릴 수 없다.
+    /// @notice Forced recovery of misused funds. The source must be frozen first and the
+    ///         destination must be policy-allowed, so even this operator power cannot
+    ///         send LCT to a personal wallet and break I2.
     function forceTransfer(address from, address to, uint256 amount, string calldata reason)
         external
         onlyRole(OPERATOR_ROLE)
@@ -161,7 +161,7 @@ contract LocalCurrencyToken is ERC20, ERC20Permit, AccessControl {
     }
 
     // ------------------------------------------------------------------
-    // 배선 (Owner)
+    // Wiring (Owner)
     // ------------------------------------------------------------------
 
     function setExchange(address exchange_) external onlyRole(DEFAULT_ADMIN_ROLE) {

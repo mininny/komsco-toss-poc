@@ -131,7 +131,7 @@ contract RegistriesTest is BaseTest {
         krw.mint(outsider, 1_000);
     }
 
-    /// @notice permit이 동작해야 한다 — D2의 전제. 지갑은 서명만, 제출은 릴레이어가 한다.
+    /// @notice permit must work — the premise of D2. The wallet only signs; a relayer submits.
     function test_krw_permitAllowsRelayerSubmittedApproval() public {
         (address owner, uint256 pk) = makeAddrAndKey("permitOwner");
         vm.prank(operator);
@@ -151,7 +151,7 @@ contract RegistriesTest is BaseTest {
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", krw.DOMAIN_SEPARATOR(), structHash));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
 
-        // 제출자는 릴레이어 — owner는 트랜잭션을 보내지 않는다
+        // the relayer submits — owner sends no transaction
         vm.prank(relayer);
         krw.permit(owner, address(exchange), type(uint256).max, deadline, v, r, s);
 

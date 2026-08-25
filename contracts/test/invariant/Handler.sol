@@ -8,9 +8,9 @@ import {LocalCurrencyToken} from "../../src/LocalCurrencyToken.sol";
 import {ChakExchange} from "../../src/ChakExchange.sol";
 import {SubsidyTreasury} from "../../src/SubsidyTreasury.sol";
 
-/// @dev 불변식 테스트용 랜덤 콜 시퀀스 생성기.
-///      모든 진입점을 랜덤 순서·랜덤 금액으로 호출하며, revert는 허용된다
-///      (fail_on_revert = false). 목적은 "성공한 호출들의 조합이 불변식을 깨뜨리는가"다.
+/// @dev Random call-sequence generator for the invariant tests. Calls every entry point
+///      in random order with random amounts; reverts are allowed (fail_on_revert = false).
+///      The question is whether some combination of successful calls breaks an invariant.
 contract Handler is CommonBase, StdUtils {
     KRWMock public krw;
     LocalCurrencyToken public lct;
@@ -27,11 +27,11 @@ contract Handler is CommonBase, StdUtils {
 
     uint256 public refCounter;
 
-    // 고스트 변수 — I4 대조용
+    // Ghost variables — used to check I4
     uint256 public ghostGrossCharged;
     uint256 public ghostSubsidyPulled;
 
-    // 호출 성공 카운터 (커버리지 확인용)
+    // Success counters (coverage check)
     uint256 public okCharge;
     uint256 public okPayment;
     uint256 public okRedeem;
@@ -81,7 +81,8 @@ contract Handler is CommonBase, StdUtils {
         } catch {}
     }
 
-    /// @dev 결제 = 풀 내부 은닉 전송. Mock 어댑터와 동일하게 평문 전송으로 모사한다.
+    /// @dev Payment = a shielded transfer inside the pool. Simulated with a plain
+    ///      transfer, exactly as the mock adapter does.
     function payment(uint256 who, uint256 toWho, uint256 amount) external {
         uint256 i = who % 2;
         uint256 j = toWho % 2;
@@ -162,7 +163,7 @@ contract Handler is CommonBase, StdUtils {
         } catch {}
     }
 
-    /// @dev 시간 경과 — KYC 만료 경계를 시퀀스에 포함시킨다
+    /// @dev Time travel — brings the KYC expiry boundary into the sequence.
     function warp(uint256 secs) external {
         vm.warp(block.timestamp + bound(secs, 1, 30 days));
     }

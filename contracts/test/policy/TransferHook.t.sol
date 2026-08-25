@@ -6,15 +6,15 @@ import {LocalCurrencyToken} from "../../src/LocalCurrencyToken.sol";
 import {ChakExchange} from "../../src/ChakExchange.sol";
 import {MerchantRegistry} from "../../src/MerchantRegistry.sol";
 
-/// @dev DEX 등 임의 컨트랙트 역할
+/// @dev Stands in for a DEX or any other arbitrary contract.
 contract FakeDex {
     function noop() external pure returns (bool) {
         return true;
     }
 }
 
-/// @title 접근 제어 네거티브 테스트 — 기획서 §5.1 위반 시나리오를 하나씩 차단 증명
-/// @notice 운영자 콘솔의 "정책 차단 데모" 화면이 이 테스트들과 1:1 대응한다.
+/// @title Access-control negative tests — proves each spec §5.1 violation scenario is blocked
+/// @notice The operator console's "policy block demo" screen maps 1:1 onto these tests.
 contract TransferHookTest is BaseTest {
     FakeDex internal dex;
 
@@ -24,14 +24,14 @@ contract TransferHookTest is BaseTest {
         doCharge(uPersonal, uGov, 100_000, "seed");
     }
 
-    // 1. 실명제 붕괴 — KYC를 거치지 않은 임의 주소로 이전 시도
+    // 1. Identity requirement broken — transfer to an address that never passed KYC
     function test_block_transferToNonKycAddress() public {
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, outsider));
         lct.transfer(outsider, 1_000);
     }
 
-    // 1b. KYC 만료 시 자동 실효
+    // 1b. KYC lapses automatically at expiry
     function test_block_afterKycExpiry() public {
         vm.warp(block.timestamp + ONE_YEAR + 1);
         vm.prank(uGov);
@@ -39,7 +39,7 @@ contract TransferHookTest is BaseTest {
         lct.transfer(mGov, 1_000);
     }
 
-    // 2. 지역·업종 제한 붕괴 — 미가맹(정지) 업소 수취 시도
+    // 2. Region/business restriction broken — a suspended merchant tries to receive
     function test_block_transferToSuspendedMerchant() public {
         vm.prank(operator);
         merchantRegistry.setStatus(mGov, MerchantRegistry.Status.Suspended);
@@ -56,14 +56,14 @@ contract TransferHookTest is BaseTest {
         lct.transfer(neverRegistered, 1_000);
     }
 
-    // 3. 2차 시장·투기 — DEX 등 임의 컨트랙트로 전송 시도
+    // 3. Secondary market / speculation — transfer to a DEX or other arbitrary contract
     function test_block_transferToArbitraryContract() public {
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, address(dex)));
         lct.transfer(address(dex), 1_000);
     }
 
-    // 3b. approve + transferFrom 경로도 동일하게 막힌다
+    // 3b. the approve + transferFrom path is blocked the same way
     function test_block_transferFromToArbitraryContract() public {
         vm.prank(uGov);
         lct.approve(address(this), 1_000);
@@ -72,47 +72,47 @@ contract TransferHookTest is BaseTest {
         lct.transferFrom(uGov, address(dex), 1_000);
     }
 
-    // 4. 깡 시장 — 현금화는 redeem 하나뿐이며 가맹점 전용
+    // 4. Illicit cash-out market — redeem is the only cash-out, and merchants only
     function test_block_cashOutPathIsRedeemOnly() public {
-        // 사용자가 직접 정산 시도
+        // user tries to redeem directly
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(ChakExchange.NotActiveMerchant.selector, uGov));
         exchange.redeem(uGov, 100_000, ref("kkang"));
 
-        // 금고에 직접 LCT를 보내도 mKRW가 나오지 않는다 (교환 함수 호출 없이는 무효)
+        // sending LCT straight to the vault yields no mKRW — without an exchange call it does nothing
         uint256 before = krw.balanceOf(uGov);
         vm.prank(uGov);
         lct.transfer(address(exchange), 1_000);
         assertEq(krw.balanceOf(uGov), before, "no stablecoin obtained by naked transfer");
     }
 
-    // 5. 백엔드 우회 — 사용자가 직접 온체인 트랜잭션을 제출해도 정책이 막는다
-    //    (시퀀서 레벨 차단은 script/VerifyPolicy.s.sol에서 별도 검증)
+    // 5. Backend bypass — policy still blocks a user-submitted on-chain transaction
+    //    (sequencer-level blocking is verified separately in script/VerifyPolicy.s.sol)
     function test_block_directOnchainSubmissionStillPolicyGated() public {
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, fakeDex));
         lct.transfer(fakeDex, 1_000);
     }
 
-    // 6. 풀로 도피 — 풀 안으로 숨어도 정책 밖으로는 못 나간다
+    // 6. Escape into the pool — hiding in the pool is no way out of the policy
     function test_block_unshieldToNonAllowedAddress() public {
-        // shield: 사용자 → 풀 (허용)
+        // shield: user → pool (allowed)
         vm.prank(uGov);
         lct.transfer(pool, 50_000);
         assertEq(lct.balanceOf(pool), 50_000, "shield allowed");
 
-        // unshield: 풀 → 미등록 주소 (차단)
+        // unshield: pool → unregistered address (blocked)
         vm.prank(pool);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, outsider));
         lct.transfer(outsider, 1_000);
 
-        // unshield: 풀 → 활성 가맹점 (허용)
+        // unshield: pool → active merchant (allowed)
         vm.prank(pool);
         lct.transfer(mGov, 1_000);
         assertEq(lct.balanceOf(mGov), 1_000, "unshield to merchant allowed");
     }
 
-    // 7. 도난·분실 — freeze로 결제·풀출금·정산 전 경로 즉시 차단
+    // 7. Theft or loss — freeze immediately blocks payment, pool withdrawal and redeem
     function test_block_frozenAccountAllPaths() public {
         vm.prank(uGov);
         lct.transfer(pool, 50_000);
@@ -120,17 +120,17 @@ contract TransferHookTest is BaseTest {
         vm.prank(operator);
         lct.freeze(uGov);
 
-        // 결제 (직접 전송)
+        // payment (direct transfer)
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.AccountFrozen.selector, uGov));
         lct.transfer(mGov, 1_000);
 
-        // 풀 출금 수취
+        // receiving a pool withdrawal
         vm.prank(pool);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.AccountFrozen.selector, uGov));
         lct.transfer(uGov, 1_000);
 
-        // 충전 (mint 수취)
+        // charge (receiving a mint)
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.AccountFrozen.selector, uGov));
         exchange.charge(uPersonal, uGov, 10_000, ref("frozen-charge"));
@@ -148,7 +148,7 @@ contract TransferHookTest is BaseTest {
         exchange.redeem(mGov, 30_000, ref("frozen-redeem"));
     }
 
-    // 8. I2 — LCT는 개인 지갑으로 이동할 수 없다. 개인 지갑은 스테이블코인 전용
+    // 8. I2 — LCT cannot move to a personal wallet; personal wallets hold stablecoin only
     function test_block_lctToPersonalWallet() public {
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, uPersonal));
@@ -159,7 +159,7 @@ contract TransferHookTest is BaseTest {
         lct.transfer(mPersonal, 1_000);
     }
 
-    // ---- 허용되어야 하는 경로 (false positive 방지) ----
+    // ---- paths that must stay allowed (guards against false positives) ----
 
     function test_allow_userToActiveMerchant() public {
         vm.prank(uGov);
@@ -195,9 +195,10 @@ contract TransferHookTest is BaseTest {
         assertEq(lct.balanceOf(mGov), 1_000);
     }
 
-    // ---- 강제 회수 (부정 사용 대응) ----
+    // ---- forced recovery (fraud response) ----
 
-    /// @notice freeze 후 회수라는 순서상 훅 우회가 필수지만 목적지는 허용 주소다.
+    /// @notice The freeze-then-recover order forces a hook bypass, but the destination
+    ///         is still a policy-allowed address.
     function test_forceTransfer_bypassesHookOnFrozenAccount() public {
         vm.startPrank(operator);
         lct.freeze(uGov);
@@ -222,7 +223,7 @@ contract TransferHookTest is BaseTest {
         lct.forceTransfer(uGov, outsider, 1_000, "nope");
     }
 
-    /// @notice 우회 플래그가 호출 후 반드시 해제되어야 한다 (플래그 누출 방지)
+    /// @notice The bypass flag must be cleared after the call (no flag leakage).
     function test_forceTransfer_doesNotLeakBypassFlag() public {
         vm.startPrank(operator);
         lct.freeze(uGov);
@@ -230,7 +231,7 @@ contract TransferHookTest is BaseTest {
         lct.unfreeze(uGov);
         vm.stopPrank();
 
-        // 이후 일반 전송은 다시 정책이 적용된다
+        // ordinary transfers are policy-gated again afterwards
         vm.prank(uGov);
         vm.expectRevert(abi.encodeWithSelector(LocalCurrencyToken.TransferNotAllowed.selector, outsider));
         lct.transfer(outsider, 1_000);
@@ -245,7 +246,7 @@ contract TransferHookTest is BaseTest {
         lct.logAuditRead(uGov, 1, 2, keccak256("result"));
     }
 
-    // ---- canTransfer 사전 조회가 실제 실행과 일치해야 한다 ----
+    // ---- canTransfer preflight must agree with actual execution ----
 
     function test_canTransfer_matchesActualBehavior() public {
         assertTrue(lct.canTransfer(uGov, mGov), "user->merchant ok");
