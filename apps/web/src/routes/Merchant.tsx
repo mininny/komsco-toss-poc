@@ -1,66 +1,107 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner,
-  Success, RR, Li, Won, Ic, Qr, StatusBadge, statusLabel,
-  AppHeader, HeadIcon, NavBar, TabBar, Sheet, VoucherCard, VoucherThumb,
-  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, Empty, KRow, Hello,
-  Band, BottomSheet, PeriodBar, PERIODS, StatCard, SumRow, inRange, periodRange, ymdDot,
-  type PeriodId, type IconName, type TabDef,
-  api, idem, embedded, getToken, pinnedRole, signOutDemo, GATE_EXPIRED_EVENT,
-  useAutoSession, usePoll, useSSE, useToasts, useChime, useNow,
-  won, num, hhmm, mdhm, type Persona,
+  PhoneShell,
+  Screen,
+  Scroll,
+  Foot,
+  FieldCard,
+  FRow,
+  Banner,
+  Success,
+  RR,
+  Li,
+  Won,
+  Ic,
+  Qr,
+  StatusBadge,
+  statusLabel,
+  AppHeader,
+  HeadIcon,
+  NavBar,
+  TabBar,
+  Sheet,
+  VoucherCard,
+  VoucherThumb,
+  TileGrid,
+  Tile,
+  MenuGroup,
+  MenuRow,
+  TriRow,
+  UTabs,
+  Empty,
+  KRow,
+  Hello,
+  Band,
+  BottomSheet,
+  PeriodBar,
+  PERIODS,
+  StatCard,
+  SumRow,
+  inRange,
+  periodRange,
+  ymdDot,
+  type PeriodId,
+  type IconName,
+  type TabDef,
+  api,
+  idem,
+  getToken,
+  useAutoSession,
+  usePoll,
+  useSSE,
+  useToasts,
+  useChime,
+  useNow,
+  won,
+  num,
+  hhmm,
+  mdhm,
 } from '@chak/ui';
-import { navigate } from '../App.tsx';
+import { leaveApp, leaveDemo } from '../session.ts';
 
 /**
- * 역할 선택 화면으로 나가기.
+ * Merchant app — merchant features on the same chak shell (ref-images/) as the
+ * user app.
  *
- * 오리진이 한 역할에 고정된 배포에는 돌아갈 곳이 없고, 나란히 보기(/stage)의
- * iframe 안에서는 눌러 봐야 프레임 안에서만 이동하므로 둘 다 감춘다.
- */
-const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
-
-/**
- * 가맹점 앱 — 사용자 앱과 같은 chak 셸(ref-images/) 위에 가맹점 기능을 얹었다.
+ *   tab bar  홈 · 환불승인 · 결제받기(QR) · 매출내역 · 전체메뉴
+ *   home     period → sales/payout cards → wallet card → white-sheet quick menu
+ *   below    출금하기 · 가맹점 지갑 · 가맹점 정보
  *
- *   탭바   홈 · 환불승인 · 결제받기(QR) · 매출내역 · 전체메뉴
- *   홈     조회기간 → 매출·출금 카드 → 지갑 카드 → 흰 시트의 퀵메뉴
- *   하위   출금하기 · 가맹점 지갑 · 가맹점 정보
+ * This is read at the counter with a customer waiting, so home gives the most
+ * room to "how much came in" and "is anything waiting for approval".
  *
- * 카운터에서 손님을 앞에 두고 보는 화면이라 홈은 "얼마 들어왔나"와
- * "승인할 게 있나" 두 가지를 가장 크게 둔다.
+ * The layout follows the chak merchant manual (p.73~87).
  *
- * 화면 구성은 chak 가맹점 매뉴얼(p.73~87)을 따랐다.
+ *   · One period (today/week/month) cuts home and sales by the same measure.
+ *   · 결제받기 starts at the stand QR (customer enters the amount) and moves on
+ *     to the APP QR (merchant enters it) — manual p.76~77, blog '방법①·②'.
+ *   · Sales drills summary → medium → item → receipt (p.78~79).
  *
- *   · 조회기간(오늘·일주일·1개월)이 홈과 매출내역을 같은 자로 자른다.
- *   · 결제받기는 스탠드 QR(고객이 금액 입력)에서 시작해 APP QR(가맹점이 금액
- *     입력)로 넘어간다 — 매뉴얼 p.76~77, 블로그의 '방법①·②'.
- *   · 매출내역은 요약 → 결제매체 → 건 → 영수증으로 파고든다 (p.78~79).
- *
- * 다만 '정산'은 이 PoC에 없다 — 은행 입금 주기가 아니라 상품권을 원화로 바꿔
- * 출금 지갑까지 보내는 한 번의 동작뿐이다(server.ts의 /merchant/payouts).
- * 매뉴얼을 아는 사람이 길을 잃지 않도록 라벨만 '출금(정산)'으로 병기한다.
+ * There is no settlement in this PoC — not a bank deposit cycle but a single
+ * action converting vouchers to won and sending them to the payout wallet
+ * (/merchant/payouts in server.ts). The label reads '출금(정산)' so readers of
+ * the manual are not lost.
  */
 
 type Scr =
-  // 탭
+  // tabs
   | { s: 'home' }
   | { s: 'refunds' }
   | { s: 'qr' }
   | { s: 'sales'; tab?: string }
   | { s: 'menu' }
-  // 결제 받기 — 스탠드 QR → (금액 입력) APP QR → 발급된 QR
+  // taking payment — stand QR → (enter amount) APP QR → issued QR
   | { s: 'qr-amount' }
   | { s: 'qr-show'; qr: any }
-  // 매출내역 드릴다운
+  // sales drilldown
   | { s: 'sales-medium'; medium: MediumId }
-  // 환불 승인
+  // refund approval
   | { s: 'refund-detail'; id: string }
   | { s: 'refund-reject'; id: string }
   | { s: 'refund-done'; amount: string; branch: string | null; after: string }
   | { s: 'refund-waiting'; amount: string }
   | { s: 'refund-rejected'; amount: string }
-  // 출금
+  // payout
   | { s: 'swap' }
   | { s: 'swap-done'; amount: string }
   | { s: 'accounts' }
@@ -74,14 +115,14 @@ const TABS: TabDef[] = [
   { id: 'menu', label: '전체메뉴', icon: 'grid' },
 ];
 
-// ─── 결제매체 ──────────────────────────────────────────────────────
+// ─── Payment media ──────────────────────────────────────────────────
 
 /**
- * chak은 매출을 결제매체별로 갈라 보여 준다 (매뉴얼 p.78).
+ * chak splits sales by payment medium (manual p.78).
  *
- * 우리가 발급하는 QR은 두 종류뿐이고, 서버는 그 둘을 따로 표시하지 않는다 —
- * 금액이 박힌 QR만 nonce를 남기기 때문에 `qrKind`가 그대로 매체가 된다
- * (apps/api/src/domain/payment.ts). 매뉴얼의 '원격결제'는 이 PoC에 없다.
+ * We issue only two kinds of QR and the server does not flag them separately —
+ * only an amount-bearing QR leaves a nonce, so `qrKind` is the medium
+ * (apps/api/src/domain/payment.ts). The manual's '원격결제' is not in this PoC.
  */
 type MediumId = 'app' | 'stand';
 
@@ -94,11 +135,11 @@ const mediumOf = (p: any): MediumId => (p.qrKind === 'stand' ? 'stand' : 'app');
 const mediumInfo = (id: MediumId) => MEDIA.find((m) => m.id === id)!;
 
 /**
- * 고객 이름 가리기 — 매뉴얼의 '강*지'.
+ * Mask the customer name — the manual's '강*지'.
  *
- * 가맹점이 매출을 훑을 때 필요한 것은 줄과 줄을 가르는 표지이지 신원이 아니다.
- * 이 PoC의 주제가 바로 그것이므로 화면에서도 같은 규칙을 지킨다. 환불 승인은
- * 가맹점이 손님을 눈앞에 두고 판단하는 자리라 지금처럼 이름을 그대로 둔다.
+ * Skimming sales needs a marker that tells rows apart, not an identity. That is
+ * this PoC's whole subject, so the screens keep the same rule. Refund approval,
+ * where the merchant judges with the customer present, keeps the full name.
  */
 const mask = (n?: string | null) => {
   const c = [...(n ?? '')];
@@ -108,24 +149,24 @@ const mask = (n?: string | null) => {
 };
 
 /**
- * 부가세 분해 — 매뉴얼의 '과세 공급가액 / 부가세' (p.77·p.79).
+ * VAT split — the manual's '과세 공급가액 / 부가세' (p.77·p.79).
  *
- * 표시 전용이다. 이 PoC는 결제에 과세 구분을 싣지 않으므로(payments 표에 칸이
- * 없다) 화면에서 10%로 되돌려 적을 뿐 어디에도 저장하지 않는다. 매뉴얼과 같은
- * 값이 나오도록 버림으로 계산한다 — 20,000원이면 18,181 + 1,819다.
+ * Display only. This PoC carries no tax flag on a payment (no column in the
+ * payments table), so the screen backs out 10% and stores nothing. Rounding is
+ * down, to match the manual: 20,000원 gives 18,181 + 1,819.
  */
 const vatOf = (gross: bigint) => {
   const supply = (gross * 10n) / 11n;
   return { supply, vat: gross - supply };
 };
 
-// ─── 퀵메뉴 편집 ───────────────────────────────────────────────────
+// ─── Quick-menu editing ─────────────────────────────────────────────
 
 /**
- * 홈 퀵메뉴에 놓을 수 있는 칸 전부 (매뉴얼 p.73의 '메뉴편집').
+ * Every tile that can sit in the home quick menu (manual p.73, '메뉴편집').
  *
- * `scr`이 없는 칸은 이 PoC가 구현하지 않은 기능이다 — 자리도 모양도 그대로
- * 두고 누르는 반응만 없다(packages/ui/src/appchrome.tsx의 규칙).
+ * A tile without `scr` is a feature this PoC does not implement — same slot,
+ * same look, no response to a tap (the rule in packages/ui/src/appchrome.tsx).
  */
 const TILE_CATALOG: { id: string; icon: IconName; label: string; scr?: Scr }[] = [
   { id: 'qr', icon: 'scan', label: '결제받기', scr: { s: 'qr' } },
@@ -149,21 +190,25 @@ const DEFAULT_TILES = TILE_CATALOG.slice(0, TILE_SLOTS).map((t) => t.id);
 const loadTiles = (): string[] => {
   try {
     const v = JSON.parse(localStorage.getItem(TILE_KEY) ?? 'null');
-    // 저장된 값이 깨졌거나 카탈로그가 바뀌었으면 조용히 기본값으로 돌아간다
-    if (Array.isArray(v) && v.length === TILE_SLOTS &&
-        v.every((x) => TILE_CATALOG.some((t) => t.id === x))) return v;
+    // Fall back to defaults quietly if the stored value broke or the catalog changed
+    if (
+      Array.isArray(v) &&
+      v.length === TILE_SLOTS &&
+      v.every((x) => TILE_CATALOG.some((t) => t.id === x))
+    )
+      return v;
   } catch {
-    /* 저장소를 못 읽는 브라우저(사파리 프라이빗 등) — 기본값이면 충분하다 */
+    /* browsers that cannot read storage (Safari private, …) — defaults suffice */
   }
   return DEFAULT_TILES;
 };
 
 export function MerchantApp() {
-  // 어느 매장으로 들어갈지 묻지 않는다 — 게이트를 지났으면 바로 가맹점 앱이다
+  // No asking which store to enter — past the gate is straight into the merchant app
   const { me, booting, error } = useAutoSession('merchant');
   const [scr, setScr] = useState<Scr>({ s: 'home' });
-  // 조회기간은 홈과 매출내역이 함께 쓴다 — 화면마다 따로 두면 같은 숫자가
-  // 두 자로 재어져 안 맞는 것처럼 읽힌다 (매뉴얼 p.73·p.78)
+  // Home and sales share one period — per-screen state measures the same
+  // number two ways and reads as a mismatch (manual p.73·p.78)
   const [period, setPeriod] = useState<PeriodId>('week');
   const [tiles, setTiles] = useState<string[]>(loadTiles);
   const [editingTiles, setEditingTiles] = useState(false);
@@ -176,7 +221,7 @@ export function MerchantApp() {
     try {
       localStorage.setItem(TILE_KEY, JSON.stringify(next));
     } catch {
-      /* 저장이 막혀도 이번 세션 동안은 바뀐 대로 쓴다 */
+      /* even if the write is blocked, the change holds for this session */
     }
   };
 
@@ -187,7 +232,7 @@ export function MerchantApp() {
   useSSE(
     '/merchant/feed',
     (type, d) => {
-      // 손님이 보는 앞에서 1초 안에 울리는 것이 목표 (spec §12)
+      // Target: it rings within 1s while the customer watches (spec §12)
       if (type === 'payment.preconfirmed') {
         chime();
         push('결제 도착', 'ok', 5000, `${won(d.amount)} · 방금 수령`);
@@ -203,15 +248,6 @@ export function MerchantApp() {
     },
     !!me && !!getToken(),
   );
-
-  /**
-   * 고를 화면이 없으므로 '페르소나 로그아웃'은 갈 곳이 없다 — 지워도 곧바로 같은
-   * 매장으로 다시 들어올 뿐이다. 여기서 로그아웃은 데모에서 나가는 것을 뜻한다.
-   */
-  const logout = () => {
-    signOutDemo();
-    window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
-  };
 
   const shell = (children: ReactNode) => (
     <PhoneShell toasts={toasts} onDismissToast={dismiss}>
@@ -233,9 +269,7 @@ export function MerchantApp() {
     return shell(
       <Screen>
         <Scroll>
-          <Banner tone="bad">
-            앱을 열지 못했습니다 — {error || '알 수 없는 오류'}
-          </Banner>
+          <Banner tone="bad">앱을 열지 못했습니다 — {error || '알 수 없는 오류'}</Banner>
         </Scroll>
       </Screen>,
     );
@@ -275,7 +309,9 @@ export function MerchantApp() {
       case 'refunds':
         return <RefundList list={list} history={history.data} go={go} />;
       case 'refund-detail':
-        return <RefundDetail c={req(scr.id)} s={summary.data} go={go} push={push} onDone={refreshAll} />;
+        return (
+          <RefundDetail c={req(scr.id)} s={summary.data} go={go} push={push} onDone={refreshAll} />
+        );
       case 'refund-reject':
         return <RefundReject c={req(scr.id)} go={go} push={push} onDone={refreshAll} />;
       case 'refund-waiting':
@@ -309,24 +345,26 @@ export function MerchantApp() {
           />
         );
       case 'menu':
-        return <AllMenu pending={list.length} go={go} onLogout={logout} />;
+        return <AllMenu pending={list.length} go={go} onLogout={leaveDemo} />;
       case 'accounts':
         return <Accounts me={me} s={summary.data} go={go} />;
       case 'mypage':
-        return <MyPage me={me} s={summary.data} go={go} onLogout={logout} />;
+        return <MyPage me={me} s={summary.data} go={go} onLogout={leaveDemo} />;
     }
   })();
 
-  const tabs = TABS.map((t) => (t.id === 'refunds' && list.length ? { ...t, badge: list.length } : t));
+  const tabs = TABS.map((t) =>
+    t.id === 'refunds' && list.length ? { ...t, badge: list.length } : t,
+  );
 
-  // 탭바는 홈에만 둔다 — 사용자 앱과 같은 규칙 (ref-images/)
+  // The tab bar lives on home only — same rule as the user app (ref-images/)
   return shell(
     <>
       {body}
       {scr.s === 'home' && (
         <TabBar tabs={tabs} active="home" onSelect={(id) => go({ s: id } as Scr)} />
       )}
-      {/* 시트는 화면·탭바 위를 통째로 덮으므로 셸 바로 아래에 둔다 */}
+      {/* The sheet covers screen and tab bar entirely, so it sits directly under the shell */}
       {editingTiles && (
         <MenuEditSheet tiles={tiles} onSave={saveTiles} onClose={() => setEditingTiles(false)} />
       )}
@@ -337,18 +375,19 @@ export function MerchantApp() {
 const isToday = (d: string) => new Date(d).toDateString() === new Date().toDateString();
 
 /**
- * 환불된 만큼은 매출이 아니다. 부분 환불이면 남은 금액만 매출로 잡는다.
+ * A refunded amount is not sales; a partial refund counts only the remainder.
  *
- * 승인 대기 중인 환불(pendingCancel)은 아직 빼지 않는다 — 가맹점이 승인하기
- * 전까지는 돈이 실제로 돌아가지 않았고, 화면에도 '승인 대기' 태그로 따로 선다.
+ * Refunds awaiting approval (pendingCancel) are not deducted yet — no money has
+ * gone back until the merchant approves, and the screen stands them apart under
+ * a '승인 대기' tag.
  */
 const netOf = (p: any) => BigInt(p.amount) - BigInt(p.cancelledAmount ?? '0');
 const isRefunded = (p: any) => BigInt(p.cancelledAmount ?? '0') > 0n;
 
 /**
- * 결제 한 줄의 금액 칸. 환불이 있었다면 원 금액을 취소선으로 남겨 두고 — 영수증에서
- * 지워지지 않는 것과 같다 — 실제로 손에 남은 금액을 옆에 세운다. 전액 환불이면
- * 남은 금액이 0이라 취소선 그은 원 금액만 보인다.
+ * The amount cell of a payment row. After a refund the original stays struck
+ * through — as it would on a receipt — with what was actually kept beside it.
+ * A full refund leaves 0, so only the struck-through original shows.
  */
 function PayAmount({ p }: { p: any }) {
   if (!isRefunded(p)) return <>+{num(p.amount)}원</>;
@@ -361,13 +400,14 @@ function PayAmount({ p }: { p: any }) {
   );
 }
 
-// ─── 홈 ────────────────────────────────────────────────────────────
+// ─── Home ───────────────────────────────────────────────────────────
 
 function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, go }: any) {
   const r = periodRange(period);
   const payments: any[] = (history?.payments ?? []).filter((p: any) => inRange(p.createdAt, r));
-  // 출금은 상환(상품권→원화)과 짝을 이뤄 한 요청에서 함께 만들어진다. 둘을 다
-  // 세면 같은 돈이 두 번 잡히므로 지갑 밖으로 나간 쪽만 센다 (server.ts)
+  // A payout is created together with its redemption (voucher → won) in one
+  // request. Counting both double-counts the same money, so only the leg that
+  // left the wallet is counted (server.ts)
   const payouts: any[] = (history?.settlements ?? []).filter(
     (x: any) => x.kind === 'withdraw' && inRange(x.createdAt, r),
   );
@@ -379,8 +419,9 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
   const outWait = payouts.filter((w: any) => !['completed', 'failed'].includes(w.status));
   const outSum = outDone.reduce((a: bigint, w: any) => a + BigInt(w.amount), 0n);
   const periodLabel = PERIODS.find((x) => x.id === period)?.label ?? '';
-  // 보류가 있으면 카드의 잔액과 '출금하기'의 상한이 갈린다. 눌러 보고서야 알면
-  // 잔액이 틀린 것처럼 읽히므로, 카드 띠에서 미리 갈라 준다
+  // With a hold, the card's balance and the payout ceiling diverge. Finding
+  // that out only after tapping makes the balance look wrong, so the card's
+  // strip splits them up front
   const hold = BigInt(s?.softHold ?? '0');
 
   return (
@@ -440,8 +481,8 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
             badge="출금하기"
             hint={
               hold > 0n ? (
-                // 보류액과 출금 가능액은 서로 다른 두 사실이다 — 한 줄에 이어 붙이면
-                // 어느 쪽이 지금 뺄 수 있는 돈인지 눈으로 갈라내기 어렵다
+                // Held and payable are two different facts — run together on
+                // one line, it is hard to see which is withdrawable now
                 <span className="vc-lines">
                   <span>
                     승인 대기로 <b>{won(hold)}</b> 보류
@@ -512,12 +553,16 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
                 icon={<Ic n="won" className="ic" />}
                 title={mask(p.userName)}
                 tag={
-                  isRefunded(p) ? <span className="stag done">환불됨</span>
-                    : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
-                      : <span className="stag qr">{mediumInfo(mediumOf(p)).short}</span>
+                  isRefunded(p) ? (
+                    <span className="stag done">환불됨</span>
+                  ) : BigInt(p.pendingCancel ?? '0') > 0n ? (
+                    <span className="stag wait">승인 대기</span>
+                  ) : (
+                    <span className="stag qr">{mediumInfo(mediumOf(p)).short}</span>
+                  )
                 }
-                // 오늘만 볼 때는 시각이면 충분하지만, 일주일·1개월에서는 날짜가
-                // 없으면 '18:00'이 어느 날인지 알 수 없다
+                // Time alone suffices for today, but over a week or a month
+                // '18:00' says nothing about which day
                 sub={`${period === 'today' ? hhmm(p.createdAt) : mdhm(p.createdAt)} · ${statusLabel(p.status)}`}
                 amount={<PayAmount p={p} />}
                 tone={isRefunded(p) ? undefined : 'pos'}
@@ -534,10 +579,10 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
 }
 
 /**
- * 퀵메뉴 편집 — 8칸에 무엇을 둘지 고른다 (매뉴얼 p.73의 '메뉴편집').
+ * Quick-menu editing — pick what fills the 8 slots (manual p.73, '메뉴편집').
  *
- * 고른 값은 이 브라우저에만 남는다. 서버에 둘 만한 설정이 아니고, 시연 중
- * 가맹점 기기에서 한 번 맞춰 두면 그 기기에서 계속 그대로면 충분하다.
+ * The choice lives in this browser only. It is not server-worthy config, and
+ * setting it once on the demo's merchant device is enough.
  */
 function MenuEditSheet({
   tiles,
@@ -551,8 +596,8 @@ function MenuEditSheet({
   const [sel, setSel] = useState<string[]>(tiles);
   const full = sel.length >= TILE_SLOTS;
 
-  // 고른 순서를 그대로 자리 순서로 쓴다 — 카탈로그 순으로 되돌리면 방금 넣은
-  // 칸이 엉뚱한 곳에 나타나 '내가 놓은 자리'를 잃는다
+  // Selection order is slot order — sorting back to catalog order drops a
+  // just-added tile somewhere unexpected, losing the placement just made
   const toggle = (id: string) =>
     setSel((v) => (v.includes(id) ? v.filter((x) => x !== id) : full ? v : [...v, id]));
 
@@ -594,17 +639,18 @@ function MenuEditSheet({
   );
 }
 
-// ─── 결제 받기 (QR) ────────────────────────────────────────────────
+// ─── Taking payment (QR) ────────────────────────────────────────────
 
 /**
- * 스탠드 QR — 금액이 없는 고정 QR (매뉴얼 p.76, 블로그 '방법① 금액 미입력 QR').
+ * Stand QR — a fixed QR with no amount (manual p.76, blog '방법① 금액 미입력 QR').
  *
- * 결제받기를 누르면 여기부터 나온다. 카운터에서 가장 잦은 일이 "QR 보여 주고
- * 손님이 금액을 넣는 것"이기 때문이다 — 블로그가 "QR 스탠드가 없어도 휴대폰
- * 하나면 된다"고 말하는 자리가 정확히 이 화면이다.
+ * 결제받기 opens here because the commonest thing at a counter is showing the
+ * QR and letting the customer enter the amount — exactly the screen the blog
+ * means by "a phone is enough, no QR stand needed".
  *
- * 서명만 있고 nonce가 없어 만료도 재사용 제한도 없다(apps/api/src/qr.ts).
- * 그래서 스탠드에 붙여 두는 QR과 같은 물건이고, 매출에는 STAND QR로 잡힌다.
+ * It carries a signature but no nonce, so it never expires and reuse is
+ * unrestricted (apps/api/src/qr.ts). It is the same object as the QR taped to a
+ * stand, and sales record it as STAND QR.
  */
 function StandQr({ me, go }: any) {
   const [qr, setQr] = useState<any>(null);
@@ -627,8 +673,8 @@ function StandQr({ me, go }: any) {
         <div className="standqr">
           <div className="sq-store">{me.name}</div>
           <div className="sq-row">
-            {/* 스탠드 QR은 하나뿐이다. 매뉴얼의 좌우 넘김 자리는 그대로 두되
-                넘길 곳이 없으므로 눌리지 않는다 */}
+            {/* There is only one stand QR. The manual's left/right pager stays
+                in place but has nowhere to go, so it is disabled */}
             <button className="sq-arrow" aria-label="이전 QR" disabled>
               <Ic n="back" className="ic sm" />
             </button>
@@ -665,11 +711,11 @@ function StandQr({ me, go }: any) {
 }
 
 /**
- * APP QR 금액 설정 — 가맹점이 금액을 넣어 QR을 만든다
- * (매뉴얼 p.77, 블로그 '방법② 금액 입력 QR').
+ * APP QR amount entry — the merchant sets the amount and issues the QR
+ * (manual p.77, blog '방법② 금액 입력 QR').
  *
- * 과세/면세와 부가세 분해는 매뉴얼의 화면을 그대로 옮긴 것이되 표시일 뿐이다
- * (vatOf 참조) — 고른 값은 QR에도 결제에도 실리지 않는다.
+ * Taxable/exempt and the VAT split copy the manual's screen but are display
+ * only (see vatOf) — the choice rides on neither the QR nor the payment.
  */
 function AppQrAmount({ go, push }: any) {
   const [amount, setAmount] = useState('');
@@ -759,10 +805,12 @@ function AppQrAmount({ go, push }: any) {
   );
 }
 
-/** 발급된 QR — 금액이 박힌 APP QR을 손님에게 내미는 화면 (매뉴얼 p.77) */
+/** Issued QR — the amount-bearing APP QR held out to the customer (manual p.77) */
 function QrShow({ qr, me, go, push }: any) {
   const now = useNow(1000);
-  const left = qr.expiresAt ? Math.max(0, Math.floor((+new Date(qr.expiresAt) - now) / 1000)) : null;
+  const left = qr.expiresAt
+    ? Math.max(0, Math.floor((+new Date(qr.expiresAt) - now) / 1000))
+    : null;
   const mmss =
     left === null
       ? null
@@ -820,7 +868,7 @@ function QrShow({ qr, me, go, push }: any) {
   );
 }
 
-// ─── 환불 승인 ─────────────────────────────────────────────────────
+// ─── Refund approval ────────────────────────────────────────────────
 
 function RefundList({ list, history, go }: any) {
   const doneToday = (history?.payments ?? []).filter(
@@ -876,20 +924,25 @@ function RefundList({ list, history, go }: any) {
 function RefundDetail({ c, s, go, push, onDone }: any) {
   const [busy, setBusy] = useState(false);
 
-  // 승인·반려는 체인과 PB를 거쳐 몇 초가 걸린다. 서버는 그 시작과 동시에 요청을
-  // pending_approval에서 빼므로, 3초 폴링이 도는 사이 이 화면이 보고 있던 목록에서
-  // 행이 사라진다. 그때마다 다시 찾는 구조라 처리 중에 화면이 '이미 처리된
-  // 요청입니다'로 바뀌었다가 완료 화면으로 넘어갔다 — 사용자에게는 실패처럼 보인다.
+  // Approve and reject take seconds through the chain and PB, and the server
+  // drops the request from pending_approval the moment it starts — so the 3s
+  // poll makes the row vanish from the list this screen reads. Looking it up on
+  // every render turned the screen into '이미 처리된 요청입니다' mid-flight
+  // before the success screen, which reads as failure.
   //
-  // 열었을 때의 행을 붙들어 둔다. 빈 화면은 원래 의도대로 '남이 이미 처리한 요청을
-  // 열었을 때'만 나온다.
+  // Hold the row as it was on open. The empty state then appears only for what
+  // it was meant for: opening a request someone else already handled.
   const [opened] = useState(c);
   const shown = c ?? opened;
 
   if (!shown) {
     return (
       <Screen>
-        <NavBar title="환불 요청 상세" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
+        <NavBar
+          title="환불 요청 상세"
+          onBack={() => go({ s: 'refunds' })}
+          onHome={() => go({ s: 'home' })}
+        />
         <Scroll white>
           <Empty icon="check" text="이미 처리된 요청입니다." />
         </Scroll>
@@ -897,13 +950,14 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
     );
   }
 
-  // 환불 재원은 상품권만이 아니다. 이미 원화로 바꿔 둔 정산 지갑 잔액도 그대로
-  // 나간다 (cancel.resolveBranch의 S1·S2·S3). 상품권만 세면 '출금하기'가 상품권을
-  // 원화로 바꿔 놓는 사이에 이 줄이 0원으로 떨어져, 승인하면 나갈 돈이 멀쩡히
-  // 있는데도 가맹점은 '지갑에 돈이 없다'고 읽는다.
+  // Refunds are not funded from vouchers alone; won already converted into the
+  // settlement wallet goes out too (S1/S2/S3 in cancel.resolveBranch). Counting
+  // vouchers only dropped this line to 0 while a payout was converting them, so
+  // the merchant read "no money in the wallet" although approval would have
+  // paid fine.
   //
-  // 출금 지갑(payoutMkrw)은 세지 않는다 — 이미 빼 간 돈이고, 그 돈이 자동 환불
-  // 대상에서 빠진다는 것은 출금하기 화면이 미리 알린 사실이다.
+  // The payout wallet (payoutMkrw) is excluded — that money is already taken
+  // out, and the payout screen says up front it leaves auto-refund behind.
   const nowAmt = BigInt(s?.unsettledLct ?? '0') + BigInt(s?.settledMkrw ?? '0');
   const after = nowAmt - BigInt(shown.amount);
   const short = after < 0n;
@@ -916,8 +970,8 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         body: { approve: true, idempotencyKey: idem() },
       });
       onDone();
-      // 승인은 받았지만 지금 줄 돈이 없는 경우. 실패로 끝내지 않고 매출이 들어오면
-      // 자동으로 환급되므로, 가맹점에게는 '지금은 못 준다'는 사실만 분명히 알린다
+      // Approved, but nothing to pay with right now. Not a failure — it refunds
+      // automatically once sales arrive, so state plainly only that it cannot pay yet
       if (r.status === 'awaiting_funds') {
         push('지갑 잔액이 부족합니다', 'err', 6000, '매출이 들어오면 자동으로 환불됩니다');
         go({ s: 'refund-waiting', amount: shown.amount });
@@ -938,7 +992,11 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar title="환불 요청 상세" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
+      <NavBar
+        title="환불 요청 상세"
+        onBack={() => go({ s: 'refunds' })}
+        onHome={() => go({ s: 'home' })}
+      />
       <Scroll white>
         <div className="amt-display" style={{ padding: '12px 0 8px' }}>
           <div className="big tnum">{num(shown.amount)}원</div>
@@ -959,9 +1017,9 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         </FieldCard>
 
         <FieldCard style={{ marginTop: 12 }}>
-          {/* '지갑 잔액'이라 적지 않는다 — 홈과 가맹점 지갑 화면에서 그 이름은
-              상품권 잔액 하나만 가리킨다. 여기 서는 숫자는 상품권과 정산 지갑
-              원화를 합한, 이 환불에 실제로 쓸 수 있는 돈이다 */}
+          {/* Not labelled '지갑 잔액' — on home and the wallet screen that name
+              means the voucher balance alone. This number is vouchers plus
+              settlement-wallet won: what this refund can actually draw on */}
           <FRow k="환불 가능 잔액">
             <span className="tnum">{won(nowAmt)}</span>
           </FRow>
@@ -971,10 +1029,10 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         </FieldCard>
 
         <div style={{ marginTop: 12 }}>
-          {/* 돈이 모자라면 승인해도 그 자리에서 끝나지 않는다 — 서버는 실패로 두지
-              않고 자금 대기에 세운다(cancel.executeCancel). 그 사실을 누르기 전에
-              알려 주지 않으면, 승인 직후의 '지금은 환불할 수 없습니다' 화면이
-              가맹점에게는 실패로 읽힌다 */}
+          {/* Short of funds, approval does not finish on the spot — the server
+              queues it for funds rather than failing (cancel.executeCancel).
+              Left unsaid before the tap, the '지금은 환불할 수 없습니다' screen
+              right after approval reads as failure */}
           <Banner tone="warn">
             {short ? (
               <>
@@ -991,7 +1049,11 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
       </Scroll>
       <Foot>
         <div className="foot-row">
-          <button className="btn-ghost" disabled={busy} onClick={() => go({ s: 'refund-reject', id: shown.id })}>
+          <button
+            className="btn-ghost"
+            disabled={busy}
+            onClick={() => go({ s: 'refund-reject', id: shown.id })}
+          >
             반려
           </button>
           <button className="btn-block danger" disabled={busy} onClick={approve}>
@@ -1006,20 +1068,25 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
 function RefundReject({ c, go, push, onDone }: any) {
   const [busy, setBusy] = useState(false);
 
-  // 승인·반려는 체인과 PB를 거쳐 몇 초가 걸린다. 서버는 그 시작과 동시에 요청을
-  // pending_approval에서 빼므로, 3초 폴링이 도는 사이 이 화면이 보고 있던 목록에서
-  // 행이 사라진다. 그때마다 다시 찾는 구조라 처리 중에 화면이 '이미 처리된
-  // 요청입니다'로 바뀌었다가 완료 화면으로 넘어갔다 — 사용자에게는 실패처럼 보인다.
+  // Approve and reject take seconds through the chain and PB, and the server
+  // drops the request from pending_approval the moment it starts — so the 3s
+  // poll makes the row vanish from the list this screen reads. Looking it up on
+  // every render turned the screen into '이미 처리된 요청입니다' mid-flight
+  // before the success screen, which reads as failure.
   //
-  // 열었을 때의 행을 붙들어 둔다. 빈 화면은 원래 의도대로 '남이 이미 처리한 요청을
-  // 열었을 때'만 나온다.
+  // Hold the row as it was on open. The empty state then appears only for what
+  // it was meant for: opening a request someone else already handled.
   const [opened] = useState(c);
   const shown = c ?? opened;
 
   if (!shown) {
     return (
       <Screen>
-        <NavBar title="요청 반려" onBack={() => go({ s: 'refunds' })} onHome={() => go({ s: 'home' })} />
+        <NavBar
+          title="요청 반려"
+          onBack={() => go({ s: 'refunds' })}
+          onHome={() => go({ s: 'home' })}
+        />
         <Scroll white>
           <Empty icon="check" text="이미 처리된 요청입니다." />
         </Scroll>
@@ -1147,15 +1214,16 @@ function RefundRejected({ scr, go }: any) {
   );
 }
 
-// ─── 스왑 · 출금 ───────────────────────────────────────────────────
+// ─── Swap · payout ──────────────────────────────────────────────────
 
 function Swap({ s, go, push, onDone }: any) {
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // 뺄 수 있는 상한은 보류를 뺀 자유 자금이다 — 아직 상품권인 돈과 앞선 출금이
-  // 끊겨 정산 지갑에 원화로 남은 돈을 가리지 않는다. 원화로 바꾸는 일과 지갑으로
-  // 보내는 일이 한 번에 일어나므로 가맹점이 고를 것은 금액 하나뿐이다.
+  // The ceiling is free funds after the hold — it does not distinguish money
+  // still in vouchers from won left in the settlement wallet by an interrupted
+  // payout. Conversion and transfer happen in one go, so the only thing the
+  // merchant chooses is the amount.
   const cap = BigInt(s?.payoutable ?? '0');
   const amt = BigInt(amount || '0');
 
@@ -1174,9 +1242,10 @@ function Swap({ s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      {/* 사용자 앱의 go는 'back'을 받아 이력을 되감지만(User.tsx) 가맹점 앱의
-          go는 화면을 바로 갈아끼운다 — 여기에 'back'을 주면 어느 case에도 걸리지
-          않아 화면이 통째로 비었다. 다른 화면들처럼 갈 곳을 적는다 */}
+      {/* The user app's go takes 'back' and rewinds history (User.tsx); the
+          merchant app's go swaps the screen directly — passing 'back' here
+          matched no case and blanked the screen. Name the destination, as the
+          other screens do */}
       <NavBar title="출금하기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="bal-row" style={{ paddingTop: 12 }}>
@@ -1205,7 +1274,7 @@ function Swap({ s, go, push, onDone }: any) {
           </div>
           {BigInt(s?.softHold ?? '0') > 0n && (
             <FRow k="환불 대기로 보류">
-              <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
+              <span style={{ color: 'var(--p-wait)' }}>{won(s?.softHold)}</span>
             </FRow>
           )}
         </FieldCard>
@@ -1268,7 +1337,7 @@ function SwapDone({ scr, go }: any) {
   );
 }
 
-// ─── 매출내역 ──────────────────────────────────────────────────────
+// ─── Sales ──────────────────────────────────────────────────────────
 
 const SALES_TABS = [
   { id: 'pay', label: '결제' },
@@ -1278,23 +1347,27 @@ const SALES_TABS = [
 ];
 
 /**
- * 이 결제가 지금 어디에 있는가 — 매뉴얼의 '정산상태' 자리 (p.79).
+ * Where this payment stands — the manual's '정산상태' slot (p.79).
  *
- * 이 PoC에는 은행 정산이 없으므로 '정산예정' 대신 그 돈을 지금 뺄 수 있는지를
- * 적는다. 환불 승인 대기분은 소프트 홀드로 묶여 실제로 뺄 수 없다 (spec §5.4).
+ * With no bank settlement in this PoC, it says whether the money is
+ * withdrawable now instead of '정산예정'. Amounts awaiting refund approval are
+ * bound by the soft hold and genuinely cannot be withdrawn (spec §5.4).
  */
 const payoutState = (p: any) =>
-  netOf(p) === 0n ? '전액 환불'
-    : BigInt(p.pendingCancel ?? '0') > 0n ? '환불 승인 대기로 보류'
-      : ['completed', 'preconfirmed'].includes(p.status) ? '출금 가능'
+  netOf(p) === 0n
+    ? '전액 환불'
+    : BigInt(p.pendingCancel ?? '0') > 0n
+      ? '환불 승인 대기로 보류'
+      : ['completed', 'preconfirmed'].includes(p.status)
+        ? '출금 가능'
         : statusLabel(p.status);
 
 /**
- * 매출내역 — 매뉴얼의 '매출요약'(p.78).
+ * Sales — the manual's '매출요약' (p.78).
  *
- * 결제 탭은 기간 총계 한 줄 아래에 결제매체별 줄을 세우고, 줄을 누르면 그 매체의
- * 건들로 들어간다. 100건을 한 번에 쏟는 것보다 "어느 QR로 얼마가 들어왔나"를
- * 먼저 보여 주는 편이 카운터에서 읽힌다.
+ * The payment tab puts a period total on top and one row per medium below;
+ * tapping a row opens that medium's items. "Which QR brought in how much" reads
+ * better at a counter than 100 rows at once.
  */
 function Sales({ history, period, setPeriod, initialTab, go }: any) {
   const [tab, setTab] = useState<string>(initialTab ?? 'pay');
@@ -1308,10 +1381,10 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
 
   const body = () => {
     if (tab === 'settle') {
-      // 상품권을 원화로 바꾼 기록과 출금 지갑으로 보낸 기록을 한 줄기로 보여 준다.
-      // 합계는 지갑 밖으로 실제로 나간 것만 센다 — 둘을 더하면 같은 돈이 두 번
-      // 잡히고, 진행 중·실패한 줄까지 더하면 홈의 '총 출금(정산) 금액'과 갈려
-      // 홈에서 눌러 들어온 순간 숫자가 뛴다
+      // Conversion to won and transfer to the payout wallet show as one thread.
+      // The total counts only what actually left the wallet — adding both
+      // double-counts, and including in-flight or failed rows diverges from
+      // home's '총 출금(정산) 금액', so the number jumps on the way in
       const out = settlements
         .filter((x) => x.kind === 'withdraw' && x.status === 'completed')
         .reduce((a: bigint, x: any) => a + BigInt(x.amount), 0n);
@@ -1341,9 +1414,7 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
     }
 
     if (tab === 'refund') {
-      const rows = payments.filter(
-        (p) => isRefunded(p) || BigInt(p.pendingCancel ?? '0') > 0n,
-      );
+      const rows = payments.filter((p) => isRefunded(p) || BigInt(p.pendingCancel ?? '0') > 0n);
       const sum = payments.reduce((a: bigint, p: any) => a + BigInt(p.cancelledAmount ?? '0'), 0n);
       return (
         <>
@@ -1375,16 +1446,11 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
       );
     }
 
-    // 결제 — 기간 총계 한 줄 + 결제매체별 요약
+    // Payments — one period total, then a summary per medium
     const total = payments.reduce((a: bigint, p: any) => a + netOf(p), 0n);
     return (
       <>
-        <SumRow
-          head
-          title="해당 기간 내 매출"
-          count={num(payments.length)}
-          amount={won(total)}
-        />
+        <SumRow head title="해당 기간 내 매출" count={num(payments.length)} amount={won(total)} />
         {MEDIA.map((m) => {
           const rows = payments.filter((p) => mediumOf(p) === m.id);
           const sum = rows.reduce((a: bigint, p: any) => a + netOf(p), 0n);
@@ -1414,7 +1480,7 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
   );
 }
 
-/** 결제매체별 매출 상세 — 매뉴얼 p.79의 '매출내역 상세' */
+/** Sales detail by medium — the manual's '매출내역 상세' (p.79) */
 function SalesMedium({ history, period, setPeriod, medium, go }: any) {
   const [receipt, setReceipt] = useState<any>(null);
   const m = mediumInfo(medium);
@@ -1442,9 +1508,11 @@ function SalesMedium({ history, period, setPeriod, medium, go }: any) {
                 icon={<Ic n="won" className="ic" />}
                 title={mask(p.userName)}
                 tag={
-                  isRefunded(p) ? <span className="stag done">환불됨</span>
-                    : BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
-                      : null
+                  isRefunded(p) ? (
+                    <span className="stag done">환불됨</span>
+                  ) : BigInt(p.pendingCancel ?? '0') > 0n ? (
+                    <span className="stag wait">승인 대기</span>
+                  ) : null
                 }
                 sub={`${mdhm(p.createdAt)} · ${payoutState(p)}`}
                 amount={<PayAmount p={p} />}
@@ -1463,9 +1531,10 @@ function SalesMedium({ history, period, setPeriod, medium, go }: any) {
 }
 
 /**
- * 결제 상세(영수증) — 매뉴얼 p.79의 시트.
+ * Payment detail (receipt) — the sheet from manual p.79.
  *
- * 새 화면으로 밀지 않고 목록 위를 덮는다. 어느 줄을 열었는지 뒤에 그대로 보인다.
+ * It covers the list rather than pushing a new screen, so which row was opened
+ * stays visible behind it.
  */
 function Receipt({ p, onClose }: { p: any; onClose: () => void }) {
   const gross = BigInt(p.amount);
@@ -1513,7 +1582,7 @@ function Receipt({ p, onClose }: { p: any; onClose: () => void }) {
   );
 }
 
-// ─── 전체메뉴 ──────────────────────────────────────────────────────
+// ─── All menu ───────────────────────────────────────────────────────
 
 function AllMenu({ pending, go, onLogout }: any) {
   const leave = leaveApp();
@@ -1567,12 +1636,16 @@ function AllMenu({ pending, go, onLogout }: any) {
   );
 }
 
-// ─── 가맹점 지갑 · 가맹점 정보 ────────────────────────────────────────
+// ─── Merchant wallet · merchant info ────────────────────────────────
 
-function Accounts({ me, s, go }: any) {
+function Accounts({ s, go }: any) {
   return (
     <Screen>
-      <NavBar title="가맹점 지갑" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar
+        title="가맹점 지갑"
+        onBack={() => go({ s: 'home' })}
+        onHome={() => go({ s: 'home' })}
+      />
       <div className="wdhead">
         <VoucherThumb tone="merchant" />
         <div className="wd-r">
@@ -1600,11 +1673,11 @@ function Accounts({ me, s, go }: any) {
           <FRow k="원화 스테이블코인">{won(s?.settledMkrw)}</FRow>
           {BigInt(s?.softHold ?? '0') > 0n && (
             <FRow k="승인 대기로 보류">
-              <span style={{ color: '#A96D0A' }}>{won(s?.softHold)}</span>
+              <span style={{ color: 'var(--p-wait)' }}>{won(s?.softHold)}</span>
             </FRow>
           )}
-          {/* 출금하기 화면의 상한과 같은 값이어야 한다 — 한 이름이 두 숫자를
-              가리키면 가맹점은 어느 쪽이 맞는지 알 길이 없다 */}
+          {/* Must equal the ceiling on the payout screen — one name pointing at
+              two numbers leaves the merchant no way to tell which is right */}
           <FRow k="출금 가능">{won(s?.payoutable)}</FRow>
         </FieldCard>
 
@@ -1613,8 +1686,9 @@ function Accounts({ me, s, go }: any) {
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
             <span className="fh-name">출금 지갑</span>
           </div>
-          {/* 여기는 이미 빼 간 돈이 쌓이는 곳이다. 정산 지갑의 원화를 적던 때는
-              출금이 끝날 때마다 0원으로 되돌아가 아무것도 알려 주지 못했다 */}
+          {/* This is where money already withdrawn piles up. Showing the
+              settlement wallet's won instead reset it to 0 after every payout
+              and told the merchant nothing */}
           <FRow k="잔액">{won(s?.payoutMkrw)}</FRow>
         </FieldCard>
 
@@ -1636,7 +1710,12 @@ function MyPage({ me, s, go, onLogout }: any) {
   const leave = leaveApp();
   return (
     <Screen>
-      <NavBar title="가맹점 정보" onBack={() => go({ s: 'home' })} rightIcon="gear" rightLabel="환경설정" />
+      <NavBar
+        title="가맹점 정보"
+        onBack={() => go({ s: 'home' })}
+        rightIcon="gear"
+        rightLabel="환경설정"
+      />
       <Hello name={me.name} />
       <Scroll>
         <MenuGroup>
@@ -1654,7 +1733,6 @@ function MyPage({ me, s, go, onLogout }: any) {
           <MenuRow icon="monitor" label="PC로그인" />
           <MenuRow icon="gear" label="환경설정" />
         </MenuGroup>
-
 
         <button className="btn-ghost" onClick={onLogout}>
           로그아웃

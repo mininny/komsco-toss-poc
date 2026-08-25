@@ -1,7 +1,8 @@
-import { GATE_EXPIRED_EVENT, getGateUser, Ic, signOutDemo } from '@chak/ui';
+import { getGateUser, Ic } from '@chak/ui';
 import { navigate } from '../App.tsx';
+import { leaveDemo } from '../session.ts';
 
-/** 역할 선택 — 시연자가 기기마다 어떤 화면을 열지 고르는 첫 화면 */
+/** Role picker — the first screen, where the presenter chooses what each device opens */
 export function Landing() {
   const roles: [string, string, string][] = [
     ['/user', '사용자 앱', '충전 · QR 결제 · 취소 요청'],
@@ -17,17 +18,11 @@ export function Landing() {
           <div className="brand__name">지역화폐 디지털화 PoC</div>
         </div>
 
-        {/* 로그인한 계정 — 로그아웃하면 현관(DemoGate)으로 돌아간다 */}
+        {/* Signed-in account — signing out returns to the front door (DemoGate) */}
         <div className="gate-chip">
           <Ic n="user" className="ic sm" />
           <b>{getGateUser() ?? '계정'}</b>
-          <button
-            className="mini-btn"
-            onClick={() => {
-              signOutDemo();
-              window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
-            }}
-          >
+          <button className="mini-btn" onClick={leaveDemo}>
             로그아웃
           </button>
         </div>

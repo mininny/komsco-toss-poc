@@ -1,58 +1,96 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  PhoneShell, Screen, Scroll, Foot, FieldCard, FRow, Banner, Chips, Timeline,
-  Success, RR, Li, Won, Ic, QrScanner, StatusBadge,
-  FAILURE_GUIDE, statusLabel,
-  AppHeader, HeadIcon, NavBar, TabBar, Sheet, BalanceRow, VoucherCard, VoucherThumb,
-  TileGrid, Tile, MenuGroup, MenuRow, TriRow, UTabs, MonthNav, Empty, AlertBar, KRow,
-  NoteCard, Hello, Band, monthOf, thisMonth, type TabDef,
-  api, idem, embedded, getToken, pinnedRole, signOutDemo, GATE_EXPIRED_EVENT,
-  useAutoSession, usePoll, useSSE, useToasts,
-  won, num, hhmm, ymd, mdhm, type Persona, type Step,
+  PhoneShell,
+  Screen,
+  Scroll,
+  Foot,
+  FieldCard,
+  FRow,
+  Banner,
+  Chips,
+  Timeline,
+  Success,
+  RR,
+  Li,
+  Won,
+  Ic,
+  QrScanner,
+  StatusBadge,
+  FAILURE_GUIDE,
+  statusLabel,
+  AppHeader,
+  HeadIcon,
+  NavBar,
+  TabBar,
+  Sheet,
+  BalanceRow,
+  VoucherCard,
+  VoucherThumb,
+  TileGrid,
+  Tile,
+  MenuGroup,
+  MenuRow,
+  TriRow,
+  UTabs,
+  MonthNav,
+  Empty,
+  AlertBar,
+  KRow,
+  NoteCard,
+  Hello,
+  Band,
+  monthOf,
+  thisMonth,
+  type TabDef,
+  api,
+  idem,
+  getToken,
+  useAutoSession,
+  usePoll,
+  useSSE,
+  useToasts,
+  won,
+  num,
+  hhmm,
+  ymd,
+  mdhm,
+  type Step,
 } from '@chak/ui';
-import { navigate } from '../App.tsx';
+import { leaveApp, leaveDemo } from '../session.ts';
 
 /**
- * 역할 선택 화면으로 나가기.
+ * User app — the screen structure of the real chak app (ref-images/), as is.
  *
- * 오리진이 한 역할에 고정된 배포에는 돌아갈 곳이 없고, 나란히 보기(/stage)의
- * iframe 안에서는 눌러 봐야 프레임 안에서만 이동하므로 둘 다 감춘다.
- */
-const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
-
-/**
- * 사용자 앱 — 실제 chak 앱(ref-images/)의 화면 구조를 그대로 구현했다.
+ *   tab bar  홈 · 충전하기 · QR 결제 · 이용내역 · 전체메뉴
+ *   home     balance → voucher card → 8-tile quick menu on the white sheet
+ *   below    내 지갑 상세 · 계좌관리 · 마이페이지 · 환불받기
  *
- *   탭바   홈 · 충전하기 · QR 결제 · 이용내역 · 전체메뉴
- *   홈     보유금액 → 상품권 카드 → 흰 시트의 8칸 퀵메뉴
- *   하위   내 지갑 상세 · 계좌관리 · 마이페이지 · 환불받기
- *
- * 실제 앱에 있지만 이 PoC가 구현하지 않는 자리(선물하기·현금영수증·수당·제휴몰
- * …)는 지우지 않고 **누를 수 없게** 둔다. 화면 구조가 실제 앱과 같아야 무엇이
- * 구현됐고 무엇이 아닌지가 한눈에 보인다.
+ * Slots the real app has but this PoC does not implement (선물하기, 현금영수증,
+ * 수당, 제휴몰 …) stay in place but **disabled**. Matching the real structure is
+ * what makes it obvious at a glance what is built and what is not.
  */
 
 type Scr =
-  // 탭
+  // tabs
   | { s: 'home' }
   | { s: 'charge' }
   | { s: 'pay' }
   | { s: 'hist' }
   | { s: 'menu' }
-  // 충전
+  // charge
   | { s: 'charge-confirm'; amount: string }
   | { s: 'charge-done'; charge: any }
-  // 결제
+  // payment
   | { s: 'pay-amount'; payload: string; merchantName: string }
   | { s: 'pay-confirm'; payload: string; merchantName: string; amount: string; dynamic: boolean }
   | { s: 'pay-done'; payment: any; balanceAfter: string }
-  // 취소 · 환불
+  // cancel · refund
   | { s: 'refund-pick' }
   | { s: 'detail'; paymentId: string }
   | { s: 'refund-req'; paymentId: string }
   | { s: 'refund-done'; cancel: any }
   | { s: 'refund-status'; cancelId: string }
-  // 그 밖
+  // the rest
   | { s: 'wallet' }
   | { s: 'accounts' }
   | { s: 'deposit' }
@@ -69,7 +107,7 @@ const TABS: TabDef[] = [
 
 const REASONS = ['단순 변심', '상품 불량', '서비스 미제공', '결제 금액 오류'];
 
-/** 홈 배너 문구 — 목록의 상태 라벨보다 한 줄로 읽히는 말이 필요하다 */
+/** Home banner text — needs a phrase that reads in one line, not the list's status label */
 const CANCEL_BANNER: Record<string, string> = {
   completed: '환불 완료',
   rejected: '취소 요청이 거절되었습니다',
@@ -80,11 +118,12 @@ const CANCEL_BANNER: Record<string, string> = {
 const LIVE_CANCEL = ['pending_approval', 'approved', 'awaiting_funds', 'executing', 'post_shield'];
 
 /**
- * 홈에 뜬 결과 알림(환불 완료·거절 등)을 이미 봤는지 기억한다.
+ * Remembers which outcome notices on home (refund completed, rejected …) have
+ * already been seen.
  *
- * 한 번 눌러 상세까지 확인한 알림이 계속 떠 있으면, 홈에 갈 때마다 처리할 일이
- * 남은 것처럼 보인다. 처리 중(LIVE_CANCEL)인 건은 여기서 지우지 않는다 —
- * 그건 알림이 아니라 진행 상태다.
+ * A notice already opened and read, still sitting there, makes every visit to
+ * home look like unfinished business. In-flight cases (LIVE_CANCEL) are never
+ * cleared here — those are progress, not notices.
  */
 const SEEN_KEY = 'chak.user.seenCancels';
 
@@ -99,15 +138,15 @@ function seenCancels(): Set<string> {
 function markCancelSeen(id: string) {
   const seen = seenCancels();
   seen.add(id);
-  // 오래된 것부터 버려 무한정 늘어나지 않게 한다
+  // Drop the oldest so this cannot grow without bound
   localStorage.setItem(SEEN_KEY, JSON.stringify([...seen].slice(-50)));
 }
 
 export function UserApp() {
-  // 누구로 들어갈지 묻지 않는다 — 게이트를 지났으면 바로 사용자 앱이다
+  // No asking who to enter as — past the gate is straight into the user app
   const { me, booting, error } = useAutoSession('user');
-  // 화면 스택. 뒤로는 '이전 화면'으로 돌아가야 한다 — 어디서 들어왔든 홈으로
-  // 보내면 전체메뉴에서 들어온 사용자에게는 뒤로가 동작하지 않는 것처럼 보인다.
+  // Screen stack. Back must return to the previous screen; always going home
+  // makes back look broken to anyone who arrived from 전체메뉴.
   const [stack, setStack] = useState<Scr[]>([{ s: 'home' }]);
   const scr = stack[stack.length - 1]!;
   const { toasts, push, dismiss } = useToasts();
@@ -130,15 +169,6 @@ export function UserApp() {
     !!me && !!getToken(),
   );
 
-  /**
-   * 고를 화면이 없으므로 '페르소나 로그아웃'은 갈 곳이 없다 — 지워도 곧바로 같은
-   * 계정으로 다시 들어올 뿐이다. 여기서 로그아웃은 데모에서 나가는 것을 뜻한다.
-   */
-  const logout = () => {
-    signOutDemo();
-    window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
-  };
-
   const shell = (children: ReactNode) => (
     <PhoneShell toasts={toasts} onDismissToast={dismiss}>
       {children}
@@ -159,9 +189,7 @@ export function UserApp() {
     return shell(
       <Screen>
         <Scroll>
-          <Banner tone="bad">
-            앱을 열지 못했습니다 — {error || '알 수 없는 오류'}
-          </Banner>
+          <Banner tone="bad">앱을 열지 못했습니다 — {error || '알 수 없는 오류'}</Banner>
         </Scroll>
       </Screen>,
     );
@@ -188,7 +216,9 @@ export function UserApp() {
       case 'charge':
         return <Charge me={me} balance={balance.data} go={go} />;
       case 'charge-confirm':
-        return <ChargeConfirm scr={scr} balance={balance.data} go={go} push={push} onDone={refreshAll} />;
+        return (
+          <ChargeConfirm scr={scr} balance={balance.data} go={go} push={push} onDone={refreshAll} />
+        );
       case 'charge-done':
         return <ChargeDone charge={scr.charge} go={go} />;
       case 'pay':
@@ -196,13 +226,15 @@ export function UserApp() {
       case 'pay-amount':
         return <PayAmount scr={scr} go={go} balance={balance.data} />;
       case 'pay-confirm':
-        return <PayConfirm scr={scr} go={go} push={push} balance={balance.data} onDone={refreshAll} />;
+        return (
+          <PayConfirm scr={scr} go={go} push={push} balance={balance.data} onDone={refreshAll} />
+        );
       case 'pay-done':
         return <PayDone scr={scr} go={go} />;
       case 'hist':
         return <Hist history={history.data} go={go} />;
       case 'menu':
-        return <AllMenu go={go} onLogout={logout} />;
+        return <AllMenu go={go} onLogout={leaveDemo} />;
       case 'refund-pick':
         return <RefundPick payments={payments} cancels={cancels} go={go} />;
       case 'detail':
@@ -222,13 +254,13 @@ export function UserApp() {
       case 'deposit-done':
         return <DepositDone scr={scr} go={go} />;
       case 'mypage':
-        return <MyPage me={me} balance={balance.data} go={go} onLogout={logout} />;
+        return <MyPage me={me} balance={balance.data} go={go} onLogout={leaveDemo} />;
     }
   })();
 
-  // 탭바는 홈에만 둔다. 실제 앱에서도 탭을 누르면 그 화면이 통째로 밀려 올라오고
-  // (뒤로·홈 내비바만 남는다) 탭바는 사라진다 — ref-images/의 충전하기·이용내역·
-  // 전체메뉴 화면이 모두 그렇다.
+  // The tab bar lives on home only. In the real app a tab push covers the
+  // screen entirely, leaving just the back/home nav bar — see 충전하기,
+  // 이용내역, and 전체메뉴 in ref-images/.
   return shell(
     <>
       {body}
@@ -243,7 +275,7 @@ export function UserApp() {
   );
 }
 
-// ─── 홈 ────────────────────────────────────────────────────────────
+// ─── Home ───────────────────────────────────────────────────────────
 
 function Home({ balance, history, go }: any) {
   const cancels: any[] = history?.cancels ?? [];
@@ -251,7 +283,7 @@ function Home({ balance, history, go }: any) {
   const live = cancels.find((c) => LIVE_CANCEL.includes(c.status));
   const recent = cancels.find((c) => !seen.has(c.id));
 
-  /** 눌러서 상세를 본 알림은 홈에서 내린다 */
+  /** A notice opened into its detail comes down off home */
   const openCancel = (id: string) => {
     markCancelSeen(id);
     setSeen(seenCancels());
@@ -262,7 +294,7 @@ function Home({ balance, history, go }: any) {
   return (
     <Screen>
       <AppHeader>
-        {/* 검색·알림 화면은 이 PoC의 범위 밖이다 — 자리만 남기고 누를 수 없게 둔다 */}
+        {/* Search and notifications are outside this PoC — the slots stay, disabled */}
         <HeadIcon n="search" label="검색" />
         <HeadIcon n="bell" label="알림" />
         <HeadIcon n="user" label="마이페이지" onClick={() => go({ s: 'mypage' })} />
@@ -284,10 +316,7 @@ function Home({ balance, history, go }: any) {
               </>
             }
             badge="잔액보기"
-            hint={
-              <>
-              </>
-            }
+            hint={<></>}
             onClick={wallet}
           />
 
@@ -324,7 +353,6 @@ function Home({ balance, history, go }: any) {
               <Ic n="chevron" className="ic sm rf-chev" />
             </button>
           ) : null}
-
         </div>
 
         <Sheet>
@@ -346,19 +374,21 @@ function Home({ balance, history, go }: any) {
   );
 }
 
-// ─── 충전 ──────────────────────────────────────────────────────────
+// ─── Charge ─────────────────────────────────────────────────────────
 
-/** 할인율 표기용 표본 — previewCharge를 한 번 찔러 보고 헤드라인 문구를 만든다 */
+/** Probe amount for the rate display — one previewCharge call builds the headline */
 const RATE_PROBE = 100000n;
 
-function Charge({ me, balance, go }: any) {
+function Charge({ balance, go }: any) {
   const [amount, setAmount] = useState('');
   const [rate, setRate] = useState<number | null>(null);
-  const [preview, setPreview] = useState<{ payerAmount: string; subsidyAmount: string } | null>(null);
+  const [preview, setPreview] = useState<{ payerAmount: string; subsidyAmount: string } | null>(
+    null,
+  );
   const gross = BigInt(amount || '0');
 
-  // 할인율은 컨트랙트의 previewCharge에서 얻는다. 프론트에서 다시 계산하면
-  // DISCOUNT_RATE_BPS를 바꿨을 때 조용히 어긋난다.
+  // The rate comes from the contract's previewCharge. Recomputing it in the
+  // frontend drifts silently the moment DISCOUNT_RATE_BPS changes.
   useEffect(() => {
     let stale = false;
     api(`/charges/preview?amount=${RATE_PROBE}`)
@@ -392,8 +422,8 @@ function Charge({ me, balance, go }: any) {
   return (
     <Screen>
       <NavBar title="충전하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
-      {/* 실제 앱의 '계좌등록 후 설정 가능합니다' 자리 — 우리는 계정을 만들 때
-          계좌가 이미 연결되므로, 그 계좌를 그대로 보여 준다 */}
+      {/* Where the real app says '계좌등록 후 설정 가능합니다'. Here an account
+          is already linked at sign-up, so that account is simply shown */}
       <AlertBar icon="bank" action="계좌관리" onAction={() => go({ s: 'accounts' })}>
         연결 지갑에서 충전됩니다
       </AlertBar>
@@ -472,7 +502,9 @@ function Charge({ me, balance, go }: any) {
 
 function ChargeConfirm({ scr, balance, go, push, onDone }: any) {
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<{ payerAmount: string; subsidyAmount: string } | null>(null);
+  const [preview, setPreview] = useState<{ payerAmount: string; subsidyAmount: string } | null>(
+    null,
+  );
   const gross = BigInt(scr.amount);
 
   useEffect(() => {
@@ -547,7 +579,7 @@ function ChargeDone({ charge, go }: any) {
   );
 }
 
-// ─── QR 결제 ───────────────────────────────────────────────────────
+// ─── QR payment ─────────────────────────────────────────────────────
 
 function PayScan({ go, push }: any) {
   const [busy, setBusy] = useState(false);
@@ -566,12 +598,12 @@ function PayScan({ go, push }: any) {
           dynamic: pv.dynamic,
         });
       } else {
-        // 정적 QR — 금액은 사용자가 입력한다 (spec §11)
+        // Static QR — the user enters the amount (spec §11)
         go({ s: 'pay-amount', payload: text, merchantName: pv.merchantName });
       }
     } catch (e: any) {
       push(e.message, 'err', 5000);
-      setScanKey((k) => k + 1); // 스캐너를 다시 마운트해 재시도를 받는다
+      setScanKey((k) => k + 1); // remount the scanner to accept a retry
     } finally {
       setBusy(false);
     }
@@ -740,7 +772,7 @@ function PayDone({ scr, go }: any) {
   );
 }
 
-// ─── 이용내역 ──────────────────────────────────────────────────────
+// ─── History ────────────────────────────────────────────────────────
 
 const HIST_TABS = [
   { id: 'voucher', label: '상품권' },
@@ -783,9 +815,11 @@ function Hist({ history, go }: any) {
             icon={<Ic n="store" className="ic" />}
             title={p.merchantName}
             tag={
-              BigInt(p.pendingCancel ?? '0') > 0n ? <span className="stag wait">승인 대기</span>
-                : BigInt(p.cancelledAmount ?? '0') > 0n ? <span className="stag done">취소됨</span>
-                  : null
+              BigInt(p.pendingCancel ?? '0') > 0n ? (
+                <span className="stag wait">승인 대기</span>
+              ) : BigInt(p.cancelledAmount ?? '0') > 0n ? (
+                <span className="stag done">취소됨</span>
+              ) : null
             }
             sub={`${mdhm(p.createdAt)} · 결제`}
             amount={<>-{num(p.amount)}원</>}
@@ -824,7 +858,7 @@ function Hist({ history, go }: any) {
   );
 }
 
-// ─── 전체메뉴 ──────────────────────────────────────────────────────
+// ─── All menu ───────────────────────────────────────────────────────
 
 function AllMenu({ go, onLogout }: any) {
   const leave = leaveApp();
@@ -881,7 +915,7 @@ function AllMenu({ go, onLogout }: any) {
   );
 }
 
-// ─── 내 지갑 상세 ──────────────────────────────────────────────────
+// ─── Wallet detail ──────────────────────────────────────────────────
 
 const WALLET_TABS = [
   { id: 'voucher', label: '상품권' },
@@ -889,7 +923,7 @@ const WALLET_TABS = [
   { id: 'corp', label: '법인수당', off: true },
 ];
 
-function Wallet({ me, balance, go }: any) {
+function Wallet({ balance, go }: any) {
   return (
     <Screen>
       <NavBar title="내 지갑 상세" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
@@ -944,7 +978,6 @@ function Wallet({ me, balance, go }: any) {
                 상품권 충전
               </FRow>
             </FieldCard>
-
           </>
         )}
       </Scroll>
@@ -952,7 +985,7 @@ function Wallet({ me, balance, go }: any) {
   );
 }
 
-// ─── 계좌관리 ──────────────────────────────────────────────────────
+// ─── Accounts ───────────────────────────────────────────────────────
 
 function Accounts({ me, balance, go }: any) {
   return (
@@ -963,7 +996,7 @@ function Accounts({ me, balance, go }: any) {
           <div className="fc-head">
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
             <span className="fh-name">연결 지갑</span>
-            {/* 실제 앱의 삭제 버튼 자리. 지갑은 계정에 묶여 있어 지울 수 없다 */}
+            {/* Where the real app's delete button sits. The wallet is bound to the account and cannot be removed */}
             <button className="fc-del" disabled aria-label="연결 해제">
               <Ic n="trash" className="ic sm" />
             </button>
@@ -991,14 +1024,15 @@ function Accounts({ me, balance, go }: any) {
   );
 }
 
-// ─── 입금 ──────────────────────────────────────────────────────────
+// ─── Deposit ────────────────────────────────────────────────────────
 
 /**
- * 은행에서 연결 지갑으로 입금.
+ * Deposit from a bank into the linked wallet.
  *
- * 상품권을 충전하려면 연결 지갑에 원화가 있어야 한다. 실제 서비스라면 오픈뱅킹으로
- * 본인 은행 계좌에서 끌어오는 자리이고, 화면도 그 순서(은행 고르기 → 금액 → 입금)
- * 를 그대로 따른다. PoC에는 은행이 없어 서버가 같은 자리에서 원화를 넣어 준다.
+ * Charging a voucher needs won in the linked wallet. In a real service this is
+ * where open banking pulls from the user's own account, and the screen follows
+ * that order (pick bank → amount → deposit). The PoC has no bank, so the server
+ * credits the won at the same point.
  */
 const BANKS = ['국민은행', '신한은행', '하나은행', '우리은행', '농협은행', '카카오뱅크'];
 
@@ -1059,12 +1093,14 @@ function Deposit({ balance, go, push, onDone }: any) {
         </div>
       </Scroll>
       <Foot>
-        <button
-          className="btn-block"
-          disabled={busy || !bank || gross <= 0n}
-          onClick={deposit}
-        >
-          {busy ? <span className="spin" /> : !bank ? '출금 은행을 선택하십시오' : `${won(gross)} 입금하기`}
+        <button className="btn-block" disabled={busy || !bank || gross <= 0n} onClick={deposit}>
+          {busy ? (
+            <span className="spin" />
+          ) : !bank ? (
+            '출금 은행을 선택하십시오'
+          ) : (
+            `${won(gross)} 입금하기`
+          )}
         </button>
       </Foot>
     </Screen>
@@ -1095,14 +1131,19 @@ function DepositDone({ scr, go }: any) {
   );
 }
 
-// ─── 마이페이지 ────────────────────────────────────────────────────
+// ─── My page ────────────────────────────────────────────────────────
 
 function MyPage({ me, balance, go, onLogout }: any) {
   const leave = leaveApp();
   return (
     <Screen>
-      {/* 톱니바퀴(환경 설정)는 실제 앱과 같은 자리에 두되 누를 수 없다 */}
-      <NavBar title="마이페이지" onBack={() => go('back')} rightIcon="gear" rightLabel="환경 설정" />
+      {/* The gear (환경 설정) sits where the real app puts it, but is not clickable */}
+      <NavBar
+        title="마이페이지"
+        onBack={() => go('back')}
+        rightIcon="gear"
+        rightLabel="환경 설정"
+      />
       <Hello name={me.name} />
       <Scroll>
         <MenuGroup>
@@ -1142,7 +1183,7 @@ function MyPage({ me, balance, go, onLogout }: any) {
   );
 }
 
-// ─── 환불받기 ──────────────────────────────────────────────────────
+// ─── Refund ─────────────────────────────────────────────────────────
 
 const cancelable = (p: any) =>
   BigInt(p.amount) - BigInt(p.cancelledAmount ?? '0') - BigInt(p.pendingCancel ?? '0');
@@ -1201,7 +1242,7 @@ function RefundPick({ payments, cancels, go }: any) {
   );
 }
 
-// ─── 결제 상세 · 취소 ───────────────────────────────────────────────
+// ─── Payment detail · cancel ────────────────────────────────────────
 
 function Detail({ p, cancels, go }: any) {
   if (!p) {
@@ -1269,7 +1310,6 @@ function Detail({ p, cancels, go }: any) {
             </div>
           </>
         )}
-
       </Scroll>
       {remaining > 0n && (
         <Foot>
@@ -1318,11 +1358,7 @@ function RefundReq({ p, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar
-        title="결제 취소 요청"
-        onBack={() => go('back')}
-        onHome={() => go({ s: 'home' })}
-      />
+      <NavBar title="결제 취소 요청" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <FieldCard style={{ marginTop: 8 }}>
           <FRow k="가맹점">{p.merchantName}</FRow>
@@ -1364,7 +1400,13 @@ function RefundReq({ p, go, push, onDone }: any) {
           disabled={busy || !reason || amt <= 0n || amt > max}
           onClick={submit}
         >
-          {busy ? <span className="spin" /> : !reason ? '취소 사유를 선택하십시오' : '취소 요청하기'}
+          {busy ? (
+            <span className="spin" />
+          ) : !reason ? (
+            '취소 사유를 선택하십시오'
+          ) : (
+            '취소 요청하기'
+          )}
         </button>
       </Foot>
     </Screen>
@@ -1388,12 +1430,15 @@ function RefundDone({ cancel, go }: any) {
           </span>
         </RR>
         <RR k="상태" total>
-          <span style={{ color: '#A96D0A' }}>가맹점 승인 대기</span>
+          <span style={{ color: 'var(--p-wait)' }}>가맹점 승인 대기</span>
         </RR>
       </Success>
       <Foot>
         <div className="foot-row">
-          <button className="btn-ghost" onClick={() => go({ s: 'refund-status', cancelId: cancel.id })}>
+          <button
+            className="btn-ghost"
+            onClick={() => go({ s: 'refund-status', cancelId: cancel.id })}
+          >
             진행 상태
           </button>
           <button className="btn-block" onClick={() => go({ s: 'home' })}>
@@ -1420,7 +1465,7 @@ function RefundStatus({ c, go }: any) {
   const failed = ['rejected', 'expired', 'failed'].includes(c.status);
   const done = c.status === 'completed';
   const approved = ['approved', 'executing', 'post_shield'].includes(c.status);
-  // 가맹점이 승인은 했지만 지금 줄 돈이 없는 상태. 실패가 아니라 대기다
+  // Merchant approved but has nothing to pay with right now — waiting, not failed
   const waitingFunds = c.status === 'awaiting_funds';
 
   const steps: Step[] = [

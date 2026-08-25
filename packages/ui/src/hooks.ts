@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  API_URL, authHeaders, getActorId, listPersonas, login, restoreSession,
-  type Persona, type Role,
+  API_URL,
+  authHeaders,
+  getActorId,
+  listPersonas,
+  login,
+  restoreSession,
+  signOutDemo,
+  GATE_EXPIRED_EVENT,
+  type Persona,
+  type Role,
 } from './api.ts';
 
 const ROLE_NOUN: Record<Role, string> = {
@@ -11,15 +19,16 @@ const ROLE_NOUN: Record<Role, string> = {
 };
 
 /**
- * 세션을 스스로 연다 — 고르는 화면 없이.
+ * Opens a session on its own — no picker screen.
  *
- * 데모 게이트가 이미 사람을 가려 냈으므로, 그 안에서 페르소나를 한 번 더 고르게
- * 하는 것은 선택이 아니라 절차였다. 저장된 세션이 있으면 그것을 쓰고, 없으면 그
- * 역할의 첫 페르소나로 들어간다 — `/personas`가 slug 순으로 주므로 사용자 앱은
- * 김민수, 가맹점 앱은 동네슈퍼로 열린다(apps/api/src/config.ts의 이름 순서).
+ * The demo gate already identified the person, so picking a persona afterwards
+ * was paperwork, not a choice. A stored session is reused; otherwise the first
+ * persona of that role is used — `/personas` is ordered by slug, so the user app
+ * opens as 김민수 and the merchant app as 동네슈퍼 (name order in
+ * apps/api/src/config.ts).
  *
- * 다른 사람으로 보려면 `pnpm demo:reset`처럼 데이터 쪽에서 바꾼다 — 화면에는
- * 더 이상 전환 경로가 없다.
+ * To demo as someone else, change the data (e.g. `pnpm demo:reset`); the UI has
+ * no switcher any more.
  */
 export function useAutoSession(role: Role) {
   const [me, setMe] = useState<Persona | null>(null);
@@ -49,19 +58,47 @@ export function useAutoSession(role: Role) {
   return { me, booting, error };
 }
 
-/** 주기 폴링 훅 */
+/**
+ * Interval polling hook.
+ *
+ * Responses are not assumed to arrive in order. These screens poll every 3-4s
+ * and also refresh on every SSE event, so overlapping requests are normal, and a
+ * slow response landing after a fast one would roll a freshly updated balance
+ * back to a stale value. Each call is numbered; only the latest one is applied.
+ *
+ * `loading` is returned too. Previously both loading and failure were
+ * data === null, so a screen could not tell them apart and showed "no balance"
+ * while the server was returning 500s.
+ */
 export function usePoll<T>(fn: () => Promise<T>, ms = 3000, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
+  const [loading, setLoading] = useState(true);
   const fnRef = useRef(fn);
   fnRef.current = fn;
+  const seq = useRef(0);
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const mine = ++seq.current;
     try {
-      setData(await fnRef.current());
+      const next = await fnRef.current();
+      // Discard the result unless this is the most recently started request
+      if (!alive.current || mine !== seq.current) return;
+      setData(next);
       setError(null);
     } catch (e) {
+      if (!alive.current || mine !== seq.current) return;
       setError(e as Error);
+    } finally {
+      if (alive.current && mine === seq.current) setLoading(false);
     }
   }, []);
 
@@ -70,15 +107,25 @@ export function usePoll<T>(fn: () => Promise<T>, ms = 3000, deps: unknown[] = []
     if (ms <= 0) return;
     const t = setInterval(() => void refresh(), ms);
     return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ms, ...deps]);
+    // deps is a caller-supplied variable-length array, beyond static analysis
+  }, [ms, refresh, ...deps]);
 
-  return { data, error, refresh };
+  return { data, error, loading, refresh };
 }
 
 /**
- * SSE 구독. EventSource는 헤더를 못 붙이므로 토큰을 쿼리로 넘기지 않고,
- * fetch 스트림으로 직접 읽는다.
+ * SSE subscription. EventSource cannot send headers, so rather than passing the
+ * token in the query string this reads a fetch stream directly.
+ *
+ * Reconnects on drop, but distinguishes two cases.
+ *
+ *   A dead token (401) will answer the same on retry. It signals gate expiry
+ *   exactly like api() does, returning to login — previously only this path
+ *   skipped that signal, so three apps hammered every 1.5s forever on an expired
+ *   token while the screens kept showing stale values.
+ *
+ *   Any other drop backs off (1.5s → 30s max): a quick server restart reconnects
+ *   promptly, and a long outage widens the retry interval on its own.
  */
 export function useSSE(path: string, onEvent: (type: string, data: any) => void, enabled = true) {
   const cbRef = useRef(onEvent);
@@ -88,6 +135,7 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
     if (!enabled) return;
     const ctrl = new AbortController();
     let stopped = false;
+    let backoffMs = 1_500;
     const cursorKey = `chak.sse.${getActorId() ?? 'anonymous'}.${path}`;
     let lastEventId = localStorage.getItem(cursorKey) ?? '';
 
@@ -102,7 +150,13 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
             },
             signal: ctrl.signal,
           });
+          if (r.status === 401 || r.status === 403) {
+            signOutDemo();
+            window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
+            return;
+          }
           if (!r.ok) throw new Error(`SSE request failed: ${r.status}`);
+          backoffMs = 1_500; // any successful connect resets the backoff
           if (!r.body) throw new Error('no stream');
           const reader = r.body.getReader();
           const dec = new TextDecoder();
@@ -130,7 +184,7 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
                     localStorage.setItem(cursorKey, eventId);
                   }
                 } catch {
-                  /* keepalive 등 무시 */
+                  /* ignore keepalives and other non-JSON frames */
                 }
               }
             }
@@ -138,7 +192,8 @@ export function useSSE(path: string, onEvent: (type: string, data: any) => void,
         } catch {
           if (stopped) return;
         }
-        await new Promise((r) => setTimeout(r, 1500)); // 재연결
+        await new Promise((r) => setTimeout(r, backoffMs));
+        backoffMs = Math.min(backoffMs * 2, 30_000);
       }
     })();
 
@@ -153,13 +208,13 @@ export interface Toast {
   id: number;
   text: string;
   tone?: 'ok' | 'err' | 'warn';
-  /** 두 번째 줄 — 금액·가맹점처럼 굵은 문구를 보조하는 설명 */
+  /** Second line — detail supporting the bold text, e.g. amount or merchant */
   sub?: string;
 }
 
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  // 자동으로 사라지는 타이머를 들고 있어야 손으로 닫은 뒤 뒤늦게 또 지우지 않는다
+  // Hold the auto-dismiss timers so a manual close does not fire a late removal
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 
   const dismiss = useCallback((id: number) => {
@@ -175,12 +230,15 @@ export function useToasts() {
     (text: string, tone?: Toast['tone'], ms = 3600, sub?: string) => {
       const id = Date.now() + Math.random();
       setToasts((all) => [...all, { id, text, tone, sub }]);
-      timers.current.set(id, setTimeout(() => dismiss(id), ms));
+      timers.current.set(
+        id,
+        setTimeout(() => dismiss(id), ms),
+      );
     },
     [dismiss],
   );
 
-  // 화면을 떠날 때 남은 타이머를 정리한다
+  // Clear any pending timers when leaving the screen
   useEffect(() => {
     const pending = timers.current;
     return () => {
@@ -193,8 +251,8 @@ export function useToasts() {
 }
 
 /**
- * 현재 시각 — 상태바 시계·QR 만료 카운트다운처럼 흐르는 시간을 쓰는 화면용.
- * 갱신 주기를 호출부가 정한다 (시계는 30초, 카운트다운은 1초).
+ * Current time — for screens that show flowing time (status-bar clock, QR expiry
+ * countdown). The caller picks the tick (30s for a clock, 1s for a countdown).
  */
 export function useNow(ms = 1000) {
   const [now, setNow] = useState(() => Date.now());
@@ -206,13 +264,13 @@ export function useNow(ms = 1000) {
 }
 
 /**
- * 결제 도착 알림음 (spec §13.2 "SSE 결제 도착 토스트 + 사운드").
+ * Payment-arrival chime (spec §13.2 "SSE 결제 도착 토스트 + 사운드").
  *
- * 오디오 파일을 두지 않고 WebAudio로 2음 차임을 합성한다 — 시연 자산이
- * 하나 줄고, 카운터에서 들리도록 볼륨·길이를 직접 조절할 수 있다.
+ * Synthesised as a two-note chime via WebAudio instead of shipping an audio file
+ * — one less demo asset, and volume/length stay tunable to carry at a counter.
  *
- * 브라우저 자동재생 정책상 AudioContext는 사용자 제스처 이후에만 소리가 난다.
- * 가맹점 앱은 로그인 버튼을 누르는 시점에 이미 제스처가 발생하므로 문제되지 않는다.
+ * Autoplay policy means an AudioContext only sounds after a user gesture. The
+ * merchant app already has one from pressing the login button.
  */
 export function useChime() {
   const ctxRef = useRef<AudioContext | null>(null);
@@ -224,7 +282,7 @@ export function useChime() {
       const ctx = (ctxRef.current ??= new Ctor());
       if (ctx.state === 'suspended') void ctx.resume();
 
-      // 도착 느낌을 주는 상승 2음 (E6 → A6)
+      // Rising two-note figure that reads as "arrived" (E6 → A6)
       [1318.5, 1760].forEach((freq, i) => {
         const t0 = ctx.currentTime + i * 0.13;
         const osc = ctx.createOscillator();
@@ -239,7 +297,7 @@ export function useChime() {
         osc.stop(t0 + 0.24);
       });
     } catch {
-      /* 소리는 있으면 좋은 것이지 필수가 아니다 */
+      /* sound is nice to have, not required */
     }
   }, []);
 }

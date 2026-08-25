@@ -9,10 +9,9 @@ export const won = (v: string | number | bigint | null | undefined) =>
 export const num = (v: string | number | bigint | null | undefined) =>
   v === null || v === undefined ? '-' : BigInt(v).toLocaleString('ko-KR');
 
-export const shortAddr = (a?: string | null) =>
-  a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '-';
+export const shortAddr = (a?: string | null) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '-');
 
-/** 큰 금액 표기 — 숫자는 크게, '원'은 작게 (시안의 .bl-amt / .mcard__amt) */
+/** Large amount — big number, small 원 (mockup .bl-amt / .mcard__amt) */
 export function Won({ v }: { v: string | number | bigint | null | undefined }) {
   return (
     <>
@@ -28,7 +27,7 @@ export const hhmm = (d: Date | string | number) =>
 export const ymd = (d: Date | string | number) =>
   new Date(d).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit' });
 
-/** 목록 한 줄용 짧은 일시 — 이미 월로 걸러진 화면에서는 연도가 자리만 차지한다 */
+/** Short timestamp for list rows — on month-filtered screens the year is dead space */
 export const mdhm = (d: Date | string | number) => {
   const t = new Date(d);
   return `${t.getMonth() + 1}.${t.getDate()} ${hhmm(t)}`;
@@ -41,19 +40,19 @@ export interface NavItem {
   icon?: IconName;
 }
 
-// ═══ 셸 ════════════════════════════════════════════════════════════
+// ═══ Shell ══════════════════════════════════════════════════════════
 //
-// 셸은 제품 표면의 크기만 제한한다. 기기·브라우저 목업과 역할 전환 크롬은
-// 렌더하지 않아 각 화면이 독립된 앱처럼 보이게 한다.
+// The shell only bounds the size of the product surface. Device/browser mockups
+// and role-switching chrome are not rendered, so each screen reads as its own app.
 
-/** 사용자·가맹점 앱 셸 — 최대 390×780의 제품 화면 */
+/** User and merchant app shell — product screen up to 390×780 */
 export function PhoneShell({
   toasts,
   onDismissToast,
   children,
 }: {
   toasts?: Toast[];
-  /** 알림을 손으로 닫는 길 — useToasts()의 dismiss를 그대로 넘긴다 */
+  /** Manual toast dismissal — pass useToasts()'s dismiss straight through */
   onDismissToast?: (id: number) => void;
   children: ReactNode;
 }) {
@@ -67,7 +66,7 @@ export function PhoneShell({
   );
 }
 
-/** 운영자 콘솔 셸 — 최대 1200px의 제품 화면 + 제품 내부 내비 */
+/** Admin console shell — product screen up to 1200px plus in-product nav */
 export function ConsoleShell({
   nav,
   active,
@@ -81,9 +80,9 @@ export function ConsoleShell({
   nav: NavItem[];
   active: string;
   onNav: (id: string) => void;
-  /** 페르소나 로그아웃 — 콘솔 안에 머문다 */
+  /** Persona logout — stays inside the console */
   onExit?: () => void;
-  /** 콘솔에서 나가 역할 선택 화면으로. 고정 오리진 배포에서는 넘기지 않는다 */
+  /** Leave the console for the role picker. Omitted on pinned-origin deploys */
   onLeave?: () => void;
   toasts?: Toast[];
   onDismissToast?: (id: number) => void;
@@ -100,8 +99,7 @@ export function ConsoleShell({
     <>
       {onLeave && (
         <button className="console-exit leave" onClick={onLeave}>
-          <Ic n="back" className="ic sm" />
-          앱 선택으로
+          <Ic n="back" className="ic sm" />앱 선택으로
         </button>
       )}
       {onExit && (
@@ -141,40 +139,9 @@ export function ConsoleShell({
   );
 }
 
-/** 화면 하나 — 폰 뷰포트 안에서 전환된다 */
+/** One screen — swapped inside the phone viewport */
 export function Screen({ children }: { children: ReactNode }) {
   return <section className="screen">{children}</section>;
-}
-
-export function AppBar({
-  title,
-  onBack,
-  onClose,
-  center,
-  right,
-}: {
-  title: string;
-  onBack?: () => void;
-  onClose?: () => void;
-  center?: boolean;
-  right?: ReactNode;
-}) {
-  return (
-    <div className="appbar">
-      {onBack && (
-        <button className="back" onClick={onBack} aria-label="뒤로">
-          <Ic n="back" />
-        </button>
-      )}
-      <h3 className={center ? 'center' : ''}>{title}</h3>
-      {right}
-      {onClose && (
-        <button className="x" onClick={onClose} aria-label="닫기">
-          <Ic n="close" />
-        </button>
-      )}
-    </div>
-  );
 }
 
 export const Scroll = ({
@@ -184,11 +151,11 @@ export const Scroll = ({
   white,
 }: {
   children: ReactNode;
-  /** 스캐너처럼 남은 높이를 다 쓰는 화면 */
+  /** Screens that use all remaining height, like the scanner */
   grow?: boolean;
-  /** 좌우 여백을 화면 코드가 직접 잡는다 (홈의 흰 시트처럼 폭을 다 쓰는 요소) */
+  /** Screen code sets its own side padding (full-width elements like the home sheet) */
   flush?: boolean;
-  /** 회색 바탕 대신 흰 바탕 — 충전·이용내역처럼 시트가 화면 전체인 경우 */
+  /** White instead of grey — for screens that are one full sheet (top-up, history) */
   white?: boolean;
 }) => (
   <div
@@ -202,7 +169,7 @@ export const Foot = ({ children }: { children: ReactNode }) => (
   <div className="screen__foot">{children}</div>
 );
 
-// ═══ 제품 컴포넌트 ══════════════════════════════════════════════════
+// ═══ Product components ═════════════════════════════════════════════
 
 export function FieldCard({ children, style }: { children: ReactNode; style?: CSSProperties }) {
   return (
@@ -212,7 +179,17 @@ export function FieldCard({ children, style }: { children: ReactNode; style?: CS
   );
 }
 
-export function FRow({ k, children, mono, sub }: { k: string; children: ReactNode; mono?: boolean; sub?: boolean }) {
+export function FRow({
+  k,
+  children,
+  mono,
+  sub,
+}: {
+  k: string;
+  children: ReactNode;
+  mono?: boolean;
+  sub?: boolean;
+}) {
   return (
     <div className="frow">
       <span className="fk">{k}</span>
@@ -221,7 +198,13 @@ export function FRow({ k, children, mono, sub }: { k: string; children: ReactNod
   );
 }
 
-export function Banner({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'bad'; children: ReactNode }) {
+export function Banner({
+  tone = 'info',
+  children,
+}: {
+  tone?: 'info' | 'warn' | 'bad';
+  children: ReactNode;
+}) {
   return (
     <div className={`banner ${tone}`}>
       <Ic n={tone === 'info' ? 'info' : 'warn'} className="ic sm" />
@@ -275,27 +258,6 @@ export function Timeline({ steps }: { steps: Step[] }) {
   );
 }
 
-/** 숫자 키패드 — 금액 입력 화면 (시안 .keypad) */
-export function Keypad({ onKey }: { onKey: (k: string) => void }) {
-  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '←'];
-  return (
-    <div className="keypad">
-      {keys.map((k) => (
-        <button key={k} className="key" onClick={() => onKey(k)}>
-          {k}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** 키패드 입력을 금액 문자열에 적용한다 */
-export function applyKey(cur: string, k: string, max = 12): string {
-  if (k === '←') return cur.slice(0, -1);
-  const next = (cur === '0' ? '' : cur) + k;
-  return next.replace(/^0+(?=\d)/, '').slice(0, max);
-}
-
 export function Success({
   tone = 'ok',
   title,
@@ -339,7 +301,17 @@ export function Success({
   );
 }
 
-export function RR({ k, children, total, em }: { k: string; children: ReactNode; total?: boolean; em?: boolean }) {
+export function RR({
+  k,
+  children,
+  total,
+  em,
+}: {
+  k: string;
+  children: ReactNode;
+  total?: boolean;
+  em?: boolean;
+}) {
   return (
     <div className={`rr ${total ? 'total' : ''}`}>
       <span>{k}</span>
@@ -348,7 +320,7 @@ export function RR({ k, children, total, em }: { k: string; children: ReactNode;
   );
 }
 
-/** 리스트 한 줄 (시안 .li) */
+/** One list row (mockup .li) */
 export function Li({
   icon,
   title,
@@ -371,7 +343,7 @@ export function Li({
       <span className="li__ico">{icon}</span>
       <span className="li__main">
         <b>
-          {/* 제목만 줄이고 상태 태그는 그대로 둔다 — 태그가 아래로 밀리면 줄이 3줄이 된다 */}
+          {/* Truncate the title only, never the status tag — pushing the tag down makes the row three lines */}
           <span className="li__t">{title}</span>
           {tag}
         </b>
@@ -390,7 +362,7 @@ export function Li({
   );
 }
 
-// ═══ 콘솔 컴포넌트 ══════════════════════════════════════════════════
+// ═══ Console components ═════════════════════════════════════════════
 
 export function Panel({
   title,
@@ -408,12 +380,19 @@ export function Panel({
   return (
     <div className={`panel ${flush ? 'flush' : ''}`}>
       {title && (
-        <div className="panel__head" style={flush ? { padding: '18px 20px 0', marginBottom: 12 } : undefined}>
+        <div
+          className="panel__head"
+          style={flush ? { padding: '18px 20px 0', marginBottom: 12 } : undefined}
+        >
           <h4>{title}</h4>
           {right && <div className="right">{right}</div>}
         </div>
       )}
-      {note && <div className="panel__note" style={flush ? { padding: '0 20px' } : undefined}>{note}</div>}
+      {note && (
+        <div className="panel__note" style={flush ? { padding: '0 20px' } : undefined}>
+          {note}
+        </div>
+      )}
       {children}
     </div>
   );
@@ -429,15 +408,17 @@ export function Stat({
   label: string;
   value: ReactNode;
   sub?: ReactNode;
-  /** 값 자체를 물들인다 — 예산 소진처럼 값이 곧 경보일 때만 쓴다 */
+  /** Colours the value itself — only when the value is the alarm, e.g. budget exhausted */
   tone?: 'good' | 'bad' | string;
-  /** 보조 문구만 물들인다 — 목표 달성 같은 부가 정보 */
+  /** Colours the sub text only — side information such as hitting a target */
   subTone?: 'good';
 }) {
   return (
     <div className="stat">
       <div className="k">{label}</div>
-      <div className={`v tnum ${tone === 'good' || tone === 'ok' ? 'good' : tone === 'bad' || tone === 'err' ? 'bad' : ''}`}>
+      <div
+        className={`v tnum ${tone === 'good' || tone === 'ok' ? 'good' : tone === 'bad' || tone === 'err' ? 'bad' : ''}`}
+      >
         {value}
       </div>
       {sub && <div className={`d ${subTone ?? ''}`}>{sub}</div>}
@@ -445,17 +426,24 @@ export function Stat({
   );
 }
 
-export function Pill({ tone, children }: { tone: 'on' | 'off' | 'warn' | 'info'; children: ReactNode }) {
+export function Pill({
+  tone,
+  children,
+}: {
+  tone: 'on' | 'off' | 'warn' | 'info';
+  children: ReactNode;
+}) {
   return <span className={`pill ${tone}`}>{children}</span>;
 }
 
-// ═══ 공통 ═══════════════════════════════════════════════════════════
+// ═══ Shared ═════════════════════════════════════════════════════════
 
 /**
- * 알림 띠.
+ * Toast strip.
  *
- * 시간이 지나면 저절로 사라지지만, 그때까지 화면 위쪽을 가린다 — 결제 화면에서는
- * 금액이 가려지기도 한다. 그래서 아무 데나 눌러도, 오른쪽 ×를 눌러도 즉시 닫힌다.
+ * Toasts fade out on their own, but until then they cover the top of the screen
+ * — on the payment screen that can hide the amount. So a tap anywhere, or on the
+ * × at the right, closes one immediately.
  */
 export function Toasts({
   toasts,
@@ -473,7 +461,10 @@ export function Toasts({
           onClick={onDismiss && (() => onDismiss(t.id))}
         >
           <div className="ti">
-            <Ic n={t.tone === 'err' ? 'close' : t.tone === 'warn' ? 'clock' : 'check'} className="ic" />
+            <Ic
+              n={t.tone === 'err' ? 'close' : t.tone === 'warn' ? 'clock' : 'check'}
+              className="ic"
+            />
           </div>
           <div style={{ minWidth: 0 }}>
             <b>{t.text}</b>
@@ -500,23 +491,21 @@ export function Toasts({
 export function Qr({ value, size = 210 }: { value: string; size?: number }) {
   const [src, setSrc] = useState('');
   useEffect(() => {
-    QRCode.toDataURL(value, { width: size, margin: 1 }).then(setSrc).catch(() => setSrc(''));
+    QRCode.toDataURL(value, { width: size, margin: 1 })
+      .then(setSrc)
+      .catch(() => setSrc(''));
   }, [value, size]);
   if (!src) return <div className="muted small">QR 생성 중…</div>;
   return (
     <div className="qr">
-      <img src={src} width={size} height={size} alt="QR" style={{ display: 'block', width: '100%', height: 'auto' }} />
+      <img
+        src={src}
+        width={size}
+        height={size}
+        alt="QR"
+        style={{ display: 'block', width: '100%', height: 'auto' }}
+      />
     </div>
-  );
-}
-
-export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
-  return (
-    <label className="cfield">
-      <span className="k">{label}</span>
-      {children}
-      {hint && <span className="cnote">{hint}</span>}
-    </label>
   );
 }
 
@@ -545,8 +534,13 @@ const STATUS_LABEL: Record<string, string> = {
 export const statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
 
 export const statusTone = (s: string): 'ok' | 'no' | 'wait' | 'done' =>
-  s === 'completed' ? 'done' : ['failed', 'rejected', 'expired'].includes(s) ? 'no'
-    : ['pending_approval', 'awaiting_funds'].includes(s) ? 'wait' : 'ok';
+  s === 'completed'
+    ? 'done'
+    : ['failed', 'rejected', 'expired'].includes(s)
+      ? 'no'
+      : ['pending_approval', 'awaiting_funds'].includes(s)
+        ? 'wait'
+        : 'ok';
 
 export function StatusBadge({ status }: { status: string }) {
   return <span className={`stag ${statusTone(status)}`}>{statusLabel(status)}</span>;
@@ -555,15 +549,16 @@ export function StatusBadge({ status }: { status: string }) {
 export const FAILURE_GUIDE: Record<string, string> = {
   MERCHANT_REJECTED: '가맹점이 취소를 거절했습니다. 가맹점과 직접 협의해 주십시오.',
   MERCHANT_NO_RESPONSE: '가맹점이 기한 내 응답하지 않았습니다. 가맹점과 직접 협의해 주십시오.',
-  FUNDS_UNAVAILABLE: '가맹점이 이미 출금하여 자동 취소가 불가능합니다. 가맹점과 직접 협의해 주십시오.',
+  FUNDS_UNAVAILABLE:
+    '가맹점이 이미 출금하여 자동 취소가 불가능합니다. 가맹점과 직접 협의해 주십시오.',
   MERCHANT_FUNDS_SHORT: '가맹점 정산 잔액이 부족합니다. 가맹점과 직접 협의해 주십시오.',
 };
 
 /**
- * 블록 익스플로러 링크.
+ * Block explorer link.
  *
- * 시연 §15.5 4번("결제가 익스플로러에 보이지 않는다")에서 발표자가 주소를
- * 손으로 복사해 붙여넣지 않도록, 화면에서 바로 열 수 있게 한다.
+ * Opens straight from the screen so the presenter never hand-copies an address
+ * during demo §15.5 item 4 ("결제가 익스플로러에 보이지 않는다").
  */
 export function ExplorerLink({ href, children }: { href?: string | null; children: ReactNode }) {
   if (!href) return <span className="mono">{children}</span>;
@@ -575,11 +570,11 @@ export function ExplorerLink({ href, children }: { href?: string | null; childre
 }
 
 /**
- * 홈 화면 추가 안내.
+ * Add-to-home-screen prompt.
  *
- * Android/Chrome은 beforeinstallprompt로 네이티브 설치 배너를 띄울 수 있지만,
- * iOS Safari는 해당 이벤트가 없어 '공유 → 홈 화면에 추가'를 직접 안내해야 한다.
- * 이미 홈 화면에서 실행 중(standalone)이면 아무것도 보여주지 않는다.
+ * Android/Chrome can show a native install banner via beforeinstallprompt; iOS
+ * Safari has no such event, so the Share → Add to Home Screen steps are spelled
+ * out instead. Renders nothing when already running standalone.
  */
 export function InstallPrompt() {
   const [deferred, setDeferred] = useState<any>(null);
@@ -592,8 +587,7 @@ export function InstallPrompt() {
     (window.matchMedia('(display-mode: standalone)').matches ||
       (navigator as any).standalone === true);
 
-  const isIos =
-    typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const isIos = typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent);
 
   useEffect(() => {
     const h = (e: Event) => {

@@ -1,43 +1,47 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ConsoleShell, Panel, Stat, Pill, Ic, ExplorerLink,
-  api, embedded, getToken, pinnedRole,
-  GATE_EXPIRED_EVENT, signOutDemo,
-  useAutoSession, usePoll, useSSE, useToasts,
-  won, num, shortAddr, type NavItem,
+  ConsoleShell,
+  Panel,
+  Stat,
+  Pill,
+  Ic,
+  ExplorerLink,
+  api,
+  getToken,
+  useAutoSession,
+  usePoll,
+  useSSE,
+  useToasts,
+  won,
+  num,
+  shortAddr,
+  type NavItem,
 } from '@chak/ui';
-import { navigate } from '../App.tsx';
+import { leaveApp, leaveDemo } from '../session.ts';
 
 /**
- * 역할 선택 화면으로 나가기.
+ * Admin console — side-nav structure, as inside the product.
  *
- * 오리진이 한 역할에 고정된 배포에는 돌아갈 곳이 없고, 나란히 보기(/stage)의
- * iframe 안에서는 눌러 봐야 프레임 안에서만 이동하므로 둘 다 감춘다.
- */
-const leaveApp = () => (pinnedRole() || embedded() ? undefined : () => navigate('/'));
-
-/**
- * 운영자 콘솔 — 제품 내부의 사이드 내비 구조.
+ * One screen answers, in order: what happened, how an auditor sees shielded
+ * transactions, and what it costs against the current system. An operations
+ * tool outside the design document's 12 screens.
  *
- * 화면 하나에 "무엇이 일어났는가", "은닉된 거래를 감사자는 어떻게
- * 보는가", "현행 대비 비용이 얼마인가"를 차례로 놓았다. 설계 문서의 12개
- * 화면 밖에 있는 운영 도구다.
- *
- * 예산 편성 화면은 걷어냈다 — 운영자가 데모 중에 손으로 정하는 값이 아니었고,
- * 남은 액수는 대시보드의 '할인 예산 잔액'이 그대로 보여 준다.
+ * The budget-planning screen is gone — it was never a value an operator sets by
+ * hand mid-demo, and the dashboard's '할인 예산 잔액' shows what is left.
  */
 
 type Tab = 'dash' | 'logs' | 'audit' | 'report';
 
 export function AdminApp() {
-  // 운영자 페르소나는 시드가 하나만 만든다 — 고를 것이 없으므로 묻지 않는다
+  // The seed creates exactly one admin persona — nothing to pick, so nothing is asked
   const { me, booting, error } = useAutoSession('admin');
   const [tab, setTab] = useState<Tab>('dash');
   const { toasts, push, dismiss } = useToasts();
 
   const metrics = usePoll<any>(() => api('/admin/metrics'), 3000, [me?.id]);
-  // 피드는 게이지를 새로 읽는 신호로만 쓴다. 거래 목록은 감사 로그 화면이 스스로
-  // 읽으므로(그것도 열람 증적이 남는 일이다) 여기서 쌓아 둘 이유가 없다.
+  // The feed is only a signal to re-read the metrics. The audit screen fetches
+  // the transaction list itself (a read that leaves its own audit trail), so
+  // there is nothing to accumulate here.
   useSSE('/admin/feed', () => void metrics.refresh(), !!me && !!getToken());
 
   const m = metrics.data;
@@ -48,16 +52,6 @@ export function AdminApp() {
     { id: 'report', label: '비용 리포트', icon: 'chart' },
   ];
 
-  /**
-   * 페르소나를 고르지 않으므로 '페르소나 로그아웃'은 갈 곳이 없다 — 지우고 나면
-   * 곧바로 같은 계정으로 다시 들어올 뿐이다. 여기서 로그아웃은 데모에서 나가는
-   * 것을 뜻한다. App.tsx가 이 이벤트만 듣고 게이트 화면으로 되돌린다.
-   */
-  const exitDemo = () => {
-    signOutDemo();
-    window.dispatchEvent(new Event(GATE_EXPIRED_EVENT));
-  };
-
   const shell = (children: ReactNode) => (
     <ConsoleShell
       nav={nav}
@@ -65,7 +59,7 @@ export function AdminApp() {
       onNav={(t) => setTab(t as Tab)}
       toasts={toasts}
       onDismissToast={dismiss}
-      onExit={exitDemo}
+      onExit={leaveDemo}
       onLeave={leaveApp()}
     >
       {children}
@@ -95,16 +89,20 @@ export function AdminApp() {
   );
 }
 
-/** 표 한 쪽에 담는 줄 수 — 감사 표는 한 번에 다 읽는 것이 아니라 훑는 것이다 */
+/** Rows per page — an audit table is skimmed, not read through in one sitting */
 const PAGE_SIZE = 25;
 
 const stamp = (at: string) =>
   new Date(at).toLocaleString('ko-KR', {
-    month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
   });
 
-// ─── 백엔드 실시간 로그 ────────────────────────────────────────────
+// ─── Backend live log ──────────────────────────────────────────────
 
 type ActivitySource = 'api' | 'backend' | 'database' | 'contract' | 'privacy-boost' | 'system';
 type ActivityLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -238,14 +236,32 @@ const VALUE_LABEL: Record<string, string> = {
 };
 
 const IMPORTANT_DETAILS = [
-  'operation', 'entityId', 'from', 'to', 'amount', 'status', 'previousStatus',
-  'action', 'relayer', 'transactionHash', 'blockNumber', 'gasUsed', 'durationMs',
-  'requestId', 'actorId', 'role', 'error',
+  'operation',
+  'entityId',
+  'from',
+  'to',
+  'amount',
+  'status',
+  'previousStatus',
+  'action',
+  'relayer',
+  'transactionHash',
+  'blockNumber',
+  'gasUsed',
+  'durationMs',
+  'requestId',
+  'actorId',
+  'role',
+  'error',
 ];
 
 function logTime(at: string) {
   return new Date(at).toLocaleTimeString('ko-KR', {
-    hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    fractionalSecondDigits: 3,
+    hour12: false,
   });
 }
 
@@ -254,8 +270,14 @@ function displayValue(key: string, value: unknown): string {
   if (typeof value === 'string') {
     if (/^0x[a-f\d]{64}$/i.test(value)) return `${value.slice(0, 10)}…${value.slice(-8)}`;
     if (/^0x[a-f\d]{40}$/i.test(value)) return shortAddr(value);
-    const translated = value.split(' | ').map((part) => VALUE_LABEL[part] ?? part).join(' | ');
-    if (translated !== value || ['status', 'previousStatus', 'from', 'to', 'role', 'entity', 'adapter'].includes(key)) {
+    const translated = value
+      .split(' | ')
+      .map((part) => VALUE_LABEL[part] ?? part)
+      .join(' | ');
+    if (
+      translated !== value ||
+      ['status', 'previousStatus', 'from', 'to', 'role', 'entity', 'adapter'].includes(key)
+    ) {
       return translated;
     }
     return value;
@@ -270,7 +292,9 @@ function detailLine(details: Record<string, unknown>) {
     ...IMPORTANT_DETAILS.filter((key) => key in details),
     ...Object.keys(details).filter((key) => !IMPORTANT_DETAILS.includes(key)),
   ];
-  return ordered.map((key) => `${DETAIL_LABEL[key] ?? key}=${displayValue(key, details[key])}`).join('  ·  ');
+  return ordered
+    .map((key) => `${DETAIL_LABEL[key] ?? key}=${displayValue(key, details[key])}`)
+    .join('  ·  ');
 }
 
 function LiveLogs({ enabled }: { enabled: boolean }) {
@@ -300,7 +324,8 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
       if (sources.size && !sources.has(entry.source)) return false;
       if (!needle) return true;
       return `${entry.source} ${entry.level} ${entry.message} ${JSON.stringify(entry.details)}`
-        .toLowerCase().includes(needle);
+        .toLowerCase()
+        .includes(needle);
     });
   }, [entries, query, sources, verbose]);
 
@@ -325,12 +350,15 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
         </div>
         <div className="head-actions">
           <span className={`badge ${paused ? 'warn' : 'good'}`}>
-            <span className="live-dot" />{paused ? '일시정지' : '실시간'}
+            <span className="live-dot" />
+            {paused ? '일시정지' : '실시간'}
           </span>
           <button className="mini-btn" onClick={() => setPaused((value) => !value)}>
             {paused ? '재개' : '일시정지'}
           </button>
-          <button className="mini-btn" onClick={() => setEntries([])}>지우기</button>
+          <button className="mini-btn" onClick={() => setEntries([])}>
+            지우기
+          </button>
         </div>
       </div>
 
@@ -343,7 +371,11 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
           aria-label="실시간 로그 검색"
         />
         <label className="log-verbose">
-          <input type="checkbox" checked={verbose} onChange={(event) => setVerbose(event.target.checked)} />
+          <input
+            type="checkbox"
+            checked={verbose}
+            onChange={(event) => setVerbose(event.target.checked)}
+          />
           조회·상세 로그 포함
         </label>
       </div>
@@ -358,15 +390,27 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
             {SOURCE_LABEL[source]}
           </button>
         ))}
-        {sources.size > 0 && <button className="log-filter" onClick={() => setSources(new Set())}>전체</button>}
+        {sources.size > 0 && (
+          <button className="log-filter" onClick={() => setSources(new Set())}>
+            전체
+          </button>
+        )}
         <span className="log-count">{filtered.length.toLocaleString()}줄</span>
       </div>
 
-      <div className="live-log" ref={logRef} role="log" aria-live="polite" aria-relevant="additions">
+      <div
+        className="live-log"
+        ref={logRef}
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+      >
         {filtered.map((entry) => (
           <div key={entry.id} className={`log-line level-${entry.level}`}>
             <time>{logTime(entry.at)}</time>
-            <span className={`log-source source-${entry.source}`}>{SOURCE_LABEL[entry.source]}</span>
+            <span className={`log-source source-${entry.source}`}>
+              {SOURCE_LABEL[entry.source]}
+            </span>
             <span className={`log-level ${entry.level}`}>{LEVEL_LABEL[entry.level]}</span>
             <div className="log-copy">
               <div className="log-message">{entry.message}</div>
@@ -377,7 +421,9 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
           </div>
         ))}
         {!filtered.length && (
-          <div className="log-empty">{paused ? '로그 표시가 일시정지되었습니다.' : '백엔드 활동을 기다리는 중…'}</div>
+          <div className="log-empty">
+            {paused ? '로그 표시가 일시정지되었습니다.' : '백엔드 활동을 기다리는 중…'}
+          </div>
         )}
       </div>
       <p className="log-safety">
@@ -388,7 +434,7 @@ function LiveLogs({ enabled }: { enabled: boolean }) {
   );
 }
 
-// ─── 게이지 ────────────────────────────────────────────────────────
+// ─── Gauges ────────────────────────────────────────────────────────
 function Dash({ m }: any) {
   if (!m) return <div className="cnote">불러오는 중…</div>;
 
@@ -441,7 +487,7 @@ const VOLUME_LABEL: Record<string, string> = {
   cancels_pending: '취소 승인 대기',
 };
 
-// ─── 감사 로그 ─────────────────────────────────────────────────────
+// ─── Audit log ─────────────────────────────────────────────────────
 
 const AUDIT_KIND: Record<string, string> = {
   shield: '예치',
@@ -451,24 +497,25 @@ const AUDIT_KIND: Record<string, string> = {
 };
 
 /**
- * 보낸 사람과 받는 사람이 같은 전송은 결제가 아니라 거스름 노트다.
+ * A transfer whose sender and recipient match is change, not a payment.
  *
- * 풀은 노트 단위로 움직인다. 50,000짜리 노트에서 40,000을 보내면 10,000이
- * 자기에게 돌아오고, PB 인덱서는 그것도 transfer로 적는다. 그대로 두면
- * '이서연 → 이서연 200,000원'이 결제처럼 읽혀 건수와 금액이 함께 부풀었다.
+ * The pool moves whole notes: spending 40,000 out of a 50,000 note returns
+ * 10,000 to the sender, and the PB indexer records that as a transfer too. Left
+ * alone, '이서연 → 이서연 200,000원' read as a payment and inflated both the
+ * count and the amount.
  *
- * 이제 쓴 노트와 거스름은 API가 그 사건의 parts로 접어 보내므로 여기까지 오는 것은
- * 짝을 찾지 못한 것뿐이다. 그래도 이름은 붙여 준다 — 접히지 않았다고 결제로 읽히면
- * 안 된다.
+ * The API now folds spent notes and change into an event's parts, so only
+ * unmatched ones reach here. They still get labelled — failing to fold must not
+ * make them read as payments.
  */
 const isChange = (e: any) =>
   e.kind === 'send' && e.from && e.to && e.from.toLowerCase() === e.to.toLowerCase();
 const kindOf = (e: any) => (isChange(e) ? 'change' : e.kind);
 
-/** 노트를 합쳐 세운 줄. ref가 PB의 것이 아니라 우리가 지은 이름이다 */
+/** A row built by summing notes — the ref is ours, not PB's */
 const isSummed = (e: any) => typeof e.ref === 'string' && e.ref.startsWith('chak:op:');
 
-/** 역할마다 다르게 부르는, 풀 바깥의 지갑 이름 */
+/** Name of the wallet outside the pool, which differs per role */
 const OPEN_WALLET: Record<string, string> = {
   merchant: '가맹점 지갑',
   user: '지자체지갑',
@@ -476,14 +523,17 @@ const OPEN_WALLET: Record<string, string> = {
 };
 
 /**
- * 당사자 두 쪽. 예치·인출은 한쪽이 풀이라 비어 있었다.
+ * Both parties. Deposits and withdrawals left one side blank because that side
+ * is the pool.
  *
- * '—'로 두면 돈이 어디서 와서 어디로 갔는지가 사라진다. 비어 있는 쪽은 풀이지만
- * 풀 안의 그 자리는 여전히 같은 사람의 것이므로, 사람 이름을 그대로 두고 지갑만
- * 갈아 부른다 — 예치는 자기 지갑에서 자기 은닉 잔액으로, 인출은 그 반대다.
+ * A '—' erases where the money came from and went. The blank side is the pool,
+ * but the slot inside it still belongs to the same person, so the name stays and
+ * only the wallet is renamed: deposit runs own wallet → own shielded balance,
+ * withdrawal the reverse.
  *
- * 은닉 전송은 양쪽 다 은닉 잔액이라 굳이 적지 않는다. 유형 알약이 이미 그 말을
- * 하고 있고, 줄마다 같은 꼬리표를 두 번 붙이면 정작 다른 것(사람)이 묻힌다.
+ * Shielded transfers are shielded on both sides and go unlabelled — the type
+ * pill already says so, and the same tag twice per row buries what actually
+ * differs (the person).
  */
 function parties(e: any): [string, string | null][] {
   const name = (addr: string | null, nm: string | null) => nm ?? shortAddr(addr) ?? '—';
@@ -491,60 +541,68 @@ function parties(e: any): [string, string | null][] {
     const owner = name(e.from ?? e.to, e.fromName ?? e.toName);
     const wallet = OPEN_WALLET[e.fromRole ?? e.toRole] ?? '지갑';
     return e.kind === 'shield'
-      ? [[owner, wallet], [owner, '은닉 잔액']]
-      : [[owner, '은닉 잔액'], [owner, wallet]];
+      ? [
+          [owner, wallet],
+          [owner, '은닉 잔액'],
+        ]
+      : [
+          [owner, '은닉 잔액'],
+          [owner, wallet],
+        ];
   }
-  return [[name(e.from, e.fromName), null], [name(e.to, e.toName), null]];
+  return [
+    [name(e.from, e.fromName), null],
+    [name(e.to, e.toName), null],
+  ];
 }
 
 /**
- * 감사 로그 — 운영자 콘솔에 들어온 사람이면 연다.
+ * Audit log — open to anyone already inside the admin console.
  *
- * 한 사건이 한 줄이다. 예전에는 감사자 시야와 바깥 시야가 두 칸으로 나뉘어 있어
- * 같은 사건을 눈으로 짝지어야 했고, 오른쪽 칸은 트랜잭션 해시 자리에 PB 내부
- * 식별자(pb:audit:…)를 해시처럼 그리고 있었다.
+ * One event, one row. Auditor view and outside view used to sit in two columns
+ * that had to be paired by eye, and the right one drew PB's internal id
+ * (pb:audit:…) in the transaction-hash slot as though it were a hash.
  *
- * '은닉 전송은 온체인 트랜잭션이 없다'는 설명도 걷어냈다. Mock에서는 사실이지만
- * PB에서는 릴레이어가 풀 컨트랙트를 실제로 호출한다 — 없는 것은 트랜잭션이 아니라
- * 그 안에 담긴 당사자와 금액이다. 링크를 열어 직접 확인할 수 있게 했다.
+ * The line "shielded transfers have no on-chain transaction" is gone too: true
+ * for the mock, but under PB a relayer really does call the pool contract. What
+ * is missing is not the transaction but the parties and amount inside it, and
+ * the link lets an auditor check that directly.
  *
- * 공개·비공개는 칸에서 빼고 거르는 축으로만 남겼다. 줄마다 붙어 있던 알약은 유형만
- * 보면 이미 아는 값을 되풀이했고(예치·인출은 공개, 은닉 전송은 비공개), 표 위의
- * 긴 설명도 마찬가지였다 — 궁금하면 필터로 갈라 보면 된다.
+ * Public/private is a filter axis only, no longer a column — the per-row pill
+ * repeated what the type already said (deposit and withdrawal public, shielded
+ * transfer private), as did the paragraph above the table.
  *
- * 대시보드에 따로 서 있던 '시스템 이벤트 이력'은 이 표와 같은 사건을 다른 각도로
- * 한 번 더 그리고 있었다. 표는 여기 하나만 두고, 그 표가 가지고 있던 것 — 쪽
- * 넘기기와 줄을 펼쳐 낱낱을 보는 손잡이 — 을 이리로 옮겼다. 펼치면 이름 뒤에
- * 가려져 있던 주소 원문과 PB 참조가 나온다.
+ * The dashboard's separate '시스템 이벤트 이력' drew these same events from
+ * another angle. One table remains, here, and it inherited what that one had:
+ * paging, and a handle to expand a row into the raw addresses and PB ref that
+ * names hide.
  */
 function Audit({ push }: any) {
-  // 치는 중인 주소와 실제로 조회한 주소를 나눠 둔다. 예전에는 입력 칸이 곧 질의라
-  // 한 글자마다 감사 열람이 일어났다 — 열람은 온체인에 증적을 남기는 일이므로
-  // 사람이 '조회'를 눌렀을 때만 해야 한다.
+  // The address being typed is held apart from the one actually queried. The
+  // input used to be the query, so every keystroke performed an audit read —
+  // and a read leaves an on-chain trail, so it must wait for the 조회 button.
   const [query, setQuery] = useState('');
   const [target, setTarget] = useState('');
   const [kind, setKind] = useState('all');
   const [exposure, setExposure] = useState('all');
   const [page, setPage] = useState(0);
-  // 펼쳐 둔 줄. 쪽을 넘기면 접힌 상태로 돌아간다
+  // Expanded rows; turning the page collapses them again
   const [open, setOpen] = useState<Set<string>>(new Set());
 
-  const entries = usePoll<any[]>(
-    () => api(`/admin/audit${target ? `?target=${target}` : ''}`),
-    0,
-    [target],
-  );
+  const entries = usePoll<any[]>(() => api(`/admin/audit${target ? `?target=${target}` : ''}`), 0, [
+    target,
+  ]);
   const reads = usePoll<any[]>(() => api('/admin/audit/reads'), 0, []);
   const all = entries.data ?? [];
 
-  // 열람 이력은 열람이 실제로 기록된 뒤에 읽어야 방금 남긴 줄이 보인다.
-  // 둘을 동시에 새로 읽으면 내가 방금 한 열람만 빠진 목록이 선다.
+  // The read history has to be fetched after the read is recorded, or the row
+  // just written is missing. Refreshing both at once yields a list without it.
   useEffect(() => {
     if (entries.data) void reads.refresh();
   }, [entries.data, reads.refresh]);
 
-  // 짝을 찾지 못한 잔돈이 실제로 있을 때만 거스름 축을 세운다. 늘 비어 있는
-  // 거름칸은 누르면 빈 표가 나오는 함정이다
+  // The change axis appears only when unmatched change actually exists — a
+  // filter that is always empty is a trap that opens onto an empty table
   const hasChange = useMemo(() => all.some(isChange), [all]);
   useEffect(() => {
     if (kind === 'change' && !hasChange) setKind('all');
@@ -561,8 +619,8 @@ function Audit({ push }: any) {
       }),
     [all, kind, exposure],
   );
-  // 거르고 나면 쪽수가 줄어든다. 3쪽에 서 있다가 한 쪽짜리 결과를 만나면 빈 화면이
-  // 되므로, 그릴 때마다 있는 쪽 안으로 접어 넣는다
+  // Filtering shrinks the page count. Standing on page 3 when the result has
+  // one page would render blank, so clamp into range on every render
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const at = Math.min(page, pages - 1);
   const shown = rows.slice(at * PAGE_SIZE, at * PAGE_SIZE + PAGE_SIZE);
@@ -581,8 +639,8 @@ function Audit({ push }: any) {
 
   const look = () => {
     const next = query.trim();
-    // 주소가 바뀌면 usePoll이 스스로 다시 읽는다. 여기서 refresh까지 부르면
-    // 같은 열람이 두 번 기록된다
+    // usePoll refetches by itself when the target changes; calling refresh too
+    // would record the same audit read twice
     if (next === target) void entries.refresh();
     else setTarget(next);
     goPage(0);
@@ -646,8 +704,8 @@ function Audit({ push }: any) {
           <table className="ctable audit-table">
             <thead>
               <tr>
-                {/* 펼치기 전용 칸. 이름이 없는 것은 내용이 없어서가 아니라, 여는
-                    행위 자체가 제목이기 때문이다 */}
+                {/* Expander column. It carries no header because the act of
+                    opening is its own label */}
                 <th className="expcell" aria-label="낱낱 펼치기" />
                 <th>시각</th>
                 <th>유형</th>
@@ -707,13 +765,13 @@ function Audit({ push }: any) {
                     </tr>
                     {expanded && (
                       <tr className="substep">
-                        {/* 낱낱은 칸을 나눠 쓰지 않고 줄 전체를 쓴다. 예전에는 주소
-                            원문이 표의 칸 하나에 들어앉아, 펼칠 때마다 칸 너비가
-                            다시 계산되면서 표 전체가 들썩였다 */}
+                        {/* Details span the whole row instead of the columns.
+                            Raw addresses inside one cell made column widths
+                            recompute on every expand, jolting the table */}
                         <td className="subdetail-cell" colSpan={6}>
                           <dl className="subdetail">
-                            {/* 주소가 없는 쪽은 풀이다. 원문 대신 그 자리가
-                                누구의 것인지를 적는다 */}
+                            {/* The side without an address is the pool; name
+                                whose slot it is instead of a raw address */}
                             <Detail
                               k="보낸 곳"
                               v={e.from ?? poolSide(e, 'from')}
@@ -729,9 +787,13 @@ function Audit({ push }: any) {
                             {!isSummed(e) && <Detail k="PB 참조" v={e.ref} />}
                             {e.tx && <Detail k="트랜잭션 해시" v={e.tx.hash} />}
                             {e.memo && <Detail k="메모" v={e.memo} plain />}
-                            {/* 이 사건이 쓴 노트와, 쪼개고 남아 자기에게 돌아온 몫.
-                                같은 트랜잭션이라 줄을 따로 세우지 않고 여기서 편다 */}
-                            <Notes k="쓴 노트" of={(e.parts ?? []).filter((p: any) => !isChange(p))} />
+                            {/* Notes this event spent, and the remainder that
+                                came back. One transaction, so they unfold here
+                                rather than as rows of their own */}
+                            <Notes
+                              k="쓴 노트"
+                              of={(e.parts ?? []).filter((p: any) => !isChange(p))}
+                            />
                             <Notes k="거스름" of={(e.parts ?? []).filter(isChange)} />
                           </dl>
                         </td>
@@ -766,7 +828,11 @@ function Audit({ push }: any) {
               다음
               <Ic n="chevron" className="ic sm" />
             </button>
-            <button className="mini-btn" disabled={at + 1 >= pages} onClick={() => goPage(pages - 1)}>
+            <button
+              className="mini-btn"
+              disabled={at + 1 >= pages}
+              onClick={() => goPage(pages - 1)}
+            >
               마지막
             </button>
           </div>
@@ -805,10 +871,11 @@ function Audit({ push }: any) {
 }
 
 /**
- * 펼친 줄의 한 항목 — 접힌 줄에서 이름과 짧은 해시 뒤에 가려져 있던 원문을 편다.
+ * One item of an expanded row — the raw value that names and short hashes hide
+ * while collapsed.
  *
- * 감사자가 이 화면에서 하는 일은 결국 "이 주소가 맞는가"를 확인하는 것이라
- * 주소는 줄인 것이 아니라 온전한 것이 있어야 한다.
+ * What an auditor does on this screen is confirm "is this the right address",
+ * so the address must be complete, not abbreviated.
  */
 function Detail({
   k,
@@ -832,18 +899,18 @@ function Detail({
   );
 }
 
-/** 주소가 비어 있는 쪽 — 풀 안의 그 사람 자리 */
+/** The side with no address — that person's slot inside the pool */
 function poolSide(e: any, side: 'from' | 'to'): string {
   const [who, wallet] = parties(e)[side === 'from' ? 0 : 1]!;
   return wallet ? `${who} (${wallet})` : who;
 }
 
 /**
- * 한 사건이 쓴 노트를 낱낱에 편다.
+ * Unfolds the notes one event spent.
  *
- * 풀은 노트를 통째로 쓰고 남는 몫을 돌려보내므로 11,000원 결제 한 번이 10,000·9,000
- * 두 노트를 쓰고 8,000을 거슬러 받는 식으로 적힌다. 표에는 사건 하나가 한 줄로 서고,
- * 그 셈이 어떻게 맞는지는 펼쳐야 보인다.
+ * The pool spends whole notes and returns the remainder, so a single 11,000원
+ * payment is recorded as spending notes of 10,000 and 9,000 and getting 8,000
+ * back. The table keeps one row per event; the arithmetic shows on expand.
  */
 function Notes({ k, of }: { k: string; of: any[] }) {
   if (!of.length) return null;
@@ -862,7 +929,7 @@ function Notes({ k, of }: { k: string; of: any[] }) {
   );
 }
 
-/** 표 위에 붙는 작은 세그먼트 필터 */
+/** Small segmented filter that sits above the table */
 function Seg({
   value,
   onChange,
@@ -888,7 +955,7 @@ function Seg({
   );
 }
 
-// ─── 비용 리포트 ───────────────────────────────────────────────────
+// ─── Cost report ───────────────────────────────────────────────────
 
 function Report() {
   const [merchants, setMerchants] = useState(500_000);
@@ -968,17 +1035,35 @@ function Report() {
       <div className="assume">
         <label>
           가맹점 수: {merchants.toLocaleString()}
-          <input type="range" min={100} max={1_000_000} step={100} value={merchants}
-            onChange={(e) => setMerchants(+e.target.value)} />
+          <input
+            type="range"
+            min={100}
+            max={1_000_000}
+            step={100}
+            value={merchants}
+            onChange={(e) => setMerchants(+e.target.value)}
+          />
         </label>
         <label>
           연간 정산일: {days}
-          <input type="range" min={12} max={365} value={days} onChange={(e) => setDays(+e.target.value)} />
+          <input
+            type="range"
+            min={12}
+            max={365}
+            value={days}
+            onChange={(e) => setDays(+e.target.value)}
+          />
         </label>
         <label>
           연간 충전 건수: {charges.toLocaleString()}
-          <input type="range" min={10000} max={10_000_000} step={10000} value={charges}
-            onChange={(e) => setCharges(+e.target.value)} />
+          <input
+            type="range"
+            min={10000}
+            max={10_000_000}
+            step={10000}
+            value={charges}
+            onChange={(e) => setCharges(+e.target.value)}
+          />
         </label>
         {d && (
           <div className="savings">
@@ -987,7 +1072,6 @@ function Report() {
           </div>
         )}
       </div>
-
     </section>
   );
 }

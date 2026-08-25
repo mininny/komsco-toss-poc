@@ -3,12 +3,12 @@ import { signInDemoAccount } from './api.ts';
 import { Ic } from './icons.tsx';
 
 /**
- * 데모 전체의 현관. 미리 발급된 계정으로 로그인해야 어떤 화면도 열리지 않는다.
- * 가입 화면은 없다 — 계정은 운영자가 CLI로만 만든다
+ * Front door to the whole demo: no screen opens without a pre-issued account.
+ * There is no sign-up — accounts are created only via CLI
  * (apps/api/src/scripts/users.ts).
  *
- * 실제 판정은 서버가 한다(apps/api/src/lib/gate.ts). 여기서 하는 일은 자격을 받아
- * 토큰으로 바꾸는 것뿐이라, 화면 코드를 고쳐도 문이 열리지 않는다.
+ * The server decides (apps/api/src/lib/gate.ts); this only trades credentials
+ * for a token, so patching the UI cannot open the door.
  */
 
 export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => void }) {
@@ -42,9 +42,7 @@ export function DemoGate({ onUnlocked }: { onUnlocked: (username: string) => voi
         </div>
 
         <h2>로그인</h2>
-        <p className="gate__lead">
-          전달받은 아이디와 비밀번호로 로그인하십시오.
-        </p>
+        <p className="gate__lead">전달받은 아이디와 비밀번호로 로그인하십시오.</p>
 
         <label className="p-label" htmlFor="gate-username" style={{ marginTop: 22 }}>
           아이디

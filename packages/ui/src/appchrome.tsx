@@ -2,28 +2,29 @@ import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import { Ic, type IconName } from './icons.tsx';
 
 /**
- * 실제 chak 앱의 셸.
+ * Shell of the real chak app.
  *
- * 참조 화면(ref-images/)의 구조를 그대로 옮겼다 — 흰 브랜드 헤더, 회색 본문 위의
- * 상품권 카드, 그 아래 흰 시트에 놓인 8칸 퀵메뉴, 가운데가 솟은 5칸 하단 탭바.
+ * Structure copied from the reference screens (ref-images/) — white brand header,
+ * voucher card on a grey body, 8-tile quick menu on a white sheet below, and a
+ * 5-slot bottom tab bar with a raised centre button.
  *
- * ── 누를 수 없는 버튼
+ * ── Unpressable buttons
  *
- * 이 PoC가 구현하지 않는 기능(선물하기·현금영수증·제휴몰 …)도 실제 앱에는 있다.
- * 화면에서 지우면 실제 앱과 달라 보이므로 **자리도 모양도 그대로 두고 반응만
- * 하지 않게** 한다 — 흐리게 칠하거나 '준비 중' 같은 표시를 붙이지 않는다.
- * 실제 앱을 그대로 옮긴 화면이 목적이지, 구현 범위를 화면에 적는 것이 목적이
- * 아니기 때문이다.
+ * The real app has features this PoC does not implement (gifting, cash receipts,
+ * partner malls …). Removing them would make the screen differ from the real app,
+ * so they keep **their exact place and look and simply do not react** — no dimming,
+ * no "coming soon" markers. The goal is a faithful copy of the app, not a status
+ * board of what is implemented.
  *
- * 이 파일의 버튼들은 `onClick`이 없으면 스스로 `disabled`가 되므로, 화면 코드에서
- * 핸들러를 붙이지 않는 것만으로 그 상태가 된다.
+ * Buttons in this file become `disabled` on their own when `onClick` is absent,
+ * so screen code gets that state just by not passing a handler.
  */
 
 const off = (fn?: () => void) => ({ onClick: fn, disabled: !fn });
 
-// ═══ 헤더 · 내비 ════════════════════════════════════════════════════
+// ═══ Header · nav ═══════════════════════════════════════════════════
 
-/** 홈 탭의 브랜드 헤더 — chak 워드마크 + 오른쪽 아이콘 */
+/** Brand header on the home tab — chak wordmark plus right-hand icons */
 export function AppHeader({ lead, children }: { lead?: ReactNode; children?: ReactNode }) {
   return (
     <header className="chead">
@@ -39,7 +40,7 @@ export function AppHeader({ lead, children }: { lead?: ReactNode; children?: Rea
   );
 }
 
-/** 헤더 아이콘 버튼 — onClick이 없으면 눌리지 않는다 */
+/** Header icon button — unpressable without onClick */
 export function HeadIcon({
   n,
   label,
@@ -49,7 +50,7 @@ export function HeadIcon({
   n: IconName;
   label: string;
   onClick?: () => void;
-  /** 읽지 않은 알림 표시 */
+  /** Unread-notification marker */
   dot?: boolean;
 }) {
   return (
@@ -59,7 +60,7 @@ export function HeadIcon({
   );
 }
 
-/** 하위 화면의 내비바 — 뒤로 · 가운데 제목 · 오른쪽 아이콘(홈 등) */
+/** Sub-screen nav bar — back · centred title · right icon (home etc.) */
 export function NavBar({
   title,
   onBack,
@@ -70,12 +71,12 @@ export function NavBar({
 }: {
   title: string;
   onBack?: () => void;
-  /** 오른쪽 홈 버튼. 넘기지 않으면 그리지 않는다 */
+  /** Right-hand home button. Not rendered when omitted */
   onHome?: () => void;
-  /** 홈 대신 다른 아이콘을 둘 때 (마이페이지의 톱니바퀴 등) */
+  /** A different icon in place of home (e.g. the gear on My Page) */
   rightIcon?: IconName;
   rightLabel?: string;
-  /** 아이콘만 두고 동작은 없을 때 — 버튼은 그리되 누를 수 없다 */
+  /** Icon with no action — the button is drawn but cannot be pressed */
   onRight?: () => void;
 }) {
   const hasRight = !!onHome || rightIcon !== 'home' || !!onRight;
@@ -100,13 +101,13 @@ export function NavBar({
   );
 }
 
-// ═══ 하단 탭바 ══════════════════════════════════════════════════════
+// ═══ Bottom tab bar ═════════════════════════════════════════════════
 
 export interface TabDef {
   id: string;
   label: string;
   icon: IconName;
-  /** 가운데 솟은 버튼 (QR 결제) */
+  /** Raised centre button (QR payment) */
   center?: boolean;
   badge?: number;
 }
@@ -144,14 +145,14 @@ export function TabBar({
   );
 }
 
-// ═══ 홈 ════════════════════════════════════════════════════════════
+// ═══ Home ═══════════════════════════════════════════════════════════
 
-/** 회색 본문 아래에 깔리는 흰 시트 — 퀵메뉴가 사는 곳 */
+/** White sheet under the grey body — home of the quick menu */
 export const Sheet = ({ children }: { children: ReactNode }) => (
   <div className="sheet">{children}</div>
 );
 
-/** 보유금액 줄 */
+/** Balance row */
 export function BalanceRow({
   label,
   children,
@@ -178,11 +179,11 @@ export function BalanceRow({
 }
 
 /**
- * 상품권 카드.
+ * Voucher card.
  *
- * 실제 앱은 지자체가 준 이미지(성남사랑상품권)를 띄운다. 여기서는 그 자리를
- * 같은 비율·같은 배치의 CSS 카드로 채운다 — 남의 지자체 아트워크를 복제하지
- * 않으면서 화면 구조는 같게 남는다.
+ * The real app shows an image supplied by the municipality (성남사랑상품권). This
+ * fills that slot with a CSS card of the same ratio and layout — the screen
+ * structure matches without copying someone else's municipal artwork.
  */
 export function VoucherCard({
   name,
@@ -194,9 +195,9 @@ export function VoucherCard({
 }: {
   name: string;
   lead: ReactNode;
-  /** 카드 아래 띠에 적히는 안내 */
+  /** Text on the strip at the bottom of the card */
   hint?: ReactNode;
-  /** 띠 왼쪽의 작은 알약 */
+  /** Small pill at the left of the strip */
   badge?: string;
   tone?: 'voucher' | 'merchant';
   onClick?: () => void;
@@ -225,20 +226,20 @@ export function VoucherCard({
   );
 }
 
-/** 목록·헤더에 들어가는 손톱 크기 카드 */
+/** Thumbnail-size card for lists and headers */
 export const VoucherThumb = ({ tone = 'voucher' }: { tone?: 'voucher' | 'merchant' }) => (
   <span className={`vthumb ${tone}`} aria-hidden>
     ₩
   </span>
 );
 
-// ═══ 퀵메뉴 ═════════════════════════════════════════════════════════
+// ═══ Quick menu ═════════════════════════════════════════════════════
 
 export const TileGrid = ({ children }: { children: ReactNode }) => (
   <div className="qgrid">{children}</div>
 );
 
-/** 퀵메뉴 한 칸 — onClick이 없으면 흐리게 그려지고 눌리지 않는다 */
+/** One quick-menu tile — unpressable without onClick */
 export function Tile({
   icon,
   label,
@@ -259,17 +260,17 @@ export function Tile({
   );
 }
 
-// ═══ 묶음 목록 ══════════════════════════════════════════════════════
+// ═══ Grouped lists ══════════════════════════════════════════════════
 
 export const MenuGroup = ({ children }: { children: ReactNode }) => (
   <div className="mgroup">{children}</div>
 );
 
 /**
- * 목록 한 줄.
+ * One list row.
  *
- * 구현하지 않은 기능은 `onClick`을 주지 않는다 — 생김새(셰브런까지)는 그대로고
- * 누르는 반응만 없다.
+ * Unimplemented features simply get no `onClick` — the look (chevron included)
+ * stays identical, only the tap response is gone.
  */
 export function MenuRow({
   icon,
@@ -280,7 +281,7 @@ export function MenuRow({
 }: {
   icon?: IconName;
   label: string;
-  /** 오른쪽 보조 문구 (실제 앱의 "연결된 카드가 없습니다." 자리) */
+  /** Right-hand sub text (where the real app puts "연결된 카드가 없습니다.") */
   note?: ReactNode;
   noteTone?: 'warn' | 'plain';
   onClick?: () => void;
@@ -295,7 +296,7 @@ export function MenuRow({
   );
 }
 
-/** 전체메뉴 맨 아래의 3칸 버튼 줄 (로그아웃 · 공지사항 · 고객센터) */
+/** Three-up button row at the bottom of the full menu (logout · notices · support) */
 export function TriRow({ items }: { items: { label: string; onClick?: () => void }[] }) {
   return (
     <div className="trirow">
@@ -308,12 +309,12 @@ export function TriRow({ items }: { items: { label: string; onClick?: () => void
   );
 }
 
-// ═══ 탭 · 목록 보조 ═════════════════════════════════════════════════
+// ═══ Tabs · list helpers ════════════════════════════════════════════
 
 export interface UTabDef {
   id: string;
   label: string;
-  /** 구현하지 않은 탭 — 자리는 남기고 누를 수 없게 둔다 */
+  /** Unimplemented tab — keeps its slot but cannot be pressed */
   off?: boolean;
 }
 
@@ -326,7 +327,7 @@ export function UTabs({
   tabs: UTabDef[];
   value: string;
   onChange: (id: string) => void;
-  /** 탭이 적을 때 폭을 고르게 나눈다 */
+  /** Split width evenly when there are few tabs */
   fill?: boolean;
 }) {
   return (
@@ -347,7 +348,7 @@ export function UTabs({
   );
 }
 
-/** 월 이동 — 이용내역의 '2026년 8월' 줄 */
+/** Month stepper — the '2026년 8월' row in transaction history */
 export function MonthNav({
   value,
   onChange,
@@ -356,7 +357,7 @@ export function MonthNav({
   /** YYYY-MM */
   value: string;
   onChange: (v: string) => void;
-  /** 이 달 뒤로는 가지 않는다 (기본: 이번 달) */
+  /** Never advance past this month (default: current month) */
   max?: string;
 }) {
   const [y, m] = value.split('-').map(Number) as [number, number];
@@ -391,7 +392,7 @@ export const monthOf = (d: Date | string | number) => {
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`;
 };
 
-/** 비어 있는 목록 — 실제 앱과 같은 큰 아이콘 + 한 줄 */
+/** Empty list — big icon plus one line, as in the real app */
 export const Empty = ({ icon = 'cardCharge', text }: { icon?: IconName; text: string }) => (
   <div className="empty">
     <Ic n={icon} className="ic" />
@@ -399,7 +400,7 @@ export const Empty = ({ icon = 'cardCharge', text }: { icon?: IconName; text: st
   </div>
 );
 
-/** 화면 맨 위의 안내 띠 (충전 화면의 계좌 안내 자리) */
+/** Alert strip at the top of a screen (where the top-up screen shows account info) */
 export function AlertBar({
   tone = 'info',
   icon = 'info',
@@ -426,7 +427,7 @@ export function AlertBar({
   );
 }
 
-/** 라벨 – 값 한 줄 (충전 화면의 '당월 충전금액' 자리) */
+/** Label–value row (the '당월 충전금액' slot on the top-up screen) */
 export const KRow = ({ k, children }: { k: ReactNode; children: ReactNode }) => (
   <div className="krow">
     <span className="k">{k}</span>
@@ -434,7 +435,7 @@ export const KRow = ({ k, children }: { k: ReactNode; children: ReactNode }) => 
   </div>
 );
 
-/** 파란 제목이 붙은 안내 카드 */
+/** Note card with a blue heading */
 export const NoteCard = ({
   title,
   children,
@@ -450,22 +451,24 @@ export const NoteCard = ({
   </div>
 );
 
-/** 마이페이지 인사 띠 */
+/** Greeting strip on My Page */
 export const Hello = ({ name }: { name: string }) => (
   <div className="hello">
     <b>{name}</b> 님, 안녕하십니까.
   </div>
 );
 
-/** 회색 구분 띠 — 실제 앱이 섹션을 나누는 방식 */
-export const Band = ({ style }: { style?: CSSProperties }) => <div className="band" style={style} />;
+/** Grey divider strip — how the real app separates sections */
+export const Band = ({ style }: { style?: CSSProperties }) => (
+  <div className="band" style={style} />
+);
 
-// ═══ 조회기간 ═══════════════════════════════════════════════════════
+// ═══ Date range ═════════════════════════════════════════════════════
 
 /**
- * chak 가맹점 모드는 '오늘·일주일·1개월' 세 칸으로 화면 전체를 자른다
- * (매뉴얼 p.73). 홈의 매출·출금 카드도, 매출내역의 요약도 같은 기간을 본다 —
- * 화면마다 기준이 다르면 두 숫자가 안 맞는 것처럼 읽히기 때문이다.
+ * chak merchant mode slices every screen by the same three periods — 오늘 ·
+ * 일주일 · 1개월 (manual p.73). The home sales/withdrawal cards and the sales
+ * summary share one range: differing ranges make the two numbers look wrong.
  */
 export type PeriodId = 'today' | 'week' | 'month';
 
@@ -480,7 +483,7 @@ export interface Range {
   to: Date;
 }
 
-/** 조회기간 → [from, to]. 끝은 언제나 '지금'이다 */
+/** Period → [from, to]. The end is always "now" */
 export function periodRange(id: PeriodId, now: Date = new Date()): Range {
   const from = new Date(now);
   if (id === 'today') from.setHours(0, 0, 0, 0);
@@ -491,7 +494,7 @@ export function periodRange(id: PeriodId, now: Date = new Date()): Range {
 
 export const inRange = (d: Date | string | number, r: Range) => +new Date(d) >= +r.from;
 
-/** 2026.08.19 — 매뉴얼의 기간 표기 */
+/** 2026.08.19 — the manual's date format */
 export const ymdDot = (d: Date | string | number) => {
   const t = new Date(d);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -499,10 +502,10 @@ export const ymdDot = (d: Date | string | number) => {
 };
 
 /**
- * 조회기간 줄 — 📅 시작 ~ 끝 · [일주일 ⌄]
+ * Date-range row — 📅 start ~ end · [일주일 ⌄]
  *
- * 고르는 칸은 진짜 `<select>`를 투명하게 덮어 둔다. 직접 만든 드롭다운보다
- * 휴대폰에서 낫다 — OS가 주는 휠 피커가 그대로 뜨고 접근성도 공짜다.
+ * The picker is a real `<select>` laid transparently on top. Better than a custom
+ * dropdown on a phone: the OS wheel picker appears and accessibility is free.
  */
 export function PeriodBar({
   value,
@@ -511,7 +514,7 @@ export function PeriodBar({
 }: {
   value: PeriodId;
   onChange: (v: PeriodId) => void;
-  /** 스크롤 밖에 고정할 때 (하위 화면의 탭 아래) — 흰 띠가 붙는다 */
+  /** Pinned outside the scroll area (under a sub-screen's tabs) — adds a white strip */
   bar?: boolean;
 }) {
   const { from, to } = periodRange(value);
@@ -540,11 +543,11 @@ export function PeriodBar({
   );
 }
 
-// ═══ 요약 카드 · 요약 줄 ════════════════════════════════════════════
+// ═══ Summary cards · summary rows ═══════════════════════════════════
 
 /**
- * 가맹점 홈의 큰 카드 — 아이콘·제목·'내역보기 ›' / 큰 금액 / 건수 칩 두 개.
- * (매뉴얼 p.73의 '총 매출 금액'·'총 정산 금액' 카드)
+ * Big card on the merchant home — icon, title, '내역보기 ›' / large amount / two
+ * count chips. (The '총 매출 금액' and '총 정산 금액' cards, manual p.73)
  */
 export function StatCard({
   icon,
@@ -556,7 +559,7 @@ export function StatCard({
 }: {
   icon: IconName;
   label: string;
-  /** 오른쪽 위 링크 문구 — 없으면 그리지 않는다 */
+  /** Top-right link text — not rendered when absent */
   more?: string;
   onMore?: () => void;
   amount: ReactNode;
@@ -590,8 +593,8 @@ export function StatCard({
 }
 
 /**
- * 요약 한 줄 — 왼쪽 이름(+코드), 오른쪽에 건수와 금액을 두 줄로 세운다.
- * (매뉴얼 p.78의 결제매체별 매출 줄)
+ * Summary row — name (+ code) on the left, count over amount on the right.
+ * (The sales-by-payment-method row, manual p.78)
  */
 export function SumRow({
   title,
@@ -605,7 +608,7 @@ export function SumRow({
   sub?: ReactNode;
   count: ReactNode;
   amount: ReactNode;
-  /** 목록 맨 위의 기간 총계 — 테두리를 둘러 도드라지게 한다 */
+  /** Period total at the top of the list — bordered so it stands out */
   head?: boolean;
   onClick?: () => void;
 }) {
@@ -632,13 +635,14 @@ export function SumRow({
   );
 }
 
-// ═══ 바텀 시트 ══════════════════════════════════════════════════════
+// ═══ Bottom sheet ═══════════════════════════════════════════════════
 
 /**
- * 아래에서 올라오는 시트 — 결제상세(영수증)와 메뉴편집이 쓴다.
+ * Sheet that rises from the bottom — used by payment detail (receipt) and menu
+ * editing.
  *
- * chak은 상세를 새 화면으로 밀지 않고 시트로 덮는다(매뉴얼 p.79·p.81).
- * 뒤 목록이 그대로 보여서 '어느 줄을 열었는지'를 잃지 않는다.
+ * chak covers with a sheet instead of pushing a new screen (manual p.79, p.81):
+ * the list stays visible behind it, so you never lose which row you opened.
  */
 export function BottomSheet({
   title,
@@ -649,10 +653,10 @@ export function BottomSheet({
   title: string;
   onClose: () => void;
   children: ReactNode;
-  /** 시트 아래 고정 버튼 줄 */
+  /** Fixed button row at the bottom of the sheet */
   foot?: ReactNode;
 }) {
-  // 데스크톱에서 시연할 때 Esc가 먹지 않으면 시트가 갇힌 것처럼 보인다
+  // In a desktop demo, a sheet that ignores Esc feels stuck
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -661,8 +665,8 @@ export function BottomSheet({
 
   return (
     <div className="bsheet" role="dialog" aria-modal="true" aria-label={title}>
-      {/* 바깥을 눌러도 닫힌다. 닫는 '버튼'은 X 하나뿐이어야 한다 — 같은 이름의
-          버튼이 둘이면 읽어 주는 쪽이 어느 것을 말하는지 알 수 없다 */}
+      {/* Tapping outside also closes. The only close *button* is the X — two
+          buttons with the same name leave a screen reader unable to tell them apart */}
       <div className="bs-scrim" aria-hidden="true" onClick={onClose} />
       <div className="bs-panel">
         <div className="bs-head">

@@ -3,18 +3,18 @@ import { Ic } from '@chak/ui';
 import { navigate } from '../App.tsx';
 
 /**
- * 나란히 보기 — 사용자·가맹점 화면을 한 화면에 놓고 시연한다.
+ * Side-by-side — user and merchant screens on one display for the demo.
  *
- * 결제는 두 사람이 주고받는 일이라 한쪽 화면만 보면 절반만 보인다. 여기서는
- * 가맹점이 QR을 띄우고 사용자가 찍는 순간, 두 화면이 동시에 바뀌는 것을 그대로
- * 보여 준다. 운영자 콘솔은 필요할 때만 아래로 펼친다 — 폭이 1200px이라 폰 두 대
- * 옆에 나란히 두면 어느 노트북에서도 잘린다.
+ * Payment is an exchange between two people, so one screen shows half of it.
+ * Here the merchant raises a QR, the user scans, and both screens change at
+ * once. The admin console unfolds below only on demand — at 1200px wide it
+ * would be cut off on any laptop if placed beside the two phones.
  *
- * 세 앱을 한 React 트리에 함께 렌더하지 않고 iframe으로 얹는 이유:
- * api()가 쓰는 activeRole이 모듈 전역이라(packages/ui/src/api.ts) 같은 문서 안에서
- * 두 앱이 동시에 살면 서로의 토큰으로 요청이 나간다. iframe은 문서마다 JS 컨텍스트가
- * 분리되므로 그 충돌이 원천적으로 없고, localStorage는 공유하므로 역할별로 저장된
- * 세션은 그대로 쓰인다. 세 앱의 코드는 한 줄도 고치지 않는다.
+ * iframes rather than one React tree: the activeRole api() reads is a module
+ * global (packages/ui/src/api.ts), so two apps alive in one document send
+ * requests with each other's tokens. Separate documents mean separate JS
+ * contexts and no such clash, while shared localStorage keeps the per-role
+ * stored sessions. Not one line of the three apps changes.
  */
 
 const FRAMES = [
@@ -33,8 +33,7 @@ export function Stage() {
         </div>
         <div className="stage-actions">
           <button className="mini-btn" onClick={() => navigate('/')}>
-            <Ic n="back" className="ic sm" />
-            앱 선택으로
+            <Ic n="back" className="ic sm" />앱 선택으로
           </button>
           <button
             className={`mini-btn ${showAdmin ? '' : 'primary'}`}
@@ -55,7 +54,7 @@ export function Stage() {
                   <b>{f.label}</b>
                   <span>{f.sub}</span>
                 </header>
-                {/* allow="camera": QR 스캔은 상위 문서의 권한을 물려받지 않는다 */}
+                {/* allow="camera": QR scanning does not inherit the parent document's permission */}
                 <iframe
                   title={`${f.label} 화면`}
                   src={`/${f.role}?embed=1`}

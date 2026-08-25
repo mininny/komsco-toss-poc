@@ -1,15 +1,15 @@
 export type Role = 'user' | 'merchant' | 'admin';
 
 /**
- * API 주소 결정 순서
+ * API base URL resolution order
  *
- *   1. window.__CHAK__.apiUrl   — 빌드 후에도 바꿀 수 있다 (public/config.js)
- *   2. VITE_API_URL             — 빌드 타임 주입
- *   3. 같은 오리진의 /api        — 기본값
+ *   1. window.__CHAK__.apiUrl   — changeable after build (public/config.js)
+ *   2. VITE_API_URL             — injected at build time
+ *   3. same-origin /api         — default
  *
- * 3번이 기본인 이유: 휴대폰에서 열면 localhost는 '휴대폰 자신'을 가리킨다.
- * 같은 오리진 뒤에서 리버스 프록시가 API를 넘겨주면 기기마다 설정할 것이 없다.
- * (개발 서버는 vite.config.ts의 프록시가, 시연은 scripts/serve.mjs가 담당한다.)
+ * 3 is the default because on a phone `localhost` means the phone itself.
+ * A same-origin reverse proxy means nothing to configure per device.
+ * (dev: vite.config.ts proxy; demo: scripts/serve.mjs.)
  */
 declare global {
   interface Window {
@@ -18,21 +18,21 @@ declare global {
 }
 
 /**
- * 이 오리진이 한 역할에 고정되어 있는지 (scripts/serve.mjs --split).
+ * Whether this origin is pinned to one role (scripts/serve.mjs --split).
  *
- * 고정되면 그 오리진은 그 앱 하나만 띄운다 — 역할 선택 화면도, 상단바의 역할
- * 전환도 없다. 시연자가 기기마다 다른 URL을 주고, 운영자 콘솔은 아예 다른
- * 포트(기본 localhost 전용)에 두기 위한 장치다. 값은 빌드가 아니라 서버가
- * /config.js로 주입하므로 같은 빌드를 세 오리진이 공유한다.
+ * A pinned origin serves only that app — no role picker, no role switch in the
+ * top bar. It lets each device get its own URL and keeps the admin console on a
+ * separate (localhost-only by default) port. The value is injected by the server
+ * via /config.js, not baked in, so all three origins share one build.
  */
 export const pinnedRole = (): Role | null =>
   (typeof window !== 'undefined' && window.__CHAK__?.role) || null;
 
 /**
- * 나란히 보기(/stage)의 iframe 안에서 실행 중인가.
+ * Whether we are running inside a side-by-side (/stage) iframe.
  *
- * 임베드된 앱은 '앱 선택으로' 같은 자기 자신을 벗어나는 조작을 감춘다 — 눌러 봐야
- * iframe 안에서만 이동해 프레임 안에 랜딩이 뜨는 이상한 상태가 된다.
+ * Embedded apps hide controls that navigate away from themselves — they would
+ * only move the iframe, leaving the landing page rendered inside the frame.
  */
 export const embedded = (): boolean =>
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('embed');
@@ -42,11 +42,11 @@ export const API_URL: string =
   (import.meta as any).env?.VITE_API_URL ||
   '/api';
 
-// ─── 역할별 세션 ────────────────────────────────────────────────────
+// ─── Per-role sessions ──────────────────────────────────────────────
 //
-// 3개 앱이 하나의 오리진으로 합쳐졌으므로 토큰 키를 역할별로 나눈다.
-// 그래야 한 브라우저에서 사용자·가맹점·운영자로 동시에 로그인한 채
-// 탭만 바꿔가며 시연할 수 있다.
+// The three apps share one origin, so token keys are split per role. That lets
+// one browser stay logged in as user, merchant and admin at once, demoing by
+// switching tabs.
 
 let activeRole: Role = 'user';
 
@@ -70,14 +70,14 @@ export function clearAuth() {
 export const getToken = () => localStorage.getItem(tokenKey(activeRole));
 export const getActorId = () => localStorage.getItem(actorKey(activeRole));
 
-// ─── 데모 게이트 ────────────────────────────────────────────────────
+// ─── Demo gate ──────────────────────────────────────────────────────
 //
-// 페르소나 세션과는 다른 층이다. 게이트 토큰은 데모 자체를 여는 열쇠이고, 모든
-// 요청에 x-chak-gate로 붙는다. 역할과 무관하므로 역할별로 나누지 않는다
-// (한 사람 = 한 계정).
+// A layer above persona sessions. The gate token unlocks the demo itself and
+// rides on every request as x-chak-gate. It is role-independent, so it is not
+// split per role (one person = one account).
 //
-// 서버가 401로 되돌리면 토큰을 지우고 이벤트를 쏜다. 화면(App.tsx)은 그 이벤트만
-// 듣고 로그인 화면으로 돌아간다 — 만료를 화면마다 따로 다루지 않는다.
+// On a 401 the token is dropped and an event fires; App.tsx listens for that one
+// event and returns to the login screen, so no screen handles expiry itself.
 
 const GATE_TOKEN_KEY = 'chak.gate.token';
 const GATE_USER_KEY = 'chak.gate.user';
@@ -87,7 +87,7 @@ export const GATE_EXPIRED_EVENT = 'chak:gate-expired';
 export const getGateToken = () => localStorage.getItem(GATE_TOKEN_KEY);
 export const getGateUser = () => localStorage.getItem(GATE_USER_KEY);
 
-/** 데모에서 완전히 나간다 — 게이트·역할 세션을 모두 버린다 */
+/** Leave the demo entirely — drops the gate and every role session */
 export function signOutDemo() {
   localStorage.removeItem(GATE_TOKEN_KEY);
   localStorage.removeItem(GATE_USER_KEY);
@@ -97,7 +97,7 @@ export function signOutDemo() {
   }
 }
 
-/** api()와 SSE(hooks.ts)가 같은 헤더를 쓰도록 한 곳에서 만든다 */
+/** One place, so api() and SSE (hooks.ts) send identical headers */
 export function authHeaders(): Record<string, string> {
   const token = getToken();
   const gate = getGateToken();
@@ -149,21 +149,7 @@ export async function api<T = any>(
   return (await request<T>(path, opts)).data;
 }
 
-/**
- * 목록 조회 — 본문은 배열, 전체 건수는 x-total-count 헤더에서 읽는다.
- *
- * 페이지네이션에는 전체 건수가 필요하지만 그렇다고 본문을 객체로 감싸면, 아직
- * 옛 번들을 들고 있는 브라우저가 배열을 기대하다 터진다(실제로 그렇게 콘솔이
- * 빈 화면이 됐다). 목록의 모양은 그대로 두고 부가 정보만 헤더로 받는다.
- */
-export async function apiList<T = any>(path: string): Promise<{ items: T[]; total: number }> {
-  const { data, res } = await request<T[]>(path);
-  const items = Array.isArray(data) ? data : [];
-  const header = res.headers.get('x-total-count');
-  return { items, total: header === null ? items.length : Number(header) };
-}
-
-// ─── 게이트 API ─────────────────────────────────────────────────────
+// ─── Gate API ───────────────────────────────────────────────────────
 
 interface GateResponse {
   token: string;
@@ -177,9 +163,9 @@ function keepGate(r: GateResponse): string {
 }
 
 /**
- * 데모 로그인. 가입 함수는 없다 — 계정은 운영자가 CLI로만 만든다
- * (apps/api/src/scripts/users.ts). 서버에도 가입 경로가 없으므로 여기만 지운
- * 것이 아니라 실제로 닫혀 있다.
+ * Demo sign-in. There is no sign-up function — accounts are created only via CLI
+ * (apps/api/src/scripts/users.ts). The server has no sign-up route either, so
+ * this is genuinely closed, not just hidden here.
  */
 export async function signInDemoAccount(username: string, password: string): Promise<string> {
   return keepGate(
@@ -188,11 +174,11 @@ export async function signInDemoAccount(username: string, password: string): Pro
 }
 
 /**
- * 저장된 게이트 토큰이 아직 유효한지 확인한다.
+ * Check whether the stored gate token is still valid.
  *
- * 만료·서명 불일치(JWT_SECRET 교체)면 서버가 401을 주고, api()가 토큰을 지운다.
- * 네트워크 오류와 만료를 구분해야 하므로 예외 코드를 보고 판단한다 — 백엔드가
- * 잠시 죽었다고 로그인 화면으로 튕기면 시연 중에 곤란하다.
+ * On expiry or signature mismatch (rotated JWT_SECRET) the server returns 401 and
+ * api() clears the token. The error code distinguishes that from a network
+ * failure — bouncing to login because the backend blipped ruins a demo.
  */
 export async function verifyGate(): Promise<string | null> {
   if (!getGateToken()) return null;
@@ -202,11 +188,11 @@ export async function verifyGate(): Promise<string | null> {
     return r.username;
   } catch (e) {
     if (e instanceof ApiError && e.code === 'AUTH_REQUIRED') return null;
-    return getGateUser(); // 백엔드 장애 — 토큰은 그대로 두고 화면을 열어 둔다
+    return getGateUser(); // backend down — keep the token and stay unlocked
   }
 }
 
-/** 모든 변경 API가 요구하는 멱등성 키 */
+/** Idempotency key required by every mutating API */
 export const idem = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
 export interface Persona {
@@ -232,42 +218,7 @@ export async function login(personaId: string) {
   return r.actor;
 }
 
-export interface Provisioning {
-  status: 'pending' | 'running' | 'completed' | 'failed';
-  step: string;
-  label: string | null;
-  done: number;
-  total: number;
-  error: string | null;
-  steps: { key: string; label: string }[];
-}
-
-/**
- * 계정 신규 생성.
- *
- * 서버는 지갑을 만들고 토큰을 먼저 준 뒤(202) 명부 등록·permit을 백그라운드로
- * 진행한다. 토큰은 즉시 저장하되, 화면은 provisioning이 completed가 될 때까지
- * 진행 상황을 보여 줘야 한다 — 준비가 끝나기 전에 충전하면 실패한다.
- */
-export async function createPersona(input: {
-  role: 'user' | 'merchant';
-  name: string;
-  businessCode?: number;
-}): Promise<{ persona: Persona; provisioning: Provisioning }> {
-  const r = await api<{
-    token: string;
-    actor: { actorId: string };
-    persona: Persona;
-    provisioning: Provisioning;
-  }>('/personas', { method: 'POST', body: input });
-  setAuth(r.token, r.actor.actorId);
-  return { persona: r.persona, provisioning: r.provisioning };
-}
-
-export const provisioningStatus = (actorId: string) =>
-  api<Provisioning>(`/personas/${actorId}/provisioning`);
-
-/** 이미 로그인된 세션 복원 — 새로고침·홈화면 실행 시 로그인 화면을 건너뛴다 */
+/** Restore an existing session — skips login on reload or home-screen launch */
 export async function restoreSession(): Promise<Persona | null> {
   if (!getToken()) return null;
   try {
