@@ -2,8 +2,11 @@
 /**
  * Move demo state to RDS.
  *
- *   node scripts/deploy-db.mjs --from-db=chak_devnet2     # copy local state (default)
+ *   node scripts/deploy-db.mjs --from-db=<name>           # copy local state (default mode)
  *   node scripts/deploy-db.mjs --fresh                    # seed personas into an empty DB
+ *
+ * The source database name varies per machine, so pass --from-db (or set
+ * PGDATABASE). It falls back to `chak`.
  *
  * Why copying is the default instead of reseeding:
  *

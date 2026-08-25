@@ -9,6 +9,7 @@
 | [`../README.md`](../README.md)                       | 실행·시연·배포. **여기서 시작한다**          |
 | [`implementation-spec.md`](implementation-spec.md)   | 구현 명세. 컨트랙트·데이터 모델·상태머신·API |
 | [`../contracts/README.md`](../contracts/README.md)   | 온체인 부분만 따로                           |
+| [`spec-standards.md`](spec-standards.md)             | **규격 정의서** — ERC-20·EIP·QR·암호 규격    |
 | [`devnet-pb-deployment.md`](devnet-pb-deployment.md) | 배포 기록 — 주소·허용 목록·PB 엔드포인트     |
 | [`devnet-setup.md`](devnet-setup.md)                 | 로컬 체인 접속 정보 메모                     |
 

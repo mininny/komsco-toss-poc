@@ -110,18 +110,29 @@ export const config = {
     clientId: opt('PB_CLIENT_ID'),
     clientSecret: opt('PB_CLIENT_SECRET'),
     allowPlaintext: bool('PB_ALLOW_PLAINTEXT', false),
+    /** Ceiling the PB SDK applies to one HTTP call. Not a wait budget. */
     timeoutMs: num('PB_TIMEOUT_MS', 180_000),
+    /**
+     * Longest a request-path call waits for a PB operation to reach its target
+     * state (payment preconfirm, redemption unshield).
+     *
+     * This must stay below REQUEST_TIMEOUT_MS. It used to borrow PB_TIMEOUT_MS,
+     * which meant the wait could run to 180s inside a request the server now
+     * closes at 45s — the wait could never finish, and the client saw a dropped
+     * connection instead of an answer. The check below enforces the ordering.
+     *
+     * Exceeding it means "not yet", not failure: the operation is persisted and
+     * converges under the same key, so the caller returns PROCESSING.
+     */
+    settleWaitMs: num('PB_SETTLE_WAIT_MS', 25_000),
     /**
      * Longest a status watch waits on one operation.
      *
      * A PB operation stuck in pending never fires the watch callback again. Without
      * a bound, that promise never settled and the recovery sweep slot holding the
      * payment stayed locked for the life of the process.
-     *
-     * Timing out here means "not yet", not failure — the caller returns PROCESSING
-     * and the sweep picks the same operation back up.
      */
-    watchTimeoutMs: num('PB_WATCH_TIMEOUT_MS', 60_000),
+    watchTimeoutMs: num('PB_WATCH_TIMEOUT_MS', 25_000),
     /** Consecutive status-read failures before giving up — prevents infinite retries */
     watchMaxErrors: num('PB_WATCH_MAX_ERRORS', 30),
   },
@@ -133,6 +144,29 @@ export const config = {
     firmBankingFeeKrw: Number(process.env.REPORT_FIRMBANKING_FEE_KRW ?? '350'),
   },
 } as const;
+
+/**
+ * A wait that outlives the request holding it is never useful.
+ *
+ * Both PB waits below run inside request handlers (POST /payments waits for
+ * preconfirm, POST /redemptions for the unshield). If either is allowed to
+ * exceed the server's own request ceiling, it can only ever end as a dropped
+ * connection — the client loses the answer even though the operation succeeded.
+ *
+ * Fail at boot rather than let a deployment discover this under load.
+ */
+{
+  const inRequestWait = Math.max(
+    config.privacyBoost.settleWaitMs,
+    config.privacyBoost.watchTimeoutMs,
+  );
+  if (inRequestWait >= config.app.requestTimeoutMs) {
+    throw new Error(
+      `PB_SETTLE_WAIT_MS/PB_WATCH_TIMEOUT_MS (${inRequestWait}ms) must be below ` +
+        `REQUEST_TIMEOUT_MS (${config.app.requestTimeoutMs}ms)`,
+    );
+  }
+}
 
 /** Demo persona names (spec §2.5) */
 export const USER_NAMES = ['김민수', '이서연', '박지훈', '최유진', '정하나'];

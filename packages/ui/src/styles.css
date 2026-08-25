@@ -199,7 +199,7 @@ body.in-app { background: var(--p-bg); }
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   chak app shell (ref-images/)
+   chak app shell (mirrors the real app; reference captures are untracked)
 
    Structure of the real app: white brand header → grey body (balance, voucher
    card) → 8-tile quick menu on a white sheet → 5-slot bottom tab bar with a

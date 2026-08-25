@@ -725,7 +725,7 @@ export class PbPrivacyPort implements PrivacyPort {
   }
 
   private async waitForConservation(operationKey: string): Promise<void> {
-    const deadline = Date.now() + requiredPbConfig().timeoutMs;
+    const deadline = Date.now() + requiredPbConfig().settleWaitMs;
     while (Date.now() < deadline) {
       const [holdings, shielded] = await Promise.all([this.poolHoldings(), this.totalShielded()]);
       if (holdings === shielded) {
