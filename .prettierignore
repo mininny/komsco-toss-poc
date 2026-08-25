@@ -1,0 +1,21 @@
+# 서드파티 · 산출물
+node_modules/
+dist/
+contracts/lib/
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+apps/web/test-results/
+pnpm-lock.yaml
+
+# 손으로 정렬해 둔 파일 — 자동 포맷이 오히려 읽기 어렵게 만든다.
+#
+# styles.css는 한 줄에 여러 선언을 묶어 규칙 하나를 한눈에 보게 쓰여 있고,
+# schema.sql은 컬럼을 세로로 맞춰 두었다. 둘 다 의도된 배치다.
+packages/ui/src/styles.css
+apps/api/src/db/schema.sql
+
+# 컨트랙트는 forge fmt가 맡는다 (foundry.toml)
+contracts/src/
+contracts/script/
+contracts/test/

@@ -1,0 +1,96 @@
+# 변경마다 도는 검증.
+#
+# 여기서 도는 것은 DB도 체인도 없이 확인할 수 있는 것들뿐이다. 전체 플로우
+# 검증(pnpm e2e)과 정책 검증(pnpm contracts:verify-policy)은 살아 있는 데브넷과
+# 시드된 DB를 요구하므로 사람이 시연 환경에서 돌린다 — README의 '검증' 절 참고.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 같은 브랜치에 새 커밋이 올라오면 앞선 실행은 접는다
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typescript:
+    name: 타입 검사 · 단위 테스트 · 빌드
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: 타입 검사
+        run: pnpm typecheck
+
+      - name: 단위 테스트
+        run: pnpm test
+
+      - name: 웹 빌드
+        run: pnpm --filter @chak/web build
+
+      - name: 포맷 확인
+        run: pnpm format:check
+
+  web:
+    name: 화면 테스트
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # 이 스펙은 API 호출을 전부 가로채므로 DB도 체인도 필요 없다.
+      # CI에는 최신 WebKit이 있어 실제 사파리 프로젝트까지 함께 돈다.
+      - name: 브라우저 설치
+        run: pnpm --filter @chak/web exec playwright install --with-deps chromium webkit
+
+      - name: Playwright
+        run: pnpm test:e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: apps/web/test-results/
+          retention-days: 7
+
+  contracts:
+    name: 컨트랙트
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: 포맷 확인
+        run: forge fmt --check
+        working-directory: contracts
+
+      - name: 빌드
+        run: forge build --sizes
+        working-directory: contracts
+
+      - name: 테스트
+        run: forge test -vv
+        working-directory: contracts

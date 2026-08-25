@@ -1,4 +1,4 @@
-# 비밀이 이미지에 굳는 것을 막는다 — 설정은 런타임 환경변수로만 들어온다
+# Keep secrets out of the image — config arrives only as runtime env vars.
 .env
 .env.*
 
@@ -7,7 +7,7 @@ node_modules
 dist
 **/dist
 
-# API 컨테이너에 필요 없는 것
+# Not needed by the API container
 apps/web
 packages/ui
 contracts

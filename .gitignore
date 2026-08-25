@@ -2,26 +2,33 @@ node_modules/
 dist/
 .DS_Store
 
-# 개인키가 들어 있다 — 절대 커밋하지 않는다
+# Contains private keys — never commit.
 .env
 .env.*
 !.env.example
 
-# Foundry 산출물
+# Foundry build output
 contracts/out/
 contracts/cache/
 contracts/broadcast/
 
-# 로컬 체인 (scripts/local-chain.mjs)
+# Local chain (scripts/local-chain.mjs)
 .anvil.pid
 .anvil.log
 
-# 로그
+# Logs
 *.log
 
 # Playwright artifacts
 apps/web/test-results/
 apps/web/playwright-report/
 
-# RDS 루트 CA (공개 번들, 필요 시 자동 다운로드)
+# RDS root CA (public bundle, downloaded on demand)
 .rds-ca.pem
+
+# Internal material — kept in the working tree, excluded from deliverables.
+#
+# The meeting notes are not an external document, and ref-images are reference
+# screenshots of a live service whose rights differ from this repository's.
+docs/지역화폐_스테이블코인_PoC_회의록.docx
+ref-images/
