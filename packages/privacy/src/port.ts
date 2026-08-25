@@ -1,20 +1,21 @@
 import type { Address } from '@chak/shared';
 
 /**
- * Privacy Boost 통합 경계 (spec §7.2, D8).
+ * Privacy Boost integration boundary (spec §7.2, D8).
  *
  * ┌───────────────────────────────────────────────────────────────────┐
- * │  이 인터페이스 밖으로 PB 구현 세부사항이 새어나가면 안 된다.        │
- * │  실제 PB 서버를 붙일 때 바뀌는 것은 어댑터 구현 하나뿐이고,         │
- * │  도메인 서비스·라우트·프론트는 전혀 손대지 않는다.                  │
+ * │  PB implementation details must not leak past this interface.     │
+ * │  Attaching a real PB server changes only the adapter; domain      │
+ * │  services, routes, and the frontend are untouched.                │
  * └───────────────────────────────────────────────────────────────────┘
  *
- * 접점 5곳:
- *   shield   (예치)      충전 2단계               — 입금 사실·금액 공개
- *   send     (은닉 전송)  결제 / 정산 전 취소(S1)  — 완전 은닉
- *   unshield (인출)      정산 1단계 / S2 취소 준비 — 출금 사실·금액 공개, LCT 훅 통과
- *   balanceOf/history                             — 소유자·감사자만
- *   audit                감사 뷰                  — 등록된 감사자에게만
+ * Five touchpoints:
+ *   shield    (deposit)   charge step 2       — deposit fact and amount public
+ *   send      (shielded)  payment / S1 cancel — fully hidden
+ *   unshield  (withdraw)  settlement step 1, S2 cancel prep
+ *                                             — withdrawal fact and amount public, clears the LCT hook
+ *   balanceOf / history                       — owner and auditor only
+ *   audit                 audit view          — registered auditors only
  */
 
 export type PbRef = string;
@@ -26,14 +27,15 @@ export interface PbEntry {
   to: Address | null;
   amount: bigint;
   at: Date;
-  /** 결제/취소 등 도메인 엔티티 역참조 (감사 뷰에서 사용) */
+  /** Back-reference to a domain entity such as a payment or cancel (used by the audit view) */
   memo?: Record<string, string> | null;
   /**
-   * 이 기록을 어느 계정의 장부에서 읽었는지.
+   * Whose ledger this record was read from.
    *
-   * PB 감사 응답은 계정별 시야다. 같은 전송이라도 보낸 쪽 장부에는 쓴 노트가
-   * 여러 줄로, 받는 쪽 장부에는 실제로 오간 금액이 한 줄로 적힌다. 어느 쪽에서
-   * 읽은 것인지 모르면 그 둘을 가릴 수 없다 (도메인의 auditFold가 쓴다).
+   * A PB audit response is a per-account view. One transfer shows up in the
+   * sender's ledger as several spent-note rows and in the recipient's as a
+   * single row for the amount actually moved; without the side, the two cannot
+   * be told apart (the domain's auditFold relies on this).
    */
   viewer?: Address | null;
 }
@@ -47,13 +49,13 @@ export interface PbWatchHandle {
 export interface PrivacyPort {
   readonly kind: 'mock' | 'pb';
 
-  /** 풀 계정 생성. 풀 키는 지자체지갑 EOA 키에서 파생되므로 별도 관리 불필요. */
+  /** Create the pool account. The pool key derives from the gov wallet EOA key, so it needs no separate handling. */
   registerAccount(govWallet: Address): Promise<void>;
 
-  /** 예치 — 공개 트랜잭션 */
+  /** Deposit — public transaction */
   shield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
 
-  /** 은닉 전송 — 외부 관찰자에게 보이지 않는다 */
+  /** Shielded transfer — invisible to outside observers */
   send(
     from: Address,
     to: Address,
@@ -62,30 +64,30 @@ export interface PrivacyPort {
     operationId?: string,
   ): Promise<PbRef>;
 
-  /** 인출 — 공개 트랜잭션, LCT 전송 훅을 통과해야 한다 */
+  /** Withdrawal — public transaction; must clear the LCT transfer hook */
   unshield(owner: Address, amount: bigint, operationId: string): Promise<PbRef>;
 
-  /** 은닉 잔액 */
+  /** Shielded balance */
   balanceOf(owner: Address): Promise<bigint>;
 
   history(owner: Address, limit?: number): Promise<PbEntry[]>;
 
   /**
-   * preconfirmed → completed 두 단계를 콜백으로 전달한다.
-   * 승인(preconfirmed)은 1초 미만, 확정(completed)은 3~4초가 목표다.
+   * Delivers both stages, preconfirmed → completed, through the callback.
+   * Targets: preconfirmed under 1s, completed in 3-4s.
    */
   watch(ref: PbRef, cb: (status: PbStatus, detail?: unknown) => void): PbWatchHandle;
 
-  /** 감사 뷰 — 등록된 감사자만. 모든 열람이 기록된다. */
+  /** Audit view — registered auditors only. Every read is logged. */
   auditDecrypt(
     auditor: Address,
     target: Address | null,
     range?: { from?: Date; to?: Date },
   ): Promise<PbEntry[]>;
 
-  /** I3 대조용: 풀이 실제로 보유한 LCT 총량 */
+  /** For the I3 check: total LCT the pool actually holds */
   poolHoldings(): Promise<bigint>;
 
-  /** I3 대조용: 은닉 잔액의 합 */
+  /** For the I3 check: sum of shielded balances */
   totalShielded(): Promise<bigint>;
 }

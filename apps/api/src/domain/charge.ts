@@ -12,12 +12,12 @@ import { logger } from '../lib/logger.ts';
 import { crashPoint } from '../lib/chaos.ts';
 
 /**
- * 충전 (spec §4.1, §10.2)
+ * Charge (spec §4.1, §10.2)
  *
  *   created → chain_submitted → chain_confirmed → shield_submitted → completed
  *
- * 1) ChakExchange.charge — 개인지갑 90% + 할인예산 10% → 100% LCT 발행
- * 2) 발행된 LCT를 프라이버시 풀에 예치(shield)
+ * 1) ChakExchange.charge — 90% personal wallet + 10% subsidy budget → 100% LCT minted
+ * 2) Shield the minted LCT into the privacy pool
  */
 export async function createCharge(actorId: string, gross: bigint, requestedId?: string) {
   if (requestedId) {
@@ -30,7 +30,6 @@ export async function createCharge(actorId: string, gross: bigint, requestedId?:
       return present((await q1<any>(`SELECT * FROM charges WHERE id=$1`, [existing.id]))!);
     }
   }
-  const actor = await loadActor(actorId);
   const { payerAmount, subsidyAmount } = splitCharge(gross, config.app.discountRateBps);
   const id = requestedId ?? crypto.randomUUID();
   const ref = keccak256(toHex(id));
@@ -43,11 +42,13 @@ export async function createCharge(actorId: string, gross: bigint, requestedId?:
   );
   const createdId = row!.id;
 
-  // 발행까지만 기다렸다가 응답한다. 이 시점에 이미 담보가 예치되고 LCT가
-  // 사용자 지자체 지갑에 들어와 있어 잔액(/me/balance = 은닉분 + 공개분)이
-  // 정확하다. 남은 은닉 예치는 같은 잔액을 풀 안으로 옮기는 일이라 사용자를
-  // 15초 넘게 스피너 앞에 세워 둘 이유가 없다.
-  await issueOnChain(createdId).catch((e) => logger.error({ err: e, id: createdId }, 'charge failed'));
+  // Respond once minting lands. Collateral is deposited and the LCT is in the
+  // user's gov wallet by then, so /me/balance (shielded + public) is already
+  // correct. The remaining shield just moves that balance into the pool — no
+  // reason to hold the user at a spinner for 15s.
+  await issueOnChain(createdId).catch((e) =>
+    logger.error({ err: e, id: createdId }, 'charge failed'),
+  );
 
   const out = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [createdId]);
   void shieldCharge(createdId).catch((e) =>
@@ -56,13 +57,13 @@ export async function createCharge(actorId: string, gross: bigint, requestedId?:
   return present(out!);
 }
 
-/** 단계별 재개 — 복구 스윕이 중단 지점부터 다시 부른다 (spec §8.5) */
+/** Step-wise resume — the recovery sweep re-enters from wherever it stopped (spec §8.5). */
 export async function resumeCharge(id: string): Promise<void> {
   await issueOnChain(id);
   await shieldCharge(id);
 }
 
-/** 1단계: 담보 예치 + LCT 발행 (created → chain_confirmed) */
+/** Step 1: deposit collateral and mint LCT (created → chain_confirmed). */
 async function issueOnChain(id: string): Promise<void> {
   let c = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [id]);
   if (!c || ['completed', 'failed'].includes(c.status)) return;
@@ -92,7 +93,7 @@ async function issueOnChain(id: string): Promise<void> {
       if (e instanceof ChainPending) return;
       const rev = e instanceof ChainRevert ? e : toChainRevert(e);
       if (isAlreadyProcessed(rev.errorName)) {
-        // 이미 온체인에 반영됨 — 성공으로 수렴
+        // Already applied on-chain — converge to success
         await transition('charges', id, 'chain_submitted', 'chain_confirmed');
       } else {
         await fail('charges', id, ['created', 'chain_submitted'], mapContractError(rev.errorName));
@@ -100,10 +101,9 @@ async function issueOnChain(id: string): Promise<void> {
       }
     }
   }
-
 }
 
-/** 2단계: 은닉 예치 (chain_confirmed → completed). 응답을 붙잡지 않고 뒤에서 돈다 */
+/** Step 2: shield into the pool (chain_confirmed → completed). Runs in the background. */
 async function shieldCharge(id: string): Promise<void> {
   const c0 = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [id]);
   if (!c0 || ['completed', 'failed'].includes(c0.status)) return;
@@ -117,11 +117,7 @@ async function shieldCharge(id: string): Promise<void> {
   const c3 = await q1<any>(`SELECT * FROM charges WHERE id=$1`, [id]);
   if (c3?.status === 'shield_submitted') {
     try {
-      const pbRef = await privacy.shield(
-        actor.gov,
-        BigInt(c3.gross_amount),
-        `charge:${id}:shield`,
-      );
+      const pbRef = await privacy.shield(actor.gov, BigInt(c3.gross_amount), `charge:${id}:shield`);
       crashPoint('charge.after_shield');
       await transition('charges', id, 'shield_submitted', 'completed', { shield_ref: pbRef });
       await publishBoth(topics.user(c3.actor_id), {
@@ -131,8 +127,9 @@ async function shieldCharge(id: string): Promise<void> {
       });
     } catch (e) {
       if (e instanceof ChainPending) return;
-      // 알 수 없는 인프라 오류는 terminal failure로 바꾸지 않는다. 같은 operation
-      // id로 재실행하면 PB/Mock 어댑터와 txQueue가 정확히 한 번의 결과로 수렴한다.
+      // Unknown infrastructure errors must not become terminal failures. Re-running
+      // under the same operation id converges to exactly one result in the PB/Mock
+      // adapter and txQueue.
       throw e;
     }
   }

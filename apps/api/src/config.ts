@@ -5,9 +5,9 @@ import type { Address, Hex } from '@chak/shared';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
-// ENV_FILE로 환경 파일을 통째로 갈아끼운다.
-// 로컬 체인(anvil) 시연은 컨트랙트 주소·RPC·DB가 전부 다르므로 .env를 건드리지 않고
-// .env.local을 쓴다 — 데브넷 설정을 실수로 덮어쓰는 사고를 막는다.
+// ENV_FILE swaps the entire environment file.
+// The local chain (anvil) demo has different contract addresses, RPC and DB, so it
+// uses .env.local instead of touching .env and never clobbers the devnet config.
 //   ENV_FILE=.env.local pnpm api
 loadEnv({ path: join(root, process.env.ENV_FILE ?? '.env') });
 
@@ -19,7 +19,11 @@ function req(name: string): string {
 const num = (n: string, d?: number) => Number(process.env[n] ?? d ?? req(n));
 const bool = (n: string, d = false) => (process.env[n] ?? String(d)) === 'true';
 const opt = (n: string) => process.env[n]?.trim() || undefined;
-const csv = (n: string) => (opt(n) ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+const csv = (n: string) =>
+  (opt(n) ?? '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
 
 const corsOrigins = csv('CORS_ORIGINS');
 if (process.env.NODE_ENV === 'production' && corsOrigins.length === 0) {
@@ -81,7 +85,7 @@ export const config = {
     initialMkrw: BigInt(process.env.DEMO_USER_INITIAL_MKRW ?? '1000000'),
     subsidyBudget: BigInt(process.env.DEMO_SUBSIDY_BUDGET ?? '10000000'),
     regionCode: num('DEMO_REGION_CODE', 11110),
-    // 로그인 화면에서 '새로 만들기'로 늘어날 수 있는 계정 총량 상한
+    // Cap on total accounts, which "create new" on the login screen can grow
     maxActors: num('DEMO_MAX_ACTORS', 60),
   },
 
@@ -94,6 +98,8 @@ export const config = {
     cancelSoftHold: bool('CANCEL_SOFT_HOLD', true),
     privacyAdapter,
     discountRateBps: num('DISCOUNT_RATE_BPS', 1000),
+    /** Longest a single HTTP request may be held (see server.ts) */
+    requestTimeoutMs: num('REQUEST_TIMEOUT_MS', 45_000),
   },
 
   privacyBoost: {
@@ -105,6 +111,19 @@ export const config = {
     clientSecret: opt('PB_CLIENT_SECRET'),
     allowPlaintext: bool('PB_ALLOW_PLAINTEXT', false),
     timeoutMs: num('PB_TIMEOUT_MS', 180_000),
+    /**
+     * Longest a status watch waits on one operation.
+     *
+     * A PB operation stuck in pending never fires the watch callback again. Without
+     * a bound, that promise never settled and the recovery sweep slot holding the
+     * payment stayed locked for the life of the process.
+     *
+     * Timing out here means "not yet", not failure — the caller returns PROCESSING
+     * and the sweep picks the same operation back up.
+     */
+    watchTimeoutMs: num('PB_WATCH_TIMEOUT_MS', 60_000),
+    /** Consecutive status-read failures before giving up — prevents infinite retries */
+    watchMaxErrors: num('PB_WATCH_MAX_ERRORS', 30),
   },
 
   report: {
@@ -115,7 +134,7 @@ export const config = {
   },
 } as const;
 
-/** 데모 페르소나 이름 (spec §2.5) */
+/** Demo persona names (spec §2.5) */
 export const USER_NAMES = ['김민수', '이서연', '박지훈', '최유진', '정하나'];
 export const MERCHANT_NAMES = ['동네슈퍼', '우리정육점', '헤어살롱', '튼튼약국'];
 export const MERCHANT_BIZ_CODES = [5100, 5200, 7200, 5910];

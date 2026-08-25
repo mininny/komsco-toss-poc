@@ -42,21 +42,27 @@ const ACTIVITY_MESSAGE: Record<string, string> = {
 };
 
 /**
- * 개인키·복호화 결과가 로그로 새어나가지 않도록 redact를 강제한다 (spec §6.2).
+ * Forces redaction so private keys and decrypted output never reach logs (spec §6.2).
  */
 export const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
   hooks: {
     logMethod(args, method, level) {
       const first = args[0];
-      const metadata = first && typeof first === 'object' ? first as Record<string, unknown> : {};
-      const message = typeof first === 'string'
-        ? first
-        : typeof args[1] === 'string'
-          ? args[1]
-          : 'Backend activity';
+      const metadata = first && typeof first === 'object' ? (first as Record<string, unknown>) : {};
+      const message =
+        typeof first === 'string'
+          ? first
+          : typeof args[1] === 'string'
+            ? args[1]
+            : 'Backend activity';
       if (metadata.activity !== false) {
-        recordActivity('backend', ACTIVITY_MESSAGE[message] ?? message, metadata, levels[level] ?? 'info');
+        recordActivity(
+          'backend',
+          ACTIVITY_MESSAGE[message] ?? message,
+          metadata,
+          levels[level] ?? 'info',
+        );
       }
       return method.apply(this, args);
     },

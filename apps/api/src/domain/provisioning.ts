@@ -2,27 +2,40 @@ import { maxUint256 } from 'viem';
 import { KRWMockAbi, LocalCurrencyTokenAbi, type Address, type Hex } from '@chak/shared';
 import { q, q1, exec, withAdvisoryLock } from '../db/index.ts';
 import { config } from '../config.ts';
-import { deriveAt, encryptKey, accountFromEncrypted, type EncryptedKey } from '../chain/keystore.ts';
+import {
+  deriveAt,
+  encryptKey,
+  accountFromEncrypted,
+  type EncryptedKey,
+} from '../chain/keystore.ts';
 import { submit } from '../chain/txQueue.ts';
-import { krw, lct, exchange, kycRegistry, merchantRegistry, publicClient, RELAYERS } from '../chain/client.ts';
+import {
+  krw,
+  exchange,
+  kycRegistry,
+  merchantRegistry,
+  publicClient,
+  RELAYERS,
+} from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
 import { logger } from '../lib/logger.ts';
 import * as Admin from './admin.ts';
 import { privacy } from '../privacy/index.ts';
 
 /**
- * 런타임 계정 생성 (spec §13 확장).
+ * Runtime account creation (spec §13 extension).
  *
- * 시드 스크립트는 앱이 뜨기 전에 사용자 5인·가맹점 4곳을 한 번에 만든다. 여기서는
- * 같은 일을 **앱이 떠 있는 상태에서 요청 하나로** 한다 — 로그인 화면의 '새로 만들기'.
+ * The seed script creates 5 users and 4 merchants in one shot before the app starts.
+ * This does the same thing **from a single request while the app is running** — the
+ * login screen's "create new".
  *
- * 시드와 똑같은 순서를 따르되(Seed.s.sol), 각 단계는 온체인 상태를 먼저 확인하는
- * 멱등 연산이라 중간에 죽어도 재개하면 된다. 진행 상태는 provisioning_jobs에
- * 남고, 복구 스윕이 멈춰 있는 작업을 다시 집어 든다.
+ * Same order as the seed (Seed.s.sol), but every step checks on-chain state first and
+ * is idempotent, so a crash mid-way only needs a resume. Progress lives in
+ * provisioning_jobs and the recovery sweep picks up stalled jobs.
  *
- * 핵심 제약: 사용자·가맹점 지갑은 시퀀서 허용 목록 밖이라 자기 트랜잭션을 낼 수
- * 없다. 따라서 승인은 전부 EIP-2612 permit으로 서명만 하고 제출은 릴레이어가
- * 대행한다 (spec D1/D2).
+ * Key constraint: user and merchant wallets are off the sequencer allowlist and cannot
+ * send their own transactions, so every approval is an EIP-2612 permit — they sign, a
+ * relayer submits (spec D1/D2).
  */
 
 export type ProvisioningStatus = 'pending' | 'running' | 'completed' | 'failed';
@@ -32,7 +45,7 @@ export interface StepView {
   label: string;
 }
 
-/** 사용자 5단계 / 가맹점 4단계 — 화면에 그대로 표시된다 */
+/** 5 user steps / 3 merchant steps — labels render verbatim in the UI. */
 const USER_STEPS: StepView[] = [
   { key: 'wallets', label: '계정 생성' },
   { key: 'kyc', label: '실명확인 등록' },
@@ -50,7 +63,7 @@ const MERCHANT_STEPS: StepView[] = [
 export const stepsFor = (role: 'user' | 'merchant') =>
   role === 'merchant' ? MERCHANT_STEPS : USER_STEPS;
 
-// ─── 1) 계정 만들기 ─────────────────────────────────────────────────
+// ─── 1) Create the account ──────────────────────────────────────────
 
 export async function createActor(input: {
   role: 'user' | 'merchant';
@@ -60,14 +73,14 @@ export async function createActor(input: {
   const name = input.name.trim();
   if (!name) throw new AppError('INVALID_NAME', 400);
 
-  // 시연 중에 계정이 무한정 늘어나는 것을 막는다 (demo:reset으로 초기화)
+  // Caps unbounded account growth during a demo (demo:reset clears it)
   const total = await q1<{ n: string }>(`SELECT COUNT(*)::text AS n FROM actors`);
   if (Number(total?.n ?? '0') >= config.demo.maxActors) {
     throw new AppError('DEMO_ACTOR_LIMIT', 409, { limit: config.demo.maxActors });
   }
 
-  // 지갑 인덱스 할당은 직렬화해야 한다 — 동시에 두 명이 가입하면 같은 인덱스를
-  // 집어 UNIQUE(address)에 걸린다.
+  // Wallet index allocation must serialize — two concurrent signups otherwise take
+  // the same index and hit UNIQUE(address).
   return withAdvisoryLock('provision:index', async () => {
     const index = await nextWalletIndex();
     const personal = deriveAt(index);
@@ -87,7 +100,10 @@ export async function createActor(input: {
     );
     const actorId = row!.id;
 
-    for (const [kind, w] of [['personal', personal], ['gov', gov]] as const) {
+    for (const [kind, w] of [
+      ['personal', personal],
+      ['gov', gov],
+    ] as const) {
       await exec(
         `INSERT INTO wallets (actor_id, kind, address, hd_path, enc_key) VALUES ($1,$2,$3,$4,$5)`,
         [actorId, kind, w.address, w.path, JSON.stringify(encryptKey(w.privateKey))],
@@ -100,10 +116,10 @@ export async function createActor(input: {
 }
 
 /**
- * 다음 빈 HD 인덱스.
+ * Next free HD index.
  *
- * 시드가 쓰는 블록(사용자 10~, 가맹점 20~)을 피해 그 뒤부터 이어 붙인다.
- * 운영자 지갑은 .env 키라 hd_path가 'env'이므로 계산에서 빠진다.
+ * Continues past the blocks the seed uses (users from 10, merchants from 20).
+ * Operator wallets come from .env keys with hd_path 'env', so they drop out.
  */
 async function nextWalletIndex(): Promise<number> {
   const rows = await q<{ hd_path: string }>(`SELECT hd_path FROM wallets`);
@@ -117,16 +133,16 @@ async function nextWalletIndex(): Promise<number> {
   return Math.max(seedTop, used.length ? Math.max(...used) + 1 : 0);
 }
 
-// ─── 2) 온체인 프로비저닝 ───────────────────────────────────────────
+// ─── 2) On-chain provisioning ───────────────────────────────────────
 
 /**
- * 단계 실행 — 전부 멱등이다. 각 단계는 "이미 되어 있으면 건너뛴다"를 온체인
- * 상태로 판정하므로, 어느 지점에서 끊겨도 같은 함수를 다시 부르면 된다.
+ * Run the steps — all idempotent. Each decides "already done, skip" from on-chain
+ * state, so calling this again after a break at any point is safe.
  */
 export async function provision(actorId: string): Promise<void> {
   const actor = await loadWallets(actorId);
   const steps = stepsFor(actor.role);
-  let done = 1; // 지갑 생성은 createActor에서 끝났다
+  let done = 1; // Wallet creation finished in createActor
 
   const mark = (key: string) =>
     setJob(actorId, 'running', { step: key, done, total: steps.length });
@@ -154,10 +170,15 @@ export async function provision(actorId: string): Promise<void> {
       done++;
 
       await mark('permits');
-      // #1 개인지갑 → Exchange (mKRW, 충전용)
+      // #1 personal wallet → Exchange (mKRW, for charging)
       await grantPermit(config.addr.krw, KRWMockAbi, actor.personalKey, config.addr.exchange);
-      // #2 지자체지갑 → PB 릴레이어 (릴레이 예치용)
-      await grantPermit(config.addr.lct, LocalCurrencyTokenAbi, actor.govKey, RELAYERS.pbRelayer.address);
+      // #2 gov wallet → PB relayer (for relayed shielding)
+      await grantPermit(
+        config.addr.lct,
+        LocalCurrencyTokenAbi,
+        actor.govKey,
+        RELAYERS.pbRelayer.address,
+      );
       await privacy.registerAccount(actor.gov);
       done++;
     } else {
@@ -168,17 +189,26 @@ export async function provision(actorId: string): Promise<void> {
       done++;
 
       await mark('permits');
-      // #2 정산지갑 → PB 릴레이어 (릴레이 예치용)
-      await grantPermit(config.addr.lct, LocalCurrencyTokenAbi, actor.govKey, RELAYERS.pbRelayer.address);
+      // #2 settlement wallet → PB relayer (for relayed shielding)
+      await grantPermit(
+        config.addr.lct,
+        LocalCurrencyTokenAbi,
+        actor.govKey,
+        RELAYERS.pbRelayer.address,
+      );
       await privacy.registerAccount(actor.gov);
-      // #3 정산지갑 → Exchange (mKRW, 정산 후 취소용)
+      // #3 settlement wallet → Exchange (mKRW, for cancel-after-redeem)
       await grantPermit(config.addr.krw, KRWMockAbi, actor.govKey, config.addr.exchange);
-      // #4 정산지갑 → 릴레이어 (mKRW, 출금용 — 릴레이어가 직접 transferFrom)
+      // #4 settlement wallet → relayer (mKRW, for withdrawal — relayer transferFroms directly)
       await grantPermit(config.addr.krw, KRWMockAbi, actor.govKey, RELAYERS.relayerA.address);
       done++;
     }
 
-    await setJob(actorId, 'completed', { step: 'completed', done: steps.length, total: steps.length });
+    await setJob(actorId, 'completed', {
+      step: 'completed',
+      done: steps.length,
+      total: steps.length,
+    });
     logger.info({ actorId }, 'provisioning complete');
   } catch (e: any) {
     await setJob(actorId, 'failed', {
@@ -192,7 +222,7 @@ export async function provision(actorId: string): Promise<void> {
   }
 }
 
-/** 복구 스윕용 — 멈춰 있는 작업을 처음부터 다시 훑는다 (단계가 멱등이라 안전) */
+/** For the recovery sweep — re-runs a stalled job from the top (safe: steps are idempotent). */
 export async function resumeProvisioning(actorId: string): Promise<void> {
   await provision(actorId);
 }
@@ -200,10 +230,10 @@ export async function resumeProvisioning(actorId: string): Promise<void> {
 // ─── permit ─────────────────────────────────────────────────────────
 
 /**
- * EIP-2612 무제한 승인.
+ * EIP-2612 unlimited approval.
  *
- * 서명은 지갑 키로 만들고 제출은 릴레이어가 한다. 이미 승인이 있으면 건너뛴다
- * (Seed.s.sol의 _permit과 같은 판정).
+ * The wallet key signs, a relayer submits. Skipped when an allowance already exists
+ * (same check as Seed.s.sol's _permit).
  */
 async function grantPermit(
   token: Address,
@@ -213,16 +243,26 @@ async function grantPermit(
 ): Promise<void> {
   const account = accountFromEncrypted(ownerKey);
   const allowance = (await publicClient.readContract({
-    address: token, abi, functionName: 'allowance', args: [account.address, spender],
+    address: token,
+    abi,
+    functionName: 'allowance',
+    args: [account.address, spender],
   })) as bigint;
   if (allowance > 0n) return;
 
-  // EIP-712 도메인은 토큰이 스스로 알려 준다 — name/version을 코드에 박아 두면
-  // 컨트랙트를 바꿨을 때 서명만 조용히 어긋난다.
+  // Read the EIP-712 domain from the token — hardcoding name/version silently breaks
+  // signatures whenever the contract changes.
   const nonce = await publicClient.readContract({
-    address: token, abi, functionName: 'nonces', args: [account.address],
+    address: token,
+    abi,
+    functionName: 'nonces',
+    args: [account.address],
   });
-  const domain = await publicClient.readContract({ address: token, abi, functionName: 'eip712Domain' });
+  const domain = await publicClient.readContract({
+    address: token,
+    abi,
+    functionName: 'eip712Domain',
+  });
 
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 365 * 24 * 3600);
   const signature = await account.signTypedData({
@@ -251,7 +291,7 @@ async function grantPermit(
     },
   });
 
-  // viem 버전에 따라 parseSignature 시그니처가 달라서 직접 자른다 (r|s|v = 32|32|1 바이트)
+  // parseSignature's shape varies by viem version, so split manually (r|s|v = 32|32|1 bytes)
   const r = `0x${signature.slice(2, 66)}` as Hex;
   const s = `0x${signature.slice(66, 130)}` as Hex;
   const v = Number.parseInt(signature.slice(130, 132), 16);
@@ -266,7 +306,7 @@ async function grantPermit(
   });
 }
 
-// ─── 조회 ───────────────────────────────────────────────────────────
+// ─── Queries ────────────────────────────────────────────────────────
 
 interface ActorKeys {
   id: string;
@@ -311,7 +351,7 @@ async function setJob(actorId: string, status: ProvisioningStatus, detail: objec
   );
 }
 
-/** 진행 상황 — 클라이언트가 폴링한다 */
+/** Progress — polled by the client. */
 export async function jobStatus(actorId: string) {
   const [job, actor] = await Promise.all([
     q1<any>(`SELECT status, detail FROM provisioning_jobs WHERE actor_id=$1`, [actorId]),

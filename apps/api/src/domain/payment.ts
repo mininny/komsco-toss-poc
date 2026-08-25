@@ -1,5 +1,6 @@
 import { q1, q, exec } from '../db/index.ts';
-import { privacy } from '../privacy/index.ts';
+import { privacy, PbPending } from '../privacy/index.ts';
+import { config } from '../config.ts';
 import { transition, fail } from '../lib/machine.ts';
 import { AppError } from '../lib/errors.ts';
 import { publishBoth, publish, topics } from '../realtime/sse.ts';
@@ -10,12 +11,13 @@ import { lct, merchantRegistry } from '../chain/client.ts';
 import { crashPoint } from '../lib/chaos.ts';
 
 /**
- * QR 결제 (spec §6, §10.3)
+ * QR payment (spec §6, §10.3)
  *
  *   created → pb_submitted → preconfirmed → completed
  *
- * 토큰 이동이 곧 정산 확정이므로 별도의 정산 절차가 없다.
- * 결제는 풀 내부 은닉 전송이라 외부 관찰자는 결제의 존재 자체를 볼 수 없다.
+ * The token move is the settlement, so there is no separate settlement step.
+ * Payment is a shielded transfer inside the pool — outside observers cannot see
+ * that a payment happened at all.
  */
 export async function createPayment(
   userId: string,
@@ -38,12 +40,12 @@ export async function createPayment(
   }
   const user = await loadActor(userId);
 
-  // 1. 검증: HMAC / 만료 / nonce 미사용
+  // 1. Verify: HMAC / expiry / nonce unused
   const qr = await verifyQr(qrPayload, userAmount);
   const merchant = await loadActor(qr.merchantId);
   const amount = qr.amount!;
 
-  // 가맹점 활성 / 사용자 동결 여부 — 온체인 상태를 신뢰 원천으로 삼는다
+  // Merchant active / account frozen — on-chain state is the source of truth
   const [active, userFrozen, merchantFrozen] = await Promise.all([
     merchantRegistry.read.isActive([merchant.gov]) as Promise<boolean>,
     lct.read.frozen([user.gov]) as Promise<boolean>,
@@ -53,12 +55,13 @@ export async function createPayment(
   if (userFrozen || merchantFrozen) throw new AppError('ACCOUNT_FROZEN', 400);
 
   const balance = await privacy.balanceOf(user.gov);
-  if (balance < amount) throw new AppError('INSUFFICIENT_BALANCE', 400, {
-    balance: String(balance),
-    required: String(amount),
-  });
+  if (balance < amount)
+    throw new AppError('INSUFFICIENT_BALANCE', 400, {
+      balance: String(balance),
+      required: String(amount),
+    });
 
-  // 2. payments 행 생성. qr_nonce UNIQUE 제약이 DB 레벨에서 이중 스캔을 차단한다
+  // 2. Create the payments row. The qr_nonce UNIQUE constraint blocks double scans at the DB level
   let id: string;
   try {
     const row = await q1<{ id: string }>(
@@ -73,8 +76,8 @@ export async function createPayment(
   }
   if (qr.nonce) await exec(`UPDATE qr_codes SET used_at=now() WHERE nonce=$1`, [qr.nonce]);
 
-  // 3~4. 동일한 재개 함수를 정상 경로와 recovery sweep이 공유한다. 응답은
-  // preconfirmed까지만 기다리고, completed는 백그라운드에서 이어 간다.
+  // 3-4. The normal path and the recovery sweep share one resume function. The
+  // response waits only for preconfirmed; completed continues in the background.
   await resumePayment(id, 'preconfirmed');
   void resumePayment(id).catch((e) => logger.error({ err: e, id }, 'payment completion failed'));
 
@@ -82,25 +85,47 @@ export async function createPayment(
   return { ...present(out!), merchantName: merchant.displayName };
 }
 
-function waitFor(ref: string, target: 'preconfirmed' | 'completed'): Promise<void> {
+/**
+ * Wait for a status — always with a deadline.
+ *
+ * The watch callback fires only on *change*, so a PB operation stuck in pending
+ * never fires again and this promise, previously un-timed, never settled. Meanwhile
+ * the recovery sweep held the payment as "resuming", so the very mechanism meant to
+ * rescue it was blocked by it.
+ *
+ * Timing out is not a failure: the operation is persisted and converges under the
+ * same operation id. Throw PbPending to answer "still confirming" and let the next
+ * sweep pick up at the same point.
+ */
+function waitFor(
+  ref: string,
+  target: 'preconfirmed' | 'completed',
+  timeoutMs = config.privacyBoost.watchTimeoutMs,
+): Promise<void> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      h.unsubscribe();
+      fn();
+    };
+    const timer = setTimeout(() => finish(() => reject(new PbPending(ref))), timeoutMs);
+    timer.unref?.();
     const h = privacy.watch(ref, (status) => {
       if (status === target || (target === 'preconfirmed' && status === 'completed')) {
-        h.unsubscribe();
-        resolve();
+        finish(resolve);
       } else if (status === 'failed') {
-        h.unsubscribe();
-        reject(new Error('privacy transfer failed'));
+        // PB settled it as failed, so close the payment as failed too (AppError leads to fail)
+        finish(() => reject(new AppError('INTERNAL', 500)));
       }
     });
   });
 }
 
-/** 복구 스윕용 */
-export async function resumePayment(
-  id: string,
-  stopAfter?: 'preconfirmed',
-): Promise<void> {
+/** For the recovery sweep. */
+export async function resumePayment(id: string, stopAfter?: 'preconfirmed'): Promise<void> {
   let p = await q1<any>(`SELECT * FROM payments WHERE id=$1`, [id]);
   if (!p || ['completed', 'failed'].includes(p.status)) return;
   const [user, merchant] = await Promise.all([loadActor(p.user_id), loadActor(p.merchant_id)]);
@@ -112,8 +137,8 @@ export async function resumePayment(
   }
 
   if (p?.status === 'pb_submitted') {
-    // send와 ledger write는 operation id 기준 멱등이다. pb_ref 저장 직전 크래시도
-    // 같은 ref를 되찾아 오므로 잔액을 두 번 차감하지 않는다.
+    // send and the ledger write are idempotent per operation id. A crash just before
+    // pb_ref is stored recovers the same ref, so the balance is never debited twice.
     let pbRef: string;
     try {
       pbRef = await privacy.send(
@@ -195,9 +220,9 @@ export function present(p: any) {
     merchantName: p.merchant_name,
     userName: p.user_name,
     pendingCancel: p.pending_cancel ?? '0',
-    // 결제매체 (chak 매뉴얼의 '가맹점 APP QR' / '가맹점 STAND QR').
-    // 금액이 박힌 동적 QR만 nonce를 갖는다 — 금액 없는 스탠드 QR은 서명만 있고
-    // 행이 없다(qr.ts). 따로 칸을 두지 않아도 이 하나로 매체가 갈린다.
+    // Payment medium ('가맹점 APP QR' / '가맹점 STAND QR' in the chak manual).
+    // Only dynamic QRs with a baked-in amount carry a nonce; amount-less stand QRs
+    // are signature-only with no row (qr.ts), so this alone separates the two.
     qrKind: p.qr_nonce ? 'app' : 'stand',
     preconfirmedAt: p.preconfirmed_at,
     completedAt: p.completed_at,

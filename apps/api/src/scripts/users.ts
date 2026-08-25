@@ -3,27 +3,34 @@ import { pool, q, q1, exec } from '../db/index.ts';
 import { hashPassword, normalizeUsername, MIN_PASSWORD, USERNAME_RE } from '../lib/gate.ts';
 
 /**
- * 데모 접근 계정 관리 (화이트리스트).
+ * Demo access account management (allowlist).
  *
- *   pnpm users add <아이디> [비밀번호]     비밀번호를 생략하면 생성해서 한 번만 출력한다
+ *   pnpm users add <username> [password]   omit the password to generate one, printed once
  *   pnpm users list
- *   pnpm users remove <아이디>
+ *   pnpm users remove <username>
+ *   pnpm users grant <username>            allows opening the operator console
+ *   pnpm users revoke <username>           revokes operator rights only; the account remains
  *
- * 가입 화면이 없으므로 계정은 오직 여기서만 만들어진다. 비밀번호는 scrypt
- * 해시로만 저장하므로, 출력된 값을 놓치면 다시 볼 수 없고 재발급해야 한다.
+ * There is no signup screen, so accounts are created only here. Passwords are stored
+ * as scrypt hashes alone: miss the printed value and it must be reissued.
  *
- * 배포된 DB를 대상으로 할 때:
+ * Operator rights are granted separately. An operator session reads other people's
+ * shielded transactions in plaintext and can force recovery and minting, so it does
+ * not sit behind the same door as merely opening the demo — attach it to the
+ * presenter's own account only.
+ *
+ * Targeting a deployed DB:
  *
  *   DATABASE_URL="$(node scripts/deploy-aws.mjs --profile sandbox \
  *     --region ap-northeast-1 --print-db-url)" \
  *     ENV_FILE=.env.devnet-pb pnpm users add 홍길동
  *
- * (dotenv는 이미 설정된 환경변수를 덮어쓰지 않으므로 DATABASE_URL이 이긴다)
+ * (dotenv does not overwrite already-set environment variables, so DATABASE_URL wins)
  */
 
 const [command, username, password] = process.argv.slice(2);
 
-/** 사람이 받아 적을 수 있으면서 추측은 어려운 길이 */
+/** Long enough to resist guessing, short enough to write down */
 const generatePassword = () => randomBytes(12).toString('base64url');
 
 async function add() {
@@ -48,9 +55,12 @@ async function add() {
 }
 
 async function list() {
-  const rows = await q<{ username: string; created_at: Date; last_login_at: Date | null }>(
-    `SELECT username, created_at, last_login_at FROM app_users ORDER BY created_at`,
-  );
+  const rows = await q<{
+    username: string;
+    is_admin: boolean;
+    created_at: Date;
+    last_login_at: Date | null;
+  }>(`SELECT username, is_admin, created_at, last_login_at FROM app_users ORDER BY created_at`);
   if (!rows.length) {
     console.log('\n  계정이 없습니다 — 아무도 데모에 들어올 수 없습니다.\n');
     return;
@@ -60,16 +70,40 @@ async function list() {
     const last = r.last_login_at
       ? new Date(r.last_login_at).toLocaleString('ko-KR')
       : '접속 기록 없음';
-    console.log(`  ${r.username.padEnd(24)} 생성 ${new Date(r.created_at).toLocaleDateString('ko-KR')} · ${last}`);
+    const mark = r.is_admin ? ' [운영자]' : '';
+    console.log(
+      `  ${r.username.padEnd(24)} 생성 ${new Date(r.created_at).toLocaleDateString('ko-KR')} · ${last}${mark}`,
+    );
   }
   console.log('');
 }
+
+/** Toggles the operator flag — the account itself is untouched */
+async function setAdmin(on: boolean) {
+  const name = normalizeUsername(username ?? '');
+  if (!name) fail('아이디를 지정하십시오');
+  const n = await exec(`UPDATE app_users SET is_admin=$2 WHERE lower(username)=lower($1)`, [
+    name,
+    on,
+  ]);
+  if (!n) fail(`${name} 계정이 없습니다`);
+  console.log(
+    on
+      ? `\n  ${name} — 운영자 콘솔을 열 수 있습니다. 다시 로그인해야 적용됩니다.\n`
+      : `\n  ${name} — 운영자 권한을 회수했습니다. 다시 로그인해야 적용됩니다.\n`,
+  );
+}
+
+const grant = () => setAdmin(true);
+const revoke = () => setAdmin(false);
 
 async function remove() {
   const name = normalizeUsername(username ?? '');
   if (!name) fail('지울 아이디를 지정하십시오');
   const n = await exec(`DELETE FROM app_users WHERE lower(username)=lower($1)`, [name]);
-  console.log(n ? `\n  ${name} 삭제됨 — 즉시 접속이 막힙니다.\n` : `\n  ${name} 계정이 없습니다.\n`);
+  console.log(
+    n ? `\n  ${name} 삭제됨 — 즉시 접속이 막힙니다.\n` : `\n  ${name} 계정이 없습니다.\n`,
+  );
 }
 
 function fail(message: string): never {
@@ -77,11 +111,11 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-const commands: Record<string, () => Promise<void>> = { add, list, remove };
+const commands: Record<string, () => Promise<void>> = { add, list, remove, grant, revoke };
 
 const run = commands[command ?? ''];
 if (!run) {
-  console.error('\n  사용법: pnpm users <add|list|remove> [아이디] [비밀번호]\n');
+  console.error('\n  사용법: pnpm users <add|list|remove|grant|revoke> [아이디] [비밀번호]\n');
   process.exit(1);
 }
 

@@ -9,16 +9,18 @@ import {
 } from '@chak/privacy';
 import type { Address } from '@chak/shared';
 import { LocalCurrencyTokenAbi } from '@chak/shared';
-import { pool, q, q1, exec, tx } from '../db/index.ts';
+import { pool, q, q1, tx } from '../db/index.ts';
 import { config } from '../config.ts';
 import { kycRegistry, lct, merchantRegistry } from '../chain/client.ts';
 import { submit } from '../chain/txQueue.ts';
 import { AppError } from '../lib/errors.ts';
-import { PbPrivacyPort, initializePb, type PbHealth } from './pb.ts';
+import { PbPrivacyPort, initializePb, PbPending, type PbHealth } from './pb.ts';
+
+export { PbPending };
 
 /**
- * Postgres 기반 은닉 기장 저장소.
- * 실제 PB 전환 시 이 구현은 PB 인덱서 조회로 대체된다.
+ * Postgres-backed shielded ledger store.
+ * Switching to real PB replaces this with PB indexer queries.
  */
 const store: MockStore = {
   async getBalance(owner) {
@@ -34,8 +36,14 @@ const store: MockStore = {
       const recorded = await c.query(
         `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (ref) DO NOTHING RETURNING id`,
-        [e.ref, e.kind, e.from?.toLowerCase() ?? null, e.to?.toLowerCase() ?? null,
-         String(e.amount), e.memo ? JSON.stringify(e.memo) : null],
+        [
+          e.ref,
+          e.kind,
+          e.from?.toLowerCase() ?? null,
+          e.to?.toLowerCase() ?? null,
+          String(e.amount),
+          e.memo ? JSON.stringify(e.memo) : null,
+        ],
       );
       if (recorded.rowCount === 0) return;
       await c.query(
@@ -51,8 +59,14 @@ const store: MockStore = {
       const recorded = await c.query(
         `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (ref) DO NOTHING RETURNING id`,
-        [e.ref, e.kind, e.from?.toLowerCase() ?? null, e.to?.toLowerCase() ?? null,
-         String(e.amount), e.memo ? JSON.stringify(e.memo) : null],
+        [
+          e.ref,
+          e.kind,
+          e.from?.toLowerCase() ?? null,
+          e.to?.toLowerCase() ?? null,
+          String(e.amount),
+          e.memo ? JSON.stringify(e.memo) : null,
+        ],
       );
       if (recorded.rowCount === 0) return;
       const d = await c.query(
@@ -80,17 +94,23 @@ const store: MockStore = {
       if (!balance.rows[0] || BigInt(balance.rows[0].balance) < e.amount) {
         throw new Error('insufficient shielded balance');
       }
-      // txQueue가 raw tx를 먼저 영속화하므로 이 DB 트랜잭션이 끊겨도 재실행 가능하다.
+      // txQueue persists the raw tx first, so this DB transaction is replayable if it drops.
       await effect();
-      await c.query(
-        `UPDATE shielded_balances SET balance=balance-$2 WHERE owner=$1`,
-        [e.to!.toLowerCase(), String(e.amount)],
-      );
+      await c.query(`UPDATE shielded_balances SET balance=balance-$2 WHERE owner=$1`, [
+        e.to!.toLowerCase(),
+        String(e.amount),
+      ]);
       await c.query(
         `INSERT INTO shielded_entries (ref, kind, from_addr, to_addr, amount, memo)
          VALUES ($1,$2,$3,$4,$5,$6)`,
-        [e.ref, e.kind, e.from?.toLowerCase() ?? null, e.to?.toLowerCase() ?? null,
-         String(e.amount), e.memo ? JSON.stringify(e.memo) : null],
+        [
+          e.ref,
+          e.kind,
+          e.from?.toLowerCase() ?? null,
+          e.to?.toLowerCase() ?? null,
+          String(e.amount),
+          e.memo ? JSON.stringify(e.memo) : null,
+        ],
       );
     });
   },
@@ -149,12 +169,12 @@ function toEntry(r: Record<string, any>): PbEntry {
 }
 
 /**
- * Mock 어댑터 배선.
+ * Mock adapter wiring.
  *
- * 풀 주소는 허용 목록 내 EOA(idx4)이며 백엔드가 키를 보유한다.
- *   shield   → lct.transferFrom(owner, POOL, amt)  — POOL 키로 제출 (owner의 permit 선행)
- *   unshield → lct.transfer(owner, amt)            — POOL 키로 제출
- * 두 경로 모두 LCT 전송 훅을 통과한다.
+ * The pool address is an allowlisted EOA (idx4) whose key the backend holds.
+ *   shield   → lct.transferFrom(owner, POOL, amt)  — submitted with the POOL key (owner permit first)
+ *   unshield → lct.transfer(owner, amt)            — submitted with the POOL key
+ * Both paths go through the LCT transfer hook.
  */
 const mockPrivacy = new MockPrivacyPort({
   poolAddress: config.addr.privacyPool,
@@ -256,11 +276,7 @@ class PolicyPrivacyPort implements PrivacyPort {
     return this.inner.watch(ref, cb);
   }
 
-  auditDecrypt(
-    auditor: Address,
-    target: Address | null,
-    range?: { from?: Date; to?: Date },
-  ) {
+  auditDecrypt(auditor: Address, target: Address | null, range?: { from?: Date; to?: Date }) {
     return this.inner.auditDecrypt(auditor, target, range);
   }
 
@@ -273,16 +289,16 @@ class PolicyPrivacyPort implements PrivacyPort {
   }
 }
 
-const configuredPrivacy: PrivacyPort = config.app.privacyAdapter === 'pb'
-  ? new PbPrivacyPort()
-  : mockPrivacy;
+const configuredPrivacy: PrivacyPort =
+  config.app.privacyAdapter === 'pb' ? new PbPrivacyPort() : mockPrivacy;
 
 export const privacy: PrivacyPort = new PolicyPrivacyPort(configuredPrivacy);
 
 let health: PbHealth | { adapter: 'mock'; ready: true } = { adapter: 'mock', ready: true };
 
 export async function initializePrivacy() {
-  health = config.app.privacyAdapter === 'pb' ? await initializePb() : { adapter: 'mock', ready: true };
+  health =
+    config.app.privacyAdapter === 'pb' ? await initializePb() : { adapter: 'mock', ready: true };
   return health;
 }
 

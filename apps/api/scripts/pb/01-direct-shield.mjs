@@ -1,15 +1,18 @@
 /**
- * PB 통합 스파이크 — 우리 LCT(전송 훅 있는 ERC20)를 PB 풀에 넣고 뺄 수 있는가?
+ * PB integration spike — can our LCT (an ERC20 with transfer hooks) go into and out
+ * of the PB pool?
  *
- *   shield(사용자) → send(사용자→가맹점) → unshield(가맹점) → audit
+ *   shield (user) → send (user→merchant) → unshield (merchant) → audit
  *
- * 실패해도 어느 단계에서 왜 깨지는지 남기는 것이 목적이다.
+ * The point is to record which step breaks and why, even on failure.
  */
-const J = (v, n=220) => JSON.stringify(v, (_k, x) => typeof x === 'bigint' ? String(x) : x)?.slice(0, n);
+const J = (v, n = 220) =>
+  JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? String(x) : x))?.slice(0, n);
 import { createWalletClient, createPublicClient, http, defineChain } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 
-const SDK = '/Users/minhyuk/Desktop/ssl/privacy-boost-backend/sdk/packages/privacy-boost-ts/dist/index.node.js';
+const SDK =
+  '/Users/minhyuk/Desktop/ssl/privacy-boost-backend/sdk/packages/privacy-boost-ts/dist/index.node.js';
 const { PrivacyBoost } = await import(SDK);
 
 const RPC = 'http://127.0.0.1:8545';
@@ -27,20 +30,31 @@ const chain = defineChain({
 });
 const pub = createPublicClient({ chain, transport: http(RPC) });
 
-/** 커스터디 지갑 브리지 — SDK가 기대하는 AuthWalletBridge를 viem 계정으로 구현 */
+/** Custodial wallet bridge — implements the SDK's AuthWalletBridge over a viem account. */
 function bridge(account) {
   const wallet = createWalletClient({ account, chain, transport: http(RPC) });
   return {
-    async connect() { return { address: account.address, chainId: CHAIN_ID }; },
+    async connect() {
+      return { address: account.address, chainId: CHAIN_ID };
+    },
     async disconnect() {},
-    async getAddress() { return account.address; },
-    async getChainId() { return CHAIN_ID; },
-    async signMessage(message) { return account.signMessage({ message }); },
+    async getAddress() {
+      return account.address;
+    },
+    async getChainId() {
+      return CHAIN_ID;
+    },
+    async signMessage(message) {
+      return account.signMessage({ message });
+    },
     async signTypedData(typedData) {
       const td = typeof typedData === 'string' ? JSON.parse(typedData) : typedData;
       const { EIP712Domain, ...types } = td.types ?? {};
       return account.signTypedData({
-        domain: td.domain, types, primaryType: td.primaryType, message: td.message,
+        domain: td.domain,
+        types,
+        primaryType: td.primaryType,
+        message: td.message,
       });
     },
     async sendTransaction(tx) {
@@ -54,12 +68,13 @@ function bridge(account) {
   };
 }
 
-
-/** 최초 인증은 니모닉을 발급하고 멈춘다. 커스터디 백엔드라면 이 니모닉을 저장해야 한다. */
+/** First authentication issues a mnemonic and stops. A custodial backend must store it. */
 async function authFull(sdk, account, label) {
   const r = await sdk.auth.authenticate(bridge(account), { keySource: { type: 'walletDerived' } });
   if (r?.status === 'mnemonicGenerated') {
-    console.log(`    ${label}: 신원 니모닉 발급됨 (백엔드가 보관해야 함) — proceedAfterMnemonic 진행`);
+    console.log(
+      `    ${label}: 신원 니모닉 발급됨 (백엔드가 보관해야 함) — proceedAfterMnemonic 진행`,
+    );
     const done = await sdk.keyVault.proceedAfterMnemonic(null, null);
     return { ...done, identityMnemonic: r.mnemonic };
   }
@@ -67,8 +82,8 @@ async function authFull(sdk, account, label) {
 }
 
 const at = (i) => mnemonicToAccount(MNEMONIC, { path: `m/44'/60'/0'/0/${i}` });
-const userGov = at(11);      // 사용자1 지자체지갑
-const merchGov = at(21);     // 가맹점1 정산지갑
+const userGov = at(11); // user 1, municipal wallet
+const merchGov = at(21); // merchant 1, settlement wallet
 
 const step = async (label, fn) => {
   process.stdout.write(`\n▶ ${label}\n`);
@@ -88,31 +103,42 @@ const step = async (label, fn) => {
 const lctBal = async (a) =>
   pub.readContract({
     address: LCT,
-    abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }],
-    functionName: 'balanceOf', args: [a],
+    abi: [
+      {
+        type: 'function',
+        name: 'balanceOf',
+        stateMutability: 'view',
+        inputs: [{ type: 'address' }],
+        outputs: [{ type: 'uint256' }],
+      },
+    ],
+    functionName: 'balanceOf',
+    args: [a],
   });
 
 console.log('LCT           ', LCT);
 console.log('user gov      ', userGov.address, 'LCT', String(await lctBal(userGov.address)));
 console.log('merchant gov  ', merchGov.address, 'LCT', String(await lctBal(merchGov.address)));
 
-// ── 1. SDK 생성 + 사용자 인증 ──────────────────────────────
+// ── 1. Create the SDK + authenticate the user ──────────────
 const userSdk = await step('SDK 생성 (사용자)', () =>
-  PrivacyBoost.create({ serverUrl: SERVER, appId: APP_ID, rpcUrl: RPC, chainId: CHAIN_ID }));
+  PrivacyBoost.create({ serverUrl: SERVER, appId: APP_ID, rpcUrl: RPC, chainId: CHAIN_ID }),
+);
 
 const userAuth = await step('사용자 인증 (지자체지갑 서명)', () =>
-  authFull(userSdk, userGov, '사용자'));
+  authFull(userSdk, userGov, '사용자'),
+);
 console.log('    privacyAddress:', userAuth?.privacyAddress ?? J(userAuth, 160));
 
-// ── 2. 가맹점 인증 (프라이버시 주소 확보) ──────────────────
+// ── 2. Merchant auth (get privacy address) ─────────────────
 const merchSdk = await step('SDK 생성 (가맹점)', () =>
-  PrivacyBoost.create({ serverUrl: SERVER, appId: APP_ID, rpcUrl: RPC, chainId: CHAIN_ID }));
-const merchAuth = await step('가맹점 인증', () =>
-  authFull(merchSdk, merchGov, '가맹점'));
+  PrivacyBoost.create({ serverUrl: SERVER, appId: APP_ID, rpcUrl: RPC, chainId: CHAIN_ID }),
+);
+const merchAuth = await step('가맹점 인증', () => authFull(merchSdk, merchGov, '가맹점'));
 const merchPrivacy = merchAuth?.privacyAddress;
 console.log('    가맹점 privacyAddress:', merchPrivacy);
 
-// ── 3. shield — 핵심 질문 ─────────────────────────────────
+// ── 3. shield — the core question ─────────────────────────
 await step('shield 10,000 LCT (훅 있는 ERC20을 PB 풀이 받는가)', async () => {
   const r = await userSdk.vault.shield({
     tokenAddress: LCT,
@@ -128,23 +154,30 @@ await step('은닉 잔액 확인', async () => {
   console.log('    balance:', J(b, 200));
 });
 
-// ── 4. send — 은닉 전송 ───────────────────────────────────
+// ── 4. send — shielded transfer ───────────────────────────
 await step('send 3,000 → 가맹점 (완전 은닉)', async () => {
   const r = await userSdk.vault.send({ recipient: merchPrivacy, amount: 3000n, tokenAddress: LCT });
   console.log('    result:', J(r, 200));
 });
 
-// ── 5. unshield — 정산 ────────────────────────────────────
+// ── 5. unshield — settlement ──────────────────────────────
 
-// 은닉 전송은 컴플라이언스 윈도가 지나야 수취인이 쓸 수 있다 (로컬 dev ~35초).
-// 우리 정산 플로우가 "결제 직후 바로 redeem"을 가정하면 여기서 걸린다 — 중요한 발견.
+// A shielded transfer is only spendable by the recipient after the compliance
+// window (~35s on local dev). A settlement flow that assumes "redeem right after
+// payment" stalls here — an important finding.
 await step('가맹점 수취 대기 (컴플라이언스 윈도)', async () => {
   for (let i = 0; i < 40; i++) {
-    try { await merchSdk.transactions.poll(); } catch {}
+    try {
+      await merchSdk.transactions.poll();
+    } catch {}
     const b = await merchSdk.vault.getBalance(LCT);
     const avail = BigInt(b.availableBalance ?? b.shieldedBalance ?? 0);
-    if (i % 4 === 0) console.log(`    ${i * 5}s — shielded=${b.shieldedBalance} available=${b.availableBalance}`);
-    if (avail >= 3000n) { console.log(`    수취 확인 (${i * 5}s)`); return; }
+    if (i % 4 === 0)
+      console.log(`    ${i * 5}s — shielded=${b.shieldedBalance} available=${b.availableBalance}`);
+    if (avail >= 3000n) {
+      console.log(`    수취 확인 (${i * 5}s)`);
+      return;
+    }
     await new Promise((r) => setTimeout(r, 5000));
   }
   throw new Error('컴플라이언스 윈도 내에 수취되지 않음 (200s 초과)');
@@ -152,7 +185,9 @@ await step('가맹점 수취 대기 (컴플라이언스 윈도)', async () => {
 
 await step('가맹점 unshield 3,000 → 정산지갑', async () => {
   const r = await merchSdk.vault.unshield({
-    tokenAddress: LCT, amount: 3000n, recipient: merchGov.address,
+    tokenAddress: LCT,
+    amount: 3000n,
+    recipient: merchGov.address,
     onProgress: (p) => console.log('    …', J(p, 120)),
   });
   console.log('    result:', J(r, 200));

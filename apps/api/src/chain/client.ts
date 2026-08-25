@@ -18,14 +18,14 @@ import {
 import { config } from '../config.ts';
 import { recordActivity } from '../realtime/activity.ts';
 
-/** 정상 왕복은 200ms 안팎, 가스 추정이 1초 남짓이다. 그보다 한참 느리면 기록한다 */
+/** A normal round trip is ~200ms, gas estimation about a second. Log anything far slower. */
 const SLOW_RPC_MS = 3_000;
 
 /**
- * "그런 메서드 없다"는 응답인가 (JSON-RPC -32601).
+ * Is this a "no such method" response (JSON-RPC -32601)?
  *
- * viem이 확장 메서드를 찔러 보고 지원 여부를 학습하는 경로라, 이 실패는 고장이
- * 아니다. 코드가 래핑된 원인 쪽에 붙어 오는 경우가 있어 양쪽을 다 본다.
+ * viem probes extension methods to learn whether a node supports them, so this
+ * failure is not a fault. The code sometimes rides on the wrapped cause, so check both.
  */
 export function isUnsupportedMethod(error: unknown): boolean {
   const codes: unknown[] = [];
@@ -48,30 +48,40 @@ const rpcTransport = () => {
         const started = Date.now();
         try {
           const result = await transport.request(args, requestOptions);
-          // 성공한 RPC를 한 건씩 남기지 않는다. 충전 한 번에 55줄이 쌓여 정작
-          // 보여 줘야 할 상태 전이·컨트랙트 기록을 링 버퍼 밖으로 밀어냈고,
-          // 상세 보기를 켜면 맥락 없는 eth_call만 줄줄이 흘렀다. 같은 내용은
-          // '트랜잭션 브로드캐스트/확정' 줄이 해시·가스·블록까지 담아 말해 준다.
+          // Successful RPCs are not logged individually. One charge produced 55
+          // lines, pushing the state transitions and contract records that matter
+          // out of the ring buffer and filling detail view with contextless
+          // eth_call. The broadcast/confirm lines already carry hash, gas and block.
           //
-          // 다만 유난히 느린 호출은 그 자체가 신호이므로 남긴다.
+          // Unusually slow calls are a signal in themselves, so keep those.
           const durationMs = Date.now() - started;
           if (durationMs > SLOW_RPC_MS) {
-            recordActivity('contract', `RPC ${args.method} 응답 지연`, {
-              chainId: config.chain.chainId,
-              durationMs,
-            }, 'warn');
+            recordActivity(
+              'contract',
+              `RPC ${args.method} 응답 지연`,
+              {
+                chainId: config.chain.chainId,
+                durationMs,
+              },
+              'warn',
+            );
           }
           return result;
         } catch (error) {
-          // 노드가 지원하지 않는 선택적 메서드는 경고가 아니다. viem은
-          // eth_fillTransaction 같은 확장을 클라이언트마다 한 번 찔러 보고 지원
-          // 여부를 기억하므로, 실패가 곧 정상적인 협상 과정이다. 이것을 경고로
-          // 남기면 시연 로그에 매 부팅마다 빨간 줄이 릴레이어 수만큼 찍힌다.
-          recordActivity('contract', `RPC ${args.method} 호출 실패`, {
-            chainId: config.chain.chainId,
-            durationMs: Date.now() - started,
-            error,
-          }, isUnsupportedMethod(error) ? 'debug' : 'warn');
+          // An optional method the node lacks is not a warning. viem probes
+          // extensions like eth_fillTransaction once per client and remembers the
+          // answer, so the failure is normal negotiation. Logging it as a warning
+          // paints one red line per relayer into the demo log on every boot.
+          recordActivity(
+            'contract',
+            `RPC ${args.method} 호출 실패`,
+            {
+              chainId: config.chain.chainId,
+              durationMs: Date.now() - started,
+              error,
+            },
+            isUnsupportedMethod(error) ? 'debug' : 'warn',
+          );
           throw error;
         }
       },
@@ -89,7 +99,7 @@ export const devnet = defineChain({
   },
 });
 
-// 블록 타임이 1초이므로 기본 4초 폴링은 과하다. 500ms로 낮춰 체감 지연을 줄인다.
+// Block time is 1s, so the default 4s polling is excessive. 500ms cuts perceived latency.
 export const publicClient = createPublicClient({
   chain: devnet,
   transport: rpcTransport(),
@@ -97,15 +107,15 @@ export const publicClient = createPublicClient({
 });
 
 /**
- * 트랜잭션을 제출할 수 있는 것은 허용 목록 10개 주소뿐이다 (spec §2.2/§2.3).
- * 사용자·가맹점 지갑은 토큰 보유 전용이며 절대 여기 오지 않는다.
+ * Only the 10 allowlisted addresses may submit transactions (spec §2.2/§2.3).
+ * User and merchant wallets hold tokens only and never appear here.
  */
 export const RELAYERS = {
   operator: privateKeyToAccount(config.keys.operator),
-  relayerA: privateKeyToAccount(config.keys.relayerA), // 충전·정산·출금
-  relayerB: privateKeyToAccount(config.keys.relayerB), // 취소
-  pbRelayer: privateKeyToAccount(config.keys.pbRelayer), // 프라이버시 풀
-  auditor: privateKeyToAccount(config.keys.auditor), // 감사 열람 증적
+  relayerA: privateKeyToAccount(config.keys.relayerA), // charge, settlement, withdrawal
+  relayerB: privateKeyToAccount(config.keys.relayerB), // cancellation
+  pbRelayer: privateKeyToAccount(config.keys.pbRelayer), // privacy pool
+  auditor: privateKeyToAccount(config.keys.auditor), // audit access records
 } as const;
 
 export type RelayerName = keyof typeof RELAYERS;
@@ -122,7 +132,7 @@ export const walletClients: Record<RelayerName, ReturnType<typeof makeWallet>> =
   auditor: makeWallet(RELAYERS.auditor),
 };
 
-// ─── 컨트랙트 (읽기 전용 인스턴스) ──────────────────────────────────
+// ─── Contracts (read-only instances) ────────────────────────────────
 
 export const krw = getContract({
   address: config.addr.krw,
@@ -155,7 +165,7 @@ export const exchange = getContract({
   client: publicClient,
 });
 
-/** revert 디코딩을 위해 전 컨트랙트 ABI를 합쳐 둔다 */
+/** All contract ABIs merged, for decoding reverts */
 export const ALL_ABIS = [
   ...ChakExchangeAbi,
   ...LocalCurrencyTokenAbi,

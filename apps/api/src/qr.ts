@@ -5,13 +5,13 @@ import { q1, exec } from './db/index.ts';
 import { AppError } from './lib/errors.ts';
 
 /**
- * QR 명세 (spec §11).
+ * QR spec (spec §11).
  *
- * 가맹점 제시형(MPM) 2종. 서버가 발급하면서 HMAC 서명을 붙이기 때문에,
- * QR을 위조해 다른 가맹점으로 결제를 돌리는 공격(오결제)이 차단된다.
+ * Two merchant-presented (MPM) variants. The server HMAC-signs each code at issue,
+ * which blocks forging a QR to redirect a payment to another merchant.
  */
 
-/** 서명 대상 바이트를 일의적으로 결정한다 (키 정렬 + 구분자 고정) */
+/** Fixes the bytes to be signed unambiguously (sorted keys, fixed separators) */
 function canonical(p: Omit<QrPayload, 'sig'>): string {
   return [
     `v=${p.v}`,
@@ -35,7 +35,7 @@ export async function issueQr(merchantId: string, amount?: bigint) {
       ? {
           amount: Number(amount),
           nonce: randomBytes(16).toString('hex'),
-          exp: Math.floor(Date.now() / 1000) + 300, // 동적 QR 유효기간 5분
+          exp: Math.floor(Date.now() / 1000) + 300, // dynamic QR lifetime: 5 minutes
         }
       : {}),
   };
@@ -66,11 +66,11 @@ export interface VerifiedQr {
 }
 
 /**
- * QR 검증 — 서명·만료·nonce 미사용까지 본다. nonce를 소비하지는 않는다.
+ * QR verification — checks signature, expiry and nonce reuse. Does not consume the nonce.
  *
- * 금액은 여기서 강제하지 않는다. 정적 QR은 금액이 비어 있는 것이 정상이고,
- * 결제 확인 화면은 금액을 받기 전에도 가맹점 이름을 보여줘야 하기 때문이다.
- * ("가맹점명 반드시 확인" — 오결제·사칭 QR을 사용자가 걸러내는 지점)
+ * Amount is not enforced here: a static QR legitimately carries none, and the
+ * payment confirmation screen must show the merchant name before an amount is
+ * entered. That name is where a user catches a misdirected or spoofed QR.
  */
 export async function decodeQr(encoded: string): Promise<VerifiedQr> {
   const d = encoded.startsWith('chak://pay?d=') ? encoded.slice('chak://pay?d='.length) : encoded;
@@ -82,7 +82,7 @@ export async function decodeQr(encoded: string): Promise<VerifiedQr> {
     throw new AppError('QR_INVALID', 400);
   }
 
-  // 1. HMAC 서명 — timingSafeEqual
+  // 1. HMAC signature — timingSafeEqual
   const { sig, ...rest } = parsed;
   const expected = sign(rest);
   const a = Buffer.from(sig, 'hex');
@@ -91,12 +91,12 @@ export async function decodeQr(encoded: string): Promise<VerifiedQr> {
     throw new AppError('QR_INVALID', 400);
   }
 
-  // 2. 만료
+  // 2. Expiry
   if (parsed.exp && parsed.exp * 1000 < Date.now()) {
     throw new AppError('QR_EXPIRED', 400);
   }
 
-  // 3. nonce 미사용 (동적 QR 1회용)
+  // 3. Nonce unused (dynamic QR is single-use)
   if (parsed.nonce) {
     const row = await q1<{ used_at: string | null }>(
       `SELECT used_at FROM qr_codes WHERE nonce=$1`,
@@ -113,7 +113,7 @@ export async function decodeQr(encoded: string): Promise<VerifiedQr> {
   };
 }
 
-/** 결제용 검증 — 정적 QR이면 사용자가 입력한 금액이 있어야 한다 */
+/** Payment-time verification — a static QR requires a user-entered amount */
 export async function verifyQr(encoded: string, userAmount?: bigint): Promise<VerifiedQr> {
   const qr = await decodeQr(encoded);
   const amount = qr.amount ?? userAmount ?? null;

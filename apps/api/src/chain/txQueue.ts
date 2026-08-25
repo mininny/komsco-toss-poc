@@ -16,7 +16,7 @@ import { logger } from '../lib/logger.ts';
 import { recordActivity } from '../realtime/activity.ts';
 
 export interface SubmitArgs {
-  /** 도메인 단계마다 안정적인 키. 재시작/중복 worker가 같은 tx로 수렴한다. */
+  /** Key stable per domain step, so restarts and duplicate workers converge on one tx. */
   operationKey?: string;
   relayer: RelayerName;
   to: Hex;
@@ -57,9 +57,12 @@ export class ChainRevert extends Error {
   }
 }
 
-/** 전송은 영속화됐지만 아직 receipt를 얻지 못했다. 도메인 상태를 failed로 만들면 안 된다. */
+/** Send is persisted but no receipt yet. Domain state must not be marked failed. */
 export class ChainPending extends Error {
-  constructor(readonly txId: string, readonly hash: Hex | null) {
+  constructor(
+    readonly txId: string,
+    readonly hash: Hex | null,
+  ) {
     super(`transaction still pending: ${hash ?? txId}`);
     this.name = 'ChainPending';
   }
@@ -92,7 +95,8 @@ const OPERATION_LABEL: Record<string, string> = {
 
 function operationLabel(label: string): string {
   if (OPERATION_LABEL[label]) return OPERATION_LABEL[label];
-  if (label.startsWith('reset:')) return `초기화 · ${OPERATION_LABEL[label.slice(6)] ?? label.slice(6)}`;
+  if (label.startsWith('reset:'))
+    return `초기화 · ${OPERATION_LABEL[label.slice(6)] ?? label.slice(6)}`;
   return label;
 }
 
@@ -123,13 +127,13 @@ interface AttemptRow {
 }
 
 /**
- * 트랜잭션 제출 (spec §6.3, §8.6).
+ * Transaction submission (spec §6.3, §8.6).
  *
- *   nonce 할당 → chain_txs 기록 → 서명·전송   [릴레이어별 advisory lock 안에서 직렬화]
- *   → receipt 대기                             [lock 밖]
+ *   assign nonce → record in chain_txs → sign and send   [serialized under a per-relayer advisory lock]
+ *   → await receipt                                      [outside the lock]
  *
- * 트랜잭션은 전송 전에 반드시 DB에 먼저 기록한다. 크래시해도 어떤 nonce로 무엇을
- * 보냈는지 복원할 수 있어야 하기 때문이다.
+ * A transaction is always recorded in the DB before it is sent, so a crash still
+ * leaves a record of what was sent under which nonce.
  */
 export async function submit(a: SubmitArgs): Promise<SubmitResult> {
   const data = encodeFunctionData({
@@ -155,7 +159,7 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
     let row = a.operationKey
       ? await q1<TxRow>(`SELECT * FROM chain_txs WHERE operation_key=$1`, [a.operationKey])
       : null;
-    // 사전 시뮬레이션과 같이 구해 온 가스·수수료. 서명 단계에서 재조회를 없앤다.
+    // Gas and fees fetched alongside the preflight, so signing needs no re-read.
     let hints: TxHints | undefined;
 
     if (row) {
@@ -168,20 +172,29 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
         throw new Error(`chain operation key reused with different transaction: ${a.operationKey}`);
       }
       if (row.status === 'mined') {
-        recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 확인됨 (재사용)`, {
-          operation: a.operationKey,
-          action: a.functionName ?? a.label,
-          transactionHash: row.hash,
-          blockNumber: row.block_number,
-        }, 'debug');
+        recordActivity(
+          'contract',
+          `${operationLabel(a.label)} 트랜잭션 확인됨 (재사용)`,
+          {
+            operation: a.operationKey,
+            action: a.functionName ?? a.label,
+            transactionHash: row.hash,
+            blockNumber: row.block_number,
+          },
+          'debug',
+        );
         return resultFromRow(row);
       }
       if (row.status === 'reverted') {
-        throw new ChainRevert(undefined, undefined, row.revert_reason ?? `tx reverted: ${row.hash}`);
+        throw new ChainRevert(
+          undefined,
+          undefined,
+          row.revert_reason ?? `tx reverted: ${row.hash}`,
+        );
       }
     } else {
-      // 새 작업만 사전 시뮬레이션한다. 복구 중에는 이미 체인에 반영되어 같은
-      // simulation이 RefAlreadyUsed로 실패할 수 있으므로 다시 돌리면 안 된다.
+      // Only new operations are preflighted. During recovery the effect is already
+      // on chain, so the same simulation can fail with RefAlreadyUsed.
       hints = await preflight(a, account);
       row = await reserveTransaction(a);
       recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 대기열 등록`, {
@@ -206,14 +219,16 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
       if (!attempt.sent_at) await broadcastAttempt(row, attempt);
     }
 
-    // 15초 뒤에도 포함되지 않으면 동일 nonce와 1.25배 fee로 한 번 교체한다.
+    // Not included after 15s: replace once at the same nonce with 1.25x fees.
     let receipt = await findReceipt(row.id, 15_000);
     if (!receipt) {
-      const latest = (await q<AttemptRow>(
-        `SELECT attempt, hash, raw_tx, sent_at FROM chain_tx_attempts
+      const latest = (
+        await q<AttemptRow>(
+          `SELECT attempt, hash, raw_tx, sent_at FROM chain_tx_attempts
          WHERE chain_tx_id=$1 ORDER BY attempt DESC LIMIT 1`,
-        [row.id],
-      ))[0]!;
+          [row.id],
+        )
+      )[0]!;
       const replacement = await prepareAttempt(row, latest.attempt + 1, latest.raw_tx);
       await broadcastAttempt(row, replacement);
       receipt = await findReceipt(row.id, 45_000);
@@ -224,16 +239,21 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
         `SELECT hash FROM chain_tx_attempts WHERE chain_tx_id=$1 ORDER BY attempt DESC LIMIT 1`,
         [row.id],
       );
-      recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 처리 대기 중`, {
-        operation: a.operationKey,
-        transactionId: row.id,
-        transactionHash: latest?.hash ?? null,
-      }, 'warn');
+      recordActivity(
+        'contract',
+        `${operationLabel(a.label)} 트랜잭션 처리 대기 중`,
+        {
+          operation: a.operationKey,
+          transactionId: row.id,
+          transactionHash: latest?.hash ?? null,
+        },
+        'warn',
+      );
       throw new ChainPending(row.id, latest?.hash ?? null);
     }
 
     const { hash, value } = receipt;
-    // 이 블록을 목격했다 — 다음 사전 시뮬레이션은 최소한 여기까지 반영된 뷰에서 돌아야 한다
+    // This block was witnessed — the next preflight must run on a view at least this far along
     noteConfirmedBlock(value.blockNumber);
     if (value.status === 'reverted') {
       await exec(
@@ -241,12 +261,17 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
                  revert_reason=$5, updated_at=now() WHERE id=$1`,
         [row.id, hash, String(value.gasUsed), String(value.blockNumber), `tx reverted: ${hash}`],
       );
-      recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 되돌림`, {
-        operation: a.operationKey,
-        action: a.functionName ?? a.label,
-        transactionHash: hash,
-        blockNumber: value.blockNumber,
-      }, 'error');
+      recordActivity(
+        'contract',
+        `${operationLabel(a.label)} 트랜잭션 되돌림`,
+        {
+          operation: a.operationKey,
+          action: a.functionName ?? a.label,
+          transactionHash: hash,
+          blockNumber: value.blockNumber,
+        },
+        'error',
+      );
       throw new ChainRevert(undefined, undefined, `tx reverted: ${hash}`);
     }
 
@@ -254,7 +279,13 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
       `UPDATE chain_txs
        SET status='mined', hash=$2, gas_used=$3, eff_gas_price=$4, block_number=$5,
            updated_at=now() WHERE id=$1`,
-      [row.id, hash, String(value.gasUsed), String(value.effectiveGasPrice), String(value.blockNumber)],
+      [
+        row.id,
+        hash,
+        String(value.gasUsed),
+        String(value.effectiveGasPrice),
+        String(value.blockNumber),
+      ],
     );
     recordActivity('contract', `${operationLabel(a.label)} 트랜잭션 확정`, {
       operation: a.operationKey,
@@ -265,7 +296,10 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
       blockNumber: value.blockNumber,
       gasUsed: value.gasUsed,
     });
-    logger.info({ activity: false, label: a.label, hash, gasUsed: String(value.gasUsed) }, 'tx mined');
+    logger.info(
+      { activity: false, label: a.label, hash, gasUsed: String(value.gasUsed) },
+      'tx mined',
+    );
     return {
       txId: row.id,
       hash,
@@ -277,15 +311,16 @@ async function submitEncoded(a: EncodedSubmitArgs): Promise<SubmitResult> {
 }
 
 /**
- * 전송 전 사전 시뮬레이션.
+ * Pre-send simulation.
  *
- * 앞 단계에서 확정된 트랜잭션에 기대는 호출이 많다(예: PB 예치는 바로 앞의
- * transferFrom으로 릴레이어가 받은 잔액을 쓴다). 노드 시야가 그 블록에 아직
- * 닿지 않았으면 멀쩡한 호출이 revert로 돌아오므로, 워터마크까지 기다린 뒤에 본다.
+ * Many calls depend on a transaction confirmed one step earlier (a PB deposit
+ * spends the balance the relayer received from the preceding transferFrom). If the
+ * node's view has not reached that block, a sound call comes back as a revert, so
+ * wait for the watermark first.
  *
- * 그래도 실패하면 한 번 더 본다. RPC 앞에 복제본이 여러 대면 첫 조회가 뒤처진
- * 노드에 닿을 수 있기 때문이다. 진짜 revert는 두 번째에도 그대로 revert이므로
- * 이 재시도가 실패를 숨기지 않는다 — 비용은 200ms뿐이다.
+ * On failure, look once more: behind a load-balanced RPC the first read can land on
+ * a lagging replica. A genuine revert reverts again, so the retry hides nothing and
+ * costs only 200ms.
  */
 export interface TxHints {
   gas: bigint;
@@ -294,10 +329,10 @@ export interface TxHints {
 }
 
 /**
- * 전송 전 사전 점검 + 서명에 필요한 값 수집.
+ * Pre-send check plus the values signing needs.
  *
- * 시뮬레이션(eth_call)·가스 추정·수수료 시세는 서로 독립이라 한꺼번에 보낸다.
- * 순서대로 하면 왕복 3~4회(~1초)지만 병렬이면 가장 느린 하나(~0.4초)로 끝난다.
+ * Simulation (eth_call), gas estimation and fee quotes are independent, so they go
+ * out together: 3-4 sequential round trips (~1s) collapse to the slowest one (~0.4s).
  */
 async function preflight(
   a: EncodedSubmitArgs,
@@ -308,10 +343,10 @@ async function preflight(
     publicClient.estimateGas({ account, to: a.to, data: a.data, value: a.value });
   const readHead = () => publicClient.getBlockNumber({ cacheTime: 0 });
 
-  // 앞 단계가 방금 확정됐다면 노드 시야가 아직 그 블록을 못 봤을 수 있다. 실제로
-  // PB 예치는 자금 인수 receipt 직후에 이어지므로 매번 이 상황이다 — 실패를 맞고
-  // 재시도하는 것보다 200ms 기다리고 한 번에 통과하는 편이 빠르고, 로그도 조용하다.
-  // 워터마크가 오래됐으면(=한동안 확정이 없었으면) 확인하지 않는다.
+  // If the previous step just confirmed, the node's view may not have that block
+  // yet. PB deposits follow the transferFrom receipt immediately, so they hit this
+  // every time — waiting 200ms and passing once beats failing and retrying, and it
+  // keeps the log quiet. A stale watermark (no recent confirmation) skips the check.
   if (confirmedHeadIsFresh()) await awaitHead(readHead, confirmedHead(), { timeoutMs: 2_000 });
 
   try {
@@ -321,39 +356,48 @@ async function preflight(
     const target = confirmedHead();
     if (target <= 0n) throw toChainRevert(first);
 
-    // 위에서 기다리고도 실패했다면 다른 노드에 닿았을 수 있다 — 한 번 더 본다
+    // Failing after that wait suggests a different node answered — look once more
     const reached = await awaitHead(readHead, target, { timeoutMs: 2_000 });
     let hints: TxHints;
     try {
       const [, gas, fees] = await Promise.all([simulate(), estimate(), currentFees()]);
       hints = { gas, ...fees };
     } catch {
-      throw toChainRevert(first); // 두 번째도 실패 = 진짜 revert
+      throw toChainRevert(first); // failed twice = genuine revert
     }
-    recordActivity('contract', `${operationLabel(a.label)} 사전 시뮬레이션 재시도 후 통과`, {
-      operation: a.operationKey,
-      blockNumber: target,
-      head: reached.head,
-    }, 'debug');
+    recordActivity(
+      'contract',
+      `${operationLabel(a.label)} 사전 시뮬레이션 재시도 후 통과`,
+      {
+        operation: a.operationKey,
+        blockNumber: target,
+        head: reached.head,
+      },
+      'debug',
+    );
     return hints;
   }
 }
 
 /**
- * 가스 수수료 시세 캐시.
+ * Gas fee cache.
  *
- * estimateFeesPerGas는 왕복 2회(블록 조회 + priority fee)로 ~390ms가 든다. 충전
- * 한 건이 트랜잭션 3개를 연달아 내보내는데 그 사이 몇 초 만에 시세가 의미 있게
- * 변하지 않으므로, 짧게 재사용해 두 번의 왕복을 아낀다.
+ * estimateFeesPerGas costs ~390ms over two round trips (block read + priority fee).
+ * A single charge fires three transactions back to back and the price does not move
+ * meaningfully in those seconds, so reuse it briefly and save the round trips.
  *
- * 시세가 급등해 저평가로 묶이는 경우는 기존 가스 인상 재전송 경로가 처리한다.
+ * A price spike that leaves a transaction underpriced is handled by the existing
+ * fee-bump replacement path.
  */
 const FEE_CACHE_MS = 3_000;
 let feeCache: { at: number; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | null = null;
 
 async function currentFees(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
   if (feeCache && Date.now() - feeCache.at < FEE_CACHE_MS) {
-    return { maxFeePerGas: feeCache.maxFeePerGas, maxPriorityFeePerGas: feeCache.maxPriorityFeePerGas };
+    return {
+      maxFeePerGas: feeCache.maxFeePerGas,
+      maxPriorityFeePerGas: feeCache.maxPriorityFeePerGas,
+    };
   }
   const fees = await publicClient.estimateFeesPerGas();
   feeCache = {
@@ -361,7 +405,10 @@ async function currentFees(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerG
     maxFeePerGas: fees.maxFeePerGas!,
     maxPriorityFeePerGas: fees.maxPriorityFeePerGas!,
   };
-  return { maxFeePerGas: feeCache.maxFeePerGas, maxPriorityFeePerGas: feeCache.maxPriorityFeePerGas };
+  return {
+    maxFeePerGas: feeCache.maxFeePerGas,
+    maxPriorityFeePerGas: feeCache.maxPriorityFeePerGas,
+  };
 }
 
 async function reserveTransaction(a: EncodedSubmitArgs): Promise<TxRow> {
@@ -371,9 +418,13 @@ async function reserveTransaction(a: EncodedSubmitArgs): Promise<TxRow> {
     try {
       await c.query('BEGIN');
       const existing = await c.query<{ next_nonce: string }>(
-        `SELECT next_nonce FROM relayer_nonces WHERE relayer=$1 FOR UPDATE`, [a.relayer],
+        `SELECT next_nonce FROM relayer_nonces WHERE relayer=$1 FOR UPDATE`,
+        [a.relayer],
       );
-      const chainNonce = await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
+      const chainNonce = await publicClient.getTransactionCount({
+        address: account.address,
+        blockTag: 'pending',
+      });
       const nonce = Math.max(chainNonce, Number(existing.rows[0]?.next_nonce ?? chainNonce));
       await c.query(
         `INSERT INTO relayer_nonces (relayer, next_nonce) VALUES ($1,$2)
@@ -406,13 +457,17 @@ async function prepareAttempt(
   const account = RELAYERS[row.relayer];
   let raw: Hex;
   if (!replaces) {
-    // 값을 전부 채워 주면 viem은 조회 없이 서명 대상만 만든다(1ms). 비워 두면
-    // eth_fillTransaction·eth_chainId·블록·수수료·가스까지 왕복 5회(~1초)를 쓴다.
-    // chain을 null로 넘기면 체인 ID를 로컬에서 못 찾아 eth_chainId를 한 번 더 부른다.
+    // Fully populated, viem just builds the signing payload with no reads (1ms).
+    // Left blank it spends 5 round trips (~1s) on eth_fillTransaction, eth_chainId,
+    // block, fees and gas. Passing chain as null costs another eth_chainId, since
+    // the chain ID can no longer be resolved locally.
     const ready = hints ?? {
       ...(await currentFees()),
       gas: await publicClient.estimateGas({
-        account, to: row.to_addr, data: row.data, value: BigInt(row.value),
+        account,
+        to: row.to_addr,
+        data: row.data,
+        value: BigInt(row.value),
       }),
     };
     const request = await walletClients[row.relayer].prepareTransactionRequest({
@@ -468,15 +523,23 @@ async function broadcastAttempt(row: TxRow, attempt: AttemptRow): Promise<void> 
     await publicClient.sendRawTransaction({ serializedTransaction: attempt.raw_tx });
   } catch (e: any) {
     const message = String(e?.shortMessage ?? e?.message ?? e).toLowerCase();
-    // 재시작 뒤 같은 원문을 다시 보내면 노드가 이미 보유/채굴했다는 응답을 줄 수 있다.
+    // Resending the same raw tx after a restart can draw "already known" or "nonce too low".
     if (!message.includes('already known') && !message.includes('nonce too low')) {
-      recordActivity('contract', `${operationLabel(row.label)} 트랜잭션 브로드캐스트 지연`, {
-        transactionId: row.id,
-        transactionHash: attempt.hash,
-        attempt: attempt.attempt,
-        error: e,
-      }, 'warn');
-      logger.warn({ activity: false, err: e, txId: row.id, hash: attempt.hash }, 'raw transaction broadcast deferred');
+      recordActivity(
+        'contract',
+        `${operationLabel(row.label)} 트랜잭션 브로드캐스트 지연`,
+        {
+          transactionId: row.id,
+          transactionHash: attempt.hash,
+          attempt: attempt.attempt,
+          error: e,
+        },
+        'warn',
+      );
+      logger.warn(
+        { activity: false, err: e, txId: row.id, hash: attempt.hash },
+        'raw transaction broadcast deferred',
+      );
       throw new ChainPending(row.id, attempt.hash);
     }
   }
@@ -500,14 +563,15 @@ async function findReceipt(txId: string, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const attempts = await q<{ hash: Hex }>(
-      `SELECT hash FROM chain_tx_attempts WHERE chain_tx_id=$1 ORDER BY attempt DESC`, [txId],
+      `SELECT hash FROM chain_tx_attempts WHERE chain_tx_id=$1 ORDER BY attempt DESC`,
+      [txId],
     );
     for (const a of attempts) {
       try {
         const value = await publicClient.getTransactionReceipt({ hash: a.hash });
         return { hash: a.hash, value };
       } catch {
-        // 아직 미채굴
+        // not mined yet
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -516,7 +580,12 @@ async function findReceipt(txId: string, timeoutMs: number) {
 }
 
 function resultFromRow(row: TxRow): SubmitResult {
-  if (!row.hash || row.gas_used === null || row.eff_gas_price === null || row.block_number === null) {
+  if (
+    !row.hash ||
+    row.gas_used === null ||
+    row.eff_gas_price === null ||
+    row.block_number === null
+  ) {
     throw new Error(`mined transaction is missing receipt fields: ${row.id}`);
   }
   return {
@@ -528,7 +597,7 @@ function resultFromRow(row: TxRow): SubmitResult {
   };
 }
 
-/** 부팅 시 릴레이어 nonce 재동기화 (spec §6.3) */
+/** Resyncs relayer nonces at boot (spec §6.3) */
 export async function resyncNonces(): Promise<void> {
   for (const [name, account] of Object.entries(RELAYERS)) {
     const onchain = await publicClient.getTransactionCount({
@@ -550,16 +619,15 @@ export async function resyncNonces(): Promise<void> {
   }
 }
 
-/** viem 에러에서 커스텀 에러 이름을 추출한다 */
+/** Extracts the custom error name from a viem error */
 export function toChainRevert(e: unknown): ChainRevert {
   if (e instanceof BaseError) {
     const reverted = e.walk((x) => x instanceof ContractFunctionRevertedError) as
-      | ContractFunctionRevertedError
-      | undefined;
+      ContractFunctionRevertedError | undefined;
     if (reverted?.data?.errorName) {
       return new ChainRevert(reverted.data.errorName, reverted.data.args, e.shortMessage);
     }
-    // raw data가 있으면 전 컨트랙트 ABI로 디코딩 시도
+    // With raw data available, try decoding against every contract ABI
     const raw = (e as any)?.cause?.data ?? (e as any)?.data;
     if (typeof raw === 'string' && raw.startsWith('0x') && raw.length >= 10) {
       try {

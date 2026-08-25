@@ -1,4 +1,10 @@
-import { KRWMockAbi, ChakExchangeAbi, LocalCurrencyTokenAbi, SubsidyTreasuryAbi, KYCRegistryAbi } from '@chak/shared';
+import {
+  KRWMockAbi,
+  ChakExchangeAbi,
+  LocalCurrencyTokenAbi,
+  SubsidyTreasuryAbi,
+  KYCRegistryAbi,
+} from '@chak/shared';
 import type { Address } from '@chak/shared';
 import { keccak256, toHex } from 'viem';
 import { pool, q, q1, exec } from '../db/index.ts';
@@ -11,19 +17,19 @@ import { seed } from './seed.ts';
 import { logger } from '../lib/logger.ts';
 
 /**
- * demo:reset (spec §2.5) — 시연 반복 실행용 초기화.
+ * demo:reset (spec §2.5) — reset for repeated demo runs.
  *
- * 온체인은 되감을 수 없으므로 "잔액을 초기값으로 맞추는" 방식이다.
- * 성공 판정: /admin/metrics 의 I1 게이지가 0 / 0 / delta 0.
+ * The chain cannot be rewound, so this restores balances to their initial values.
+ * Success: the I1 gauge on /admin/metrics reads 0 / 0 / delta 0.
  *
- *   1. 앱 테이블 트렁케이트 (actors·wallets 유지 — 지갑 주소 고정)
- *   2. 잔여 LCT 전량 소각
- *      사용자 지자체지갑의 LCT는 redeem이 불가하므로(NotActiveMerchant),
- *      forceTransfer로 회수용 가맹점 지갑에 옮긴 뒤 redeem한다.
- *   3. 사용자 개인지갑 mKRW를 초기값으로 재설정
- *   4. 할인 예산 재편성
- *   5. KYC 갱신 / 동결 해제
- *   6. relayer nonce 재동기화
+ *   1. Truncate app tables (actors and wallets are kept so addresses stay fixed)
+ *   2. Burn all remaining LCT.
+ *      LCT in a user's gov wallet cannot be redeemed (NotActiveMerchant), so
+ *      forceTransfer moves it to a collection merchant wallet and redeems there.
+ *   3. Reset user personal wallet mKRW to the initial value
+ *   4. Rebuild the discount budget
+ *   5. Refresh KYC / unfreeze
+ *   6. Resync relayer nonces
  */
 export async function reset(): Promise<void> {
   await migrate();
@@ -44,8 +50,12 @@ export async function reset(): Promise<void> {
     for (const w of govs) {
       if ((await lct.read.frozen([w.address as Address])) as boolean) {
         await submit({
-          relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
-          functionName: 'unfreeze', args: [w.address as Address], label: 'reset:prePbUnfreeze',
+          relayer: 'operator',
+          to: config.addr.lct,
+          abi: LocalCurrencyTokenAbi,
+          functionName: 'unfreeze',
+          args: [w.address as Address],
+          label: 'reset:prePbUnfreeze',
         });
       }
       const hidden = await privacy.balanceOf(w.address as Address);
@@ -56,65 +66,84 @@ export async function reset(): Promise<void> {
            AND status<>'completed' ORDER BY created_at DESC LIMIT 1`,
         [w.address.toLowerCase()],
       );
-      const operationKey = pending?.operation_key ??
-        `reset:pb:${w.address.toLowerCase()}:${Date.now()}`;
+      const operationKey =
+        pending?.operation_key ?? `reset:pb:${w.address.toLowerCase()}:${Date.now()}`;
       await privacy.unshield(w.address as Address, hidden, operationKey);
     }
   }
 
-  // ── 1. 앱 테이블 초기화 ──────────────────────────────────────────
+  // ── 1. Reset app tables ─────────────────────────────────────────
   await exec(`TRUNCATE cancel_requests, payments, qr_codes, redemptions, withdrawals, charges,
               idempotency_keys, state_events, outbox, latency_samples, audit_reads,
               recovery_jobs, shielded_entries, shielded_balances, pb_operations, chain_txs
               RESTART IDENTITY CASCADE`);
   logger.info('app tables truncated');
 
-  // ── 2. 잔여 LCT 전량 소각 ───────────────────────────────────────
-  // forceTransfer는 동결된 출발지만 허용한다. 먼저 목적지와 전체 지갑을 해제해
-  // pool drain이 정책 훅을 통과하게 한 뒤, 회수할 출발지만 다시 동결한다.
+  // ── 2. Burn all remaining LCT ───────────────────────────────────
+  // forceTransfer only allows a frozen source. Unfreeze the destination and all
+  // wallets first so the pool drain passes the policy hook, then refreeze just the
+  // sources being collected from.
   for (const w of govs) {
     if ((await lct.read.frozen([w.address as Address])) as boolean) {
       await submit({
-        relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
-        functionName: 'unfreeze', args: [w.address as Address], label: 'reset:preUnfreeze',
+        relayer: 'operator',
+        to: config.addr.lct,
+        abi: LocalCurrencyTokenAbi,
+        functionName: 'unfreeze',
+        args: [w.address as Address],
+        label: 'reset:preUnfreeze',
       });
     }
   }
 
-  // 2a. 풀에 있는 LCT를 원소유자 대신 회수 지갑으로 인출
+  // 2a. Withdraw pool LCT to the collection wallet instead of the original owners
   const poolBal = (await lct.read.balanceOf([config.addr.privacyPool])) as bigint;
   if (poolBal > 0n && sink && privacy.kind === 'mock') {
     await submit({
-      relayer: 'pbRelayer', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
-      functionName: 'transfer', args: [sink, poolBal], label: 'reset:unshield',
+      relayer: 'pbRelayer',
+      to: config.addr.lct,
+      abi: LocalCurrencyTokenAbi,
+      functionName: 'transfer',
+      args: [sink, poolBal],
+      label: 'reset:unshield',
     });
     logger.info({ amount: String(poolBal) }, 'pool drained to sink merchant');
   } else if (poolBal > 0n && privacy.kind === 'pb') {
-    throw new Error(`PB pool still holds ${poolBal} LCT after account unshield; check PB fees/in-flight notes`);
+    throw new Error(
+      `PB pool still holds ${poolBal} LCT after account unshield; check PB fees/in-flight notes`,
+    );
   }
 
-  // 2b. 각 지갑의 공개 LCT를 회수 지갑으로 모은다
+  // 2b. Collect each wallet's public LCT into the collection wallet
   for (const w of govs) {
     const bal = (await lct.read.balanceOf([w.address as Address])) as bigint;
     if (bal === 0n || w.address === sink) continue;
     await submit({
-      relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
-      functionName: 'freeze', args: [w.address as Address], label: 'reset:freeze',
+      relayer: 'operator',
+      to: config.addr.lct,
+      abi: LocalCurrencyTokenAbi,
+      functionName: 'freeze',
+      args: [w.address as Address],
+      label: 'reset:freeze',
     });
     await submit({
-      relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
+      relayer: 'operator',
+      to: config.addr.lct,
+      abi: LocalCurrencyTokenAbi,
       functionName: 'forceTransfer',
       args: [w.address as Address, sink!, bal, 'demo reset'],
       label: 'reset:forceTransfer',
     });
   }
 
-  // 2c. 회수 지갑에서 전량 redeem → LCT 소각, mKRW 수령
+  // 2c. Redeem everything from the collection wallet: LCT burned, mKRW received
   if (sink) {
     const bal = (await lct.read.balanceOf([sink])) as bigint;
     if (bal > 0n) {
       await submit({
-        relayer: 'relayerA', to: config.addr.exchange, abi: ChakExchangeAbi,
+        relayer: 'relayerA',
+        to: config.addr.exchange,
+        abi: ChakExchangeAbi,
         functionName: 'redeem',
         args: [sink, bal, keccak256(toHex(`reset-${Date.now()}`))],
         label: 'reset:redeem',
@@ -123,73 +152,100 @@ export async function reset(): Promise<void> {
     }
   }
 
-  // ── 3~4. mKRW 잔액 재설정 ───────────────────────────────────────
+  // ── 3-4. Reset mKRW balances ────────────────────────────────────
   for (const w of wallets) {
-    const target =
-      w.kind === 'personal' && w.role === 'user' ? config.demo.initialMkrw : 0n;
+    const target = w.kind === 'personal' && w.role === 'user' ? config.demo.initialMkrw : 0n;
     const bal = (await krw.read.balanceOf([w.address as Address])) as bigint;
     if (bal > target) {
       await submit({
-        relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
-        functionName: 'burnFrom', args: [w.address as Address, bal - target],
+        relayer: 'operator',
+        to: config.addr.krw,
+        abi: KRWMockAbi,
+        functionName: 'burnFrom',
+        args: [w.address as Address, bal - target],
         label: 'reset:burn',
       });
     } else if (bal < target) {
       await submit({
-        relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
-        functionName: 'mint', args: [w.address as Address, target - bal],
+        relayer: 'operator',
+        to: config.addr.krw,
+        abi: KRWMockAbi,
+        functionName: 'mint',
+        args: [w.address as Address, target - bal],
         label: 'reset:mint',
       });
     }
   }
 
-  // 할인 예산 재편성
+  // Rebuild the discount budget
   const budget = (await subsidy.read.available()) as bigint;
   if (budget < config.demo.subsidyBudget) {
     const need = config.demo.subsidyBudget - budget;
     const opAddr = config.addr.operator;
     await submit({
-      relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
-      functionName: 'mint', args: [opAddr, need], label: 'reset:mintBudget',
+      relayer: 'operator',
+      to: config.addr.krw,
+      abi: KRWMockAbi,
+      functionName: 'mint',
+      args: [opAddr, need],
+      label: 'reset:mintBudget',
     });
     await submit({
-      relayer: 'operator', to: config.addr.krw, abi: KRWMockAbi,
-      functionName: 'approve', args: [config.addr.subsidy, need], label: 'reset:approve',
+      relayer: 'operator',
+      to: config.addr.krw,
+      abi: KRWMockAbi,
+      functionName: 'approve',
+      args: [config.addr.subsidy, need],
+      label: 'reset:approve',
     });
     await submit({
-      relayer: 'operator', to: config.addr.subsidy, abi: SubsidyTreasuryAbi,
-      functionName: 'fund', args: [need], label: 'reset:fund',
+      relayer: 'operator',
+      to: config.addr.subsidy,
+      abi: SubsidyTreasuryAbi,
+      functionName: 'fund',
+      args: [need],
+      label: 'reset:fund',
     });
   }
 
-  // ── 5. KYC 갱신 / 동결 해제 ─────────────────────────────────────
+  // ── 5. Refresh KYC / unfreeze ───────────────────────────────────
   const expiry = BigInt(Math.floor(Date.now() / 1000) + 365 * 24 * 3600);
   for (const w of govs) {
     if (w.role === 'user') {
       const valid = (await kycRegistry.read.isValid([w.address as Address])) as boolean;
       if (!valid) {
         await submit({
-          relayer: 'operator', to: config.addr.kyc, abi: KYCRegistryAbi,
-          functionName: 'setKYC', args: [w.address as Address, expiry], label: 'reset:kyc',
+          relayer: 'operator',
+          to: config.addr.kyc,
+          abi: KYCRegistryAbi,
+          functionName: 'setKYC',
+          args: [w.address as Address, expiry],
+          label: 'reset:kyc',
         });
       }
     }
     const frozen = (await lct.read.frozen([w.address as Address])) as boolean;
     if (frozen) {
       await submit({
-        relayer: 'operator', to: config.addr.lct, abi: LocalCurrencyTokenAbi,
-        functionName: 'unfreeze', args: [w.address as Address], label: 'reset:unfreeze',
+        relayer: 'operator',
+        to: config.addr.lct,
+        abi: LocalCurrencyTokenAbi,
+        functionName: 'unfreeze',
+        args: [w.address as Address],
+        label: 'reset:unfreeze',
       });
     }
   }
 
-  // ── 6. 런타임 생성 계정 정리 ────────────────────────────────────
+  // ── 6. Clean up runtime-created accounts ────────────────────────
   //
-  // 로그인 화면에서 만든 계정(slug: user-xxxxxx / merchant-xxxxxx)은 시연이
-  // 반복될수록 쌓인다. 잔액은 위에서 이미 회수됐으므로 여기서 명부만 지우면
-  // 로그인 목록이 페르소나 9인으로 되돌아간다. 시드 계정은 slug에 하이픈이
-  // 없으므로 패턴만으로 안전하게 구분된다.
-  const removed = await exec(`DELETE FROM actors WHERE slug LIKE 'user-%' OR slug LIKE 'merchant-%'`);
+  // Accounts created from the login screen (slug: user-xxxxxx / merchant-xxxxxx)
+  // accumulate across repeated demos. Balances were already collected above, so
+  // deleting the registry entries here returns the login list to the 9 personas.
+  // Seed accounts have no hyphen in their slug, so the pattern separates them safely.
+  const removed = await exec(
+    `DELETE FROM actors WHERE slug LIKE 'user-%' OR slug LIKE 'merchant-%'`,
+  );
   if (removed > 0) logger.info({ removed }, 'runtime-created actors removed');
   await exec(
     `DELETE FROM pb_accounts p
@@ -198,7 +254,7 @@ export async function reset(): Promise<void> {
      )`,
   );
 
-  // ── 7. 재시딩 + 검증 ────────────────────────────────────────────
+  // ── 7. Reseed and verify ────────────────────────────────────────
   await seed();
 
   const [collateral, issued] = await Promise.all([

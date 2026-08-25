@@ -1,6 +1,6 @@
 import { keccak256, toHex } from 'viem';
 import { ChakExchangeAbi, KRWMockAbi, payoutLimits } from '@chak/shared';
-import { q1, q, exec } from '../db/index.ts';
+import { q1, exec } from '../db/index.ts';
 import { config } from '../config.ts';
 import { submit, toChainRevert, ChainPending, ChainRevert } from '../chain/txQueue.ts';
 import { privacy } from '../privacy/index.ts';
@@ -10,21 +10,19 @@ import { publishBoth, topics } from '../realtime/sse.ts';
 import { loadActor } from '../lib/auth.ts';
 import { krw, publicClient } from '../chain/client.ts';
 import { awaitHead, confirmedHead, confirmedHeadIsFresh } from '../chain/head.ts';
-import { accountFromEncrypted } from '../chain/keystore.ts';
-import { logger } from '../lib/logger.ts';
 import { crashPoint } from '../lib/chaos.ts';
 import { OPEN_CANCEL_STATUSES } from './cancel.ts';
 
 /**
- * 정산 / 출금 (spec §4.3, §4.4, §10.4)
+ * Redemption / withdrawal (spec §4.3, §4.4, §10.4)
  *
- * 정산:  created → unshield_submitted → unshielded → redeem_submitted → completed
- * 출금:  created → submitted → completed
+ * Redemption: created → unshield_submitted → unshielded → redeem_submitted → completed
+ * Withdrawal: created → submitted → completed
  */
 
-// ─── 소프트 홀드 (spec §5.4, D6) ────────────────────────────────────
-// 아직 결말이 나지 않은 취소 금액만큼 인출 가능액을 차감한다.
-// 운영자 담보금 적립이 아니라 가맹점 자기 자금의 인출 순서 조정일 뿐이다.
+// ─── Soft hold (spec §5.4, D6) ──────────────────────────────────────
+// Subtracts still-open cancel amounts from what can be paid out. Not an operator
+// collateral reserve — only a reordering of the merchant's own funds.
 
 export async function pendingCancelTotal(merchantId: string): Promise<bigint> {
   const r = await q1<{ sum: string }>(
@@ -38,19 +36,21 @@ export async function pendingCancelTotal(merchantId: string): Promise<bigint> {
 export async function merchantSummary(merchantId: string) {
   const m = await loadActor(merchantId);
 
-  // 방금 확정시킨 블록을 노드가 아직 못 봤을 수 있다 (chain/head.ts).
+  // The node may not have seen the block just confirmed (chain/head.ts).
   //
-  // '출금하기'는 상환 receipt를 받은 그 자리에서 이 요약을 다시 읽는다. 그런데
-  // 상환으로 찍힌 mKRW가 아직 보이지 않는 뷰에 닿으면 정산 지갑이 상환 전 잔액으로
-  // 읽히고, 바로 뒤 출금 관문이 자기가 방금 만든 돈을 못 찾아 되돌아섰다 — 상환은
-  // 이미 체인에 나간 뒤라 원화가 정산 지갑에 갇혔다. 필요한 금액이 딱 맞아떨어지게
-  // 계산되므로 한 블록만 늦어도 걸린다.
+  // Payout re-reads this summary the moment the redemption receipt lands. On a
+  // replica that has not caught up, the settlement wallet reads at its
+  // pre-redemption balance and the withdrawal gate then rejects money it just
+  // created — the redemption is already on-chain, so the KRW is stranded in the
+  // settlement wallet. Amounts are computed to land exactly, so one stale block
+  // is enough to trip it.
   //
-  // preflight가 시뮬레이션 앞에서 하는 것과 같은 기다림이다. 워터마크가 오래됐으면
-  // (=한동안 확정이 없었으면) 확인하지 않으므로 평소 조회에는 왕복이 붙지 않는다.
+  // Same wait preflight does before simulating. Skipped when the watermark is stale
+  // (nothing confirmed recently), so ordinary reads pay no extra round-trip.
   if (confirmedHeadIsFresh()) {
-    await awaitHead(() => publicClient.getBlockNumber({ cacheTime: 0 }), confirmedHead(),
-      { timeoutMs: 2_000 });
+    await awaitHead(() => publicClient.getBlockNumber({ cacheTime: 0 }), confirmedHead(), {
+      timeoutMs: 2_000,
+    });
   }
 
   const [shielded, openLct, mkrw, personalMkrw, hold, pendingCount] = await Promise.all([
@@ -60,8 +60,9 @@ export async function merchantSummary(merchantId: string) {
       return (await lct.read.balanceOf([m.gov])) as bigint;
     })(),
     krw.read.balanceOf([m.gov]) as Promise<bigint>,
-    // 출금 지갑에 실제로 쌓인 돈. 가맹점 앱의 '출금 지갑' 칸이 여태 정산 지갑의
-    // 원화를 적고 있어서, 출금이 끝날 때마다 0원으로 되돌아갔다.
+    // What actually sits in the payout wallet. The merchant app's payout-wallet
+    // field used to show the settlement wallet's KRW, so it reset to zero after
+    // every withdrawal.
     krw.read.balanceOf([m.personal]) as Promise<bigint>,
     config.app.cancelSoftHold ? pendingCancelTotal(merchantId) : Promise.resolve(0n),
     q1<{ n: string }>(
@@ -88,15 +89,14 @@ export async function merchantSummary(merchantId: string) {
 }
 
 /**
- * 막힌 이유를 이름 그대로 말한다.
+ * Name the actual reason a payout was blocked.
  *
- * 예전에는 두 경우가 한 코드를 썼다 — 취소 보류에 걸린 것과, 그냥 잔액이 모자란
- * 것. 그래서 열려 있는 취소가 하나도 없는 가맹점에게도 '취소 승인 대기 중인 금액이
- * 있어 처리할 수 없습니다'가 떴고, 오지 않을 승인을 기다리게 만들었다.
+ * Cancel-hold and plain insufficient balance used to share one code, so merchants
+ * with no open cancels were told to wait for an approval that would never come.
  *
- * 가르는 기준은 하나다 — 보류가 없었더라면 됐을 일인가. `withoutHold`는 소프트
- * 홀드를 빼기 전의 상한이므로(상환이면 상품권 잔액, 출금이면 정산 지갑 원화),
- * 그것이 요청액을 덮는데도 막혔다면 막은 것은 보류다.
+ * The test is whether it would have succeeded without the hold. `withoutHold` is the
+ * ceiling before the soft hold is subtracted (LCT balance for redemption,
+ * settlement-wallet KRW for withdrawal); if it covers the request, the hold blocked it.
  */
 export function payoutBlocked(
   withoutHold: bigint,
@@ -108,7 +108,7 @@ export function payoutBlocked(
     : new AppError('INSUFFICIENT_BALANCE', 409, detail);
 }
 
-// ─── 정산 ───────────────────────────────────────────────────────────
+// ─── Redemption ─────────────────────────────────────────────────────
 
 export async function createRedemption(merchantId: string, amount: bigint, requestedId?: string) {
   if (requestedId) {
@@ -118,12 +118,14 @@ export async function createRedemption(merchantId: string, amount: bigint, reque
         throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
       }
       await resumeRedemption(existing.id);
-      return presentRedemption((await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [existing.id]))!);
+      return presentRedemption(
+        (await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [existing.id]))!,
+      );
     }
   }
   const s = await merchantSummary(merchantId);
   if (BigInt(s.redeemable) < amount) {
-    // 보류가 없었다면 상환 상한은 상품권 잔액 전부다
+    // Without the hold, the redemption ceiling is the whole LCT balance
     throw payoutBlocked(BigInt(s.unsettledLct), amount, {
       redeemable: s.redeemable,
       softHold: s.softHold,
@@ -151,11 +153,11 @@ export async function resumeRedemption(id: string): Promise<void> {
   const amount = BigInt(r.amount);
   const started = Date.now();
 
-  // 1) 풀에서 인출 (공개 트랜잭션, 훅 통과)
+  // 1) Unshield from the pool (public transaction, passes the hooks)
   if (r.status === 'created') {
-    const openLct = (await (await import('../chain/client.ts')).lct.read.balanceOf([
-      m.gov,
-    ])) as bigint;
+    const openLct = (await (
+      await import('../chain/client.ts')
+    ).lct.read.balanceOf([m.gov])) as bigint;
     const toUnshield = amount > openLct ? amount - openLct : 0n;
     const shielded = await privacy.balanceOf(m.gov);
     if (shielded < toUnshield) {
@@ -188,7 +190,7 @@ export async function resumeRedemption(id: string): Promise<void> {
     }
   }
 
-  // 2) LCT 소각 → 동액 mKRW 지급
+  // 2) Burn LCT → pay out the same amount in mKRW
   const r2 = await q1<any>(`SELECT * FROM redemptions WHERE id=$1`, [id]);
   if (r2?.status === 'unshielded') {
     await transition('redemptions', id, 'unshielded', 'redeem_submitted');
@@ -207,7 +209,9 @@ export async function resumeRedemption(id: string): Promise<void> {
         label: 'redeem',
       });
       crashPoint('redemption.after_redeem');
-      await transition('redemptions', id, 'redeem_submitted', 'completed', { chain_tx_id: tx.txId });
+      await transition('redemptions', id, 'redeem_submitted', 'completed', {
+        chain_tx_id: tx.txId,
+      });
       await exec(`INSERT INTO latency_samples (kind, ms) VALUES ('redemption',$1)`, [
         Date.now() - started,
       ]);
@@ -239,7 +243,7 @@ export function presentRedemption(r: any) {
   };
 }
 
-// ─── 출금 (정산지갑 → 개인지갑) ─────────────────────────────────────
+// ─── Withdrawal (settlement wallet → personal wallet) ───────────────
 
 export async function createWithdrawal(merchantId: string, amount: bigint, requestedId?: string) {
   if (requestedId) {
@@ -249,12 +253,14 @@ export async function createWithdrawal(merchantId: string, amount: bigint, reque
         throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
       }
       await resumeWithdrawal(existing.id);
-      return presentWithdrawal((await q1<any>(`SELECT * FROM withdrawals WHERE id=$1`, [existing.id]))!);
+      return presentWithdrawal(
+        (await q1<any>(`SELECT * FROM withdrawals WHERE id=$1`, [existing.id]))!,
+      );
     }
   }
   const s = await merchantSummary(merchantId);
   if (BigInt(s.withdrawable) < amount) {
-    // 보류가 없었다면 출금 상한은 정산 지갑 원화 전부다
+    // Without the hold, the withdrawal ceiling is the whole settlement-wallet KRW
     throw payoutBlocked(BigInt(s.settledMkrw), amount, {
       withdrawable: s.withdrawable,
       softHold: s.softHold,
@@ -274,14 +280,14 @@ export async function createWithdrawal(merchantId: string, amount: bigint, reque
 }
 
 /**
- * 출금은 정산 지갑 → 개인 지갑의 일반 전송이다. 정산 지갑은 허용 목록 밖이라
- * 직접 제출할 수 없으므로 릴레이어가 transferFrom으로 대행한다.
+ * Withdrawal is a plain settlement-wallet → personal-wallet transfer. The settlement
+ * wallet is off the allowlist and cannot submit, so a relayer does it via transferFrom.
  *
- * 이때 spender는 Exchange가 아니라 릴레이어여야 한다 — Exchange 앞으로 준
- * 승인은 Exchange 자신이 호출할 때만 쓸 수 있기 때문이다. 따라서 정산 지갑은
- * mKRW 승인을 두 곳에 준다:
- *   → Exchange  : cancelAfterRedeem (Exchange가 내부에서 transferFrom)
- *   → RELAYER_A : 출금 (릴레이어가 직접 transferFrom)
+ * The spender must be the relayer, not the Exchange — an allowance granted to the
+ * Exchange only works when the Exchange itself calls. So the settlement wallet grants
+ * mKRW allowance in two places:
+ *   → Exchange  : cancelAfterRedeem (Exchange transferFroms internally)
+ *   → RELAYER_A : withdrawal (relayer transferFroms directly)
  * (spec §4.9 permit #3, #4)
  */
 export async function resumeWithdrawal(id: string): Promise<void> {
@@ -296,8 +302,8 @@ export async function resumeWithdrawal(id: string): Promise<void> {
   const w2 = await q1<any>(`SELECT * FROM withdrawals WHERE id=$1`, [id]);
   if (w2?.status === 'submitted') {
     try {
-      // 정산 지갑 키로 서명하되 제출은 릴레이어가 — permit 방식이 아니라
-      // 정산지갑이 Exchange에 이미 무한 승인을 준 상태이므로 transferFrom을 쓴다.
+      // The relayer submits. Not a permit flow — the settlement wallet already
+      // granted an unlimited allowance, so plain transferFrom works.
       const tx = await submit({
         operationKey: `withdrawal:${id}:transfer`,
         relayer: 'relayerA',

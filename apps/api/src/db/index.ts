@@ -1,8 +1,8 @@
 import pg from 'pg';
 import { config } from '../config.ts';
 
-// numeric(78,0) / bigint 를 문자열이 아닌 정확한 값으로 받기 위한 파서.
-// bigint는 JS number로 넘어오면 정밀도를 잃으므로 문자열로 유지하고 호출부에서 BigInt화한다.
+// Parsers that keep numeric(78,0) and bigint exact.
+// A bigint loses precision as a JS number, so keep the string and let callers BigInt it.
 pg.types.setTypeParser(20, (v) => v); // int8
 pg.types.setTypeParser(1700, (v) => v); // numeric
 
@@ -28,7 +28,7 @@ export async function exec(sql: string, params: unknown[] = []): Promise<number>
   return r.rowCount ?? 0;
 }
 
-/** 트랜잭션 헬퍼. cb 안에서 던지면 롤백된다. */
+/** Transaction helper. Throwing inside cb rolls back. */
 export async function tx<T>(cb: (c: pg.PoolClient) => Promise<T>): Promise<T> {
   const c = await pool.connect();
   try {
@@ -44,7 +44,7 @@ export async function tx<T>(cb: (c: pg.PoolClient) => Promise<T>): Promise<T> {
   }
 }
 
-/** 릴레이어별 직렬화를 위한 advisory lock */
+/** Advisory lock used to serialize per relayer */
 export async function withAdvisoryLock<T>(key: string, cb: () => Promise<T>): Promise<T> {
   const c = await pool.connect();
   try {

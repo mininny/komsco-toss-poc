@@ -5,10 +5,10 @@ import { sseHeaders } from './sseHeaders.ts';
 import { logger } from '../lib/logger.ts';
 
 /**
- * SSE 팬아웃 (spec §12).
+ * SSE fanout (spec §12).
  *
- * outbox 테이블에 먼저 기록하고 인메모리로 팬아웃한다.
- * 클라이언트는 Last-Event-ID로 재연결 시 놓친 이벤트를 복원한다.
+ * Events are written to the outbox table first, then fanned out in memory.
+ * On reconnect, clients recover missed events via Last-Event-ID.
  */
 
 type PendingEvent = { id: string; event: SseEvent };
@@ -55,8 +55,8 @@ export async function subscribe(
   reply.raw.writeHead(200, sseHeaders(reply.request.headers.origin));
   reply.raw.write(': connected\n\n');
 
-  // 먼저 구독 목록에 넣고 replay 중 들어오는 live 이벤트는 잠시 큐에 둔다.
-  // high-water mark 조회와 구독 등록 사이의 이벤트 유실 창을 없앤다.
+  // Register the subscription first and queue live events arriving during replay.
+  // This closes the loss window between reading the high-water mark and subscribing.
   const sub: Sub = { topic, reply, replaying: true, pending: [] };
   subs.add(sub);
   const high = await q<{ id: string }>(
@@ -65,7 +65,7 @@ export async function subscribe(
   );
   const highId = high[0]?.id ?? '0';
 
-  // 재연결 시 놓친 이벤트 복원
+  // Replay events missed while disconnected
   if (lastEventId) {
     let cursor = lastEventId;
     while (BigInt(cursor) < BigInt(highId)) {
@@ -84,8 +84,8 @@ export async function subscribe(
     }
   }
 
-  // replay 범위와 겹치는 live 큐 항목은 이미 위에서 전송했다. 최초 연결은
-  // 과거 replay를 하지 않으므로 연결 설정 중 큐에 들어온 항목을 모두 보낸다.
+  // Queued live events inside the replay range were already sent above. A first
+  // connection replays nothing, so everything queued during setup is sent.
   const pending = sub.pending
     .filter((p) => !lastEventId || BigInt(p.id) > BigInt(highId))
     .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
@@ -95,7 +95,7 @@ export async function subscribe(
   }
   sub.replaying = false;
 
-  // 프록시 타임아웃 방지
+  // Keepalive against proxy timeouts
   const ka = setInterval(() => {
     try {
       reply.raw.write(':ka\n\n');
@@ -117,7 +117,7 @@ export const topics = {
   admin: () => 'admin',
 };
 
-/** 운영자 콘솔은 모든 이벤트를 본다 (시연 화면용) */
+/** The operator console sees every event (for the demo screen) */
 export async function publishBoth(topic: string, event: SseEvent): Promise<void> {
   await publish(topic, event);
   await publish(topics.admin(), event);

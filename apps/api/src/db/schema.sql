@@ -1,12 +1,12 @@
--- 지역사랑상품권 토큰화 PoC — 스키마 (spec §9)
+-- Local currency voucher tokenization PoC — schema (spec §9)
 --
--- 잔액 테이블을 두지 않는다. 사용자 LCT는 은닉 잔액(privacy), mKRW는 체인에서
--- 직접 읽는다. 오프체인 잔액 원장을 별도로 유지하면 대사 문제를 다시 만들어내는
--- 것이고, 이는 PoC 가설(원장 단일화)과 정면 배치된다.
+-- There is no balance table. User LCT comes from the shielded balance (privacy) and
+-- mKRW is read straight from the chain. A separate off-chain balance ledger would
+-- recreate the reconciliation problem and contradict the PoC's premise of one ledger.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- ─── 주체 ───────────────────────────────────────────────────────────
+-- ─── Actors ─────────────────────────────────────────────────────────
 DO $$ BEGIN
   CREATE TYPE actor_role AS ENUM ('user','merchant','admin');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -44,24 +44,34 @@ CREATE TABLE IF NOT EXISTS provisioning_jobs (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- ─── 데모 접근 통제 ─────────────────────────────────────────────────
--- 시연 URL을 아는 사람이면 누구나 들어오던 것을 계정 뒤로 옮긴다. 여기의 계정은
--- 체인 위의 주체(actors)와는 다른 층이다 — 페르소나 선택·역할 전환은 그대로
--- 두고, 그 앞에 "이 데모를 열 수 있는 사람인가"만 판정한다.
+-- ─── Demo access control ────────────────────────────────────────────
+-- Puts an account in front of a demo that anyone with the URL could previously
+-- enter. These accounts are a separate layer from on-chain actors — persona
+-- selection and role switching stay as they are; this only decides who may open
+-- the demo at all.
 --
--- 비밀번호는 scrypt 해시로만 저장한다 (lib/gate.ts). 평문·가역 암호화는 두지 않는다.
+-- Passwords are stored only as scrypt hashes (lib/gate.ts). No plaintext, no
+-- reversible encryption.
+--
+-- is_admin adds a second boundary inside the gate. Previously anyone past the gate
+-- could POST /auth/login {personaId:"admin"} and receive an operator session, which
+-- opened other people's shielded transactions, force recovery and minting. Persona
+-- switching is unchanged, but the operator persona is granted only to accounts
+-- carrying this flag.
 CREATE TABLE IF NOT EXISTS app_users (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   username      text NOT NULL,
   password_hash text NOT NULL,
+  is_admin      boolean NOT NULL DEFAULT false,
   created_at    timestamptz NOT NULL DEFAULT now(),
   last_login_at timestamptz
 );
--- 대소문자만 다른 아이디는 같은 계정으로 본다 (Kim == kim)
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;
+-- Usernames differing only in case are the same account (Kim == kim)
 CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_lower
   ON app_users (lower(username));
 
--- ─── 온체인 트랜잭션 ────────────────────────────────────────────────
+-- ─── On-chain transactions ──────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS chain_txs (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   operation_key text,
@@ -91,8 +101,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS chain_txs_operation_key
 CREATE UNIQUE INDEX IF NOT EXISTS chain_txs_relayer_nonce
   ON chain_txs (relayer, nonce) WHERE nonce IS NOT NULL;
 
--- 서명된 원문을 전송 전에 저장한다. 서버가 broadcast 전/후 어느 지점에서 죽어도
--- 같은 raw transaction을 다시 제출할 수 있고, 가스 교체본의 모든 hash도 추적한다.
+-- The signed raw transaction is stored before it is sent, so a server that dies
+-- either side of broadcast can resubmit the identical raw transaction. Every hash
+-- from a fee-bumped replacement is tracked too.
 CREATE TABLE IF NOT EXISTS chain_tx_attempts (
   id          bigserial PRIMARY KEY,
   chain_tx_id uuid NOT NULL REFERENCES chain_txs(id) ON DELETE CASCADE,
@@ -109,8 +120,8 @@ CREATE TABLE IF NOT EXISTS relayer_nonces (
   next_nonce bigint NOT NULL
 );
 
--- ─── 은닉 기장 (Mock PrivacyPort) ───────────────────────────────────
--- 실제 PB 전환 시 이 두 테이블은 PB 인덱서로 대체된다.
+-- ─── Shielded ledger (Mock PrivacyPort) ─────────────────────────────
+-- Switching to real PB replaces these two tables with the PB indexer.
 CREATE TABLE IF NOT EXISTS shielded_balances (
   owner   text PRIMARY KEY,
   balance numeric(78,0) NOT NULL DEFAULT 0 CHECK (balance >= 0)
@@ -164,7 +175,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS pb_operations_request
 CREATE INDEX IF NOT EXISTS pb_operations_owner
   ON pb_operations (from_addr, to_addr, created_at DESC);
 
--- ─── 자산 흐름 ──────────────────────────────────────────────────────
+-- ─── Asset flows ────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS charges (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   actor_id       uuid NOT NULL REFERENCES actors(id),
@@ -235,7 +246,7 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- ─── 취소 (spec §5) ─────────────────────────────────────────────────
+-- ─── Cancellation (spec §5) ─────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS cancel_requests (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   payment_id   uuid NOT NULL REFERENCES payments(id),
@@ -256,12 +267,20 @@ CREATE TABLE IF NOT EXISTS cancel_requests (
   failure_code text,
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
--- 소프트 홀드 계산용 (spec §5.4, D6)
-CREATE INDEX IF NOT EXISTS cancel_pending_by_merchant
+-- For soft-hold calculation (spec §5.4, D6)
+-- The partial index's status list must match OPEN_CANCEL_STATUSES in domain/cancel.ts.
+-- Any omission leaves the condition outside the index predicate and silently falls
+-- back to a sequential scan (awaiting_funds was missing).
+--
+-- CREATE ... IF NOT EXISTS cannot alter an existing index, so changing the predicate
+-- means renaming it and dropping the old name. Both statements are no-ops from the
+-- second boot onward.
+DROP INDEX IF EXISTS cancel_pending_by_merchant;
+CREATE INDEX IF NOT EXISTS cancel_open_by_merchant
   ON cancel_requests (merchant_id)
-  WHERE status IN ('pending_approval','approved','executing','post_shield');
+  WHERE status IN ('pending_approval','approved','awaiting_funds','executing','post_shield');
 
--- ─── 부가 ───────────────────────────────────────────────────────────
+-- ─── Ancillary ──────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS idempotency_keys (
   caller_id     text NOT NULL,
   key           text NOT NULL,

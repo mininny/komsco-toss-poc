@@ -3,12 +3,7 @@ import { sseHeaders } from './sseHeaders.ts';
 
 export type ActivityLevel = 'debug' | 'info' | 'warn' | 'error';
 export type ActivitySource =
-  | 'api'
-  | 'backend'
-  | 'database'
-  | 'contract'
-  | 'privacy-boost'
-  | 'system';
+  'api' | 'backend' | 'database' | 'contract' | 'privacy-boost' | 'system';
 
 export interface ActivityEntry {
   id: string;
@@ -129,7 +124,7 @@ function fanout(entry: ActivityEntry): void {
  * transient reconnects useful; clients deduplicate on entry id.
  */
 export function subscribeActivity(reply: FastifyReply): void {
-  // 와일드카드였다 — 허용 목록에 있는 오리진만 반사하도록 좁힌다
+  // This was a wildcard — narrowed to reflect only allowlisted origins
   reply.raw.writeHead(200, sseHeaders(reply.request.headers.origin));
   reply.raw.write(': connected\n\n');
 

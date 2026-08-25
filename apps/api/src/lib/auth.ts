@@ -3,7 +3,7 @@ import type { FastifyRequest } from 'fastify';
 import type { Address, ActorRole } from '@chak/shared';
 import { q1 } from '../db/index.ts';
 import { config } from '../config.ts';
-import { forbidden } from './errors.ts';
+import { forbidden, notFound } from './errors.ts';
 
 export interface Session {
   actorId: string;
@@ -21,13 +21,13 @@ export interface ActorWallets {
   status: string;
   personal: Address;
   gov: Address;
-  /** 계정 등록일 — 계좌관리 화면이 지갑 등록 시점으로 보여 준다 */
+  /** Account creation date — the account management screen shows it as wallet registration time. */
   createdAt: string;
 }
 
 export function signToken(s: Session): string {
-  // kind는 데모 게이트·감사자 토큰(lib/gate.ts)과 같은 비밀키를 쓰기 때문에 붙인다.
-  // 이것이 없으면 게이트 토큰을 Authorization 헤더에 넣어 세션인 척할 수 있다.
+  // kind exists because gate tokens (lib/gate.ts) are signed with the same secret.
+  // Without it, a gate token in the Authorization header passes as a session.
   return jwt.sign({ ...s, kind: 'session' }, config.app.jwtSecret, { expiresIn: '12h' });
 }
 
@@ -47,6 +47,22 @@ export function requireRole(req: FastifyRequest, ...roles: ActorRole[]): Session
   const s = readSession(req);
   if (!roles.includes(s.role)) throw forbidden();
   return s;
+}
+
+/**
+ * Read authorization for single-record lookups.
+ *
+ * Several routes leaked other people's payments, charges and refunds to anyone who
+ * knew the id: the demo gate only decides who may open the demo, it never separates
+ * accounts, so records of everyone past the same gate were visible.
+ *
+ * Admins pass because seeing everything is their role in the console; everyone else
+ * reads only records they are a party to. A missing id and someone else's id both
+ * return 404, so responses cannot be probed for existence.
+ */
+export function assertParty(s: Session, ...partyIds: (string | null | undefined)[]): void {
+  if (s.role === 'admin') return;
+  if (!partyIds.some((id) => id && id === s.actorId)) throw notFound();
 }
 
 export async function loadActor(actorId: string): Promise<ActorWallets> {

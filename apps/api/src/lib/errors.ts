@@ -24,8 +24,8 @@ export const conflict = (c: keyof typeof ErrorCode, d?: Record<string, unknown>)
   new AppError(c, 409, d);
 
 /**
- * 컨트랙트 커스텀 에러 → 사용자 문구 매핑 (spec §8.6).
- * revert reason을 그대로 노출하지 않고 정확한 안내 문구로 변환한다.
+ * Contract custom error → user-facing message (spec §8.6).
+ * Raw revert reasons are never exposed.
  */
 export function mapContractError(name: string | undefined): keyof typeof ErrorCode {
   switch (name) {
@@ -46,7 +46,7 @@ export function mapContractError(name: string | undefined): keyof typeof ErrorCo
   }
 }
 
-/** RefAlreadyUsed는 실패가 아니라 "이미 처리됨"이므로 성공으로 수렴시킨다. */
+/** RefAlreadyUsed means "already processed", not failure — converge to success. */
 export function isAlreadyProcessed(name: string | undefined): boolean {
   return name === 'RefAlreadyUsed';
 }

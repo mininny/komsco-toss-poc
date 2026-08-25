@@ -4,11 +4,11 @@ import type { Address, Hex } from '@chak/shared';
 import { config } from '../config.ts';
 
 /**
- * 키스토어 (spec §6.2).
+ * Keystore (spec §6.2).
  *
- * 공개된 테스트 니모닉을 쓰므로 가치 없는 데브넷 전용이지만, 키는 그대로
- * AES-256-GCM 키스토어를 거쳐 저장한다 — 운영 전환 시 신규 니모닉 + KMS로
- * 교체되는 경로를 PoC에서 그대로 검증하기 위함이다.
+ * The mnemonic is a public test one, so this is worthless devnet material, but
+ * keys still go through the AES-256-GCM keystore — that exercises the path a
+ * production switch to a fresh mnemonic plus KMS would take.
  */
 
 export interface EncryptedKey {
@@ -40,10 +40,7 @@ export function encryptKey(pk: Hex): EncryptedKey {
 export function decryptKey(e: EncryptedKey): Hex {
   const decipher = createDecipheriv('aes-256-gcm', masterKey, Buffer.from(e.iv, 'hex'));
   decipher.setAuthTag(Buffer.from(e.tag, 'hex'));
-  const pt = Buffer.concat([
-    decipher.update(Buffer.from(e.ciphertext, 'hex')),
-    decipher.final(),
-  ]);
+  const pt = Buffer.concat([decipher.update(Buffer.from(e.ciphertext, 'hex')), decipher.final()]);
   return `0x${pt.toString('hex')}` as Hex;
 }
 
@@ -69,9 +66,9 @@ export function decryptSecret(e: EncryptedSecret): string {
   ]).toString('utf8');
 }
 
-// ─── HD 파생 (spec §2.5) ────────────────────────────────────────────
-// 사용자 k → 개인 10+2k, 지자체 11+2k
-// 가맹점 j → 개인 20+2j, 정산   21+2j
+// ─── HD derivation (spec §2.5) ──────────────────────────────────────
+// user k     → personal 10+2k, gov        11+2k
+// merchant j → personal 20+2j, settlement 21+2j
 
 export interface DerivedWallet {
   address: Address;
@@ -103,7 +100,7 @@ export function merchantWallets(j: number) {
   return { personal: deriveAt(base + 2 * j), gov: deriveAt(base + 2 * j + 1) };
 }
 
-/** 저장된 암호화 키에서 서명 계정 복원 */
+/** Restores a signing account from a stored encrypted key */
 export function accountFromEncrypted(e: EncryptedKey) {
   return privateKeyToAccount(decryptKey(e));
 }

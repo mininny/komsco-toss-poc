@@ -6,21 +6,9 @@ import {
   type PreparedShield,
   type TokenProvider,
 } from '@sunnyside-io/privacy-boost';
-import {
-  encodeAbiParameters,
-  keccak256,
-  maxUint256,
-  parseAbi,
-  type Hex,
-} from 'viem';
+import { encodeAbiParameters, keccak256, maxUint256, parseAbi, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import type {
-  PbEntry,
-  PbRef,
-  PbStatus,
-  PbWatchHandle,
-  PrivacyPort,
-} from '@chak/privacy';
+import type { PbEntry, PbRef, PbStatus, PbWatchHandle, PrivacyPort } from '@chak/privacy';
 import { LocalCurrencyTokenAbi, type Address } from '@chak/shared';
 import { config } from '../config.ts';
 import { exec, q, q1, withAdvisoryLock } from '../db/index.ts';
@@ -74,13 +62,21 @@ export class PbPending extends Error {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * 완료 확인 폴링 간격.
+ * Completion polling interval.
  *
- * 1초였을 때는 이미 끝난 작업을 평균 0.5초 늦게 알아챘다. PB 상태 조회는 PB
- * 서버를 부르므로 무작정 줄이면 남의 서버를 두드리는 횟수만 늘어난다 —
- * 체감(-0.5초)과 부하(2배) 사이에서 400ms로 잡았다.
+ * At 1s, finished operations were noticed 0.5s late on average. Each status read
+ * hits PB's server, so shrinking it freely just multiplies calls to someone else's
+ * service — 400ms trades -0.5s of latency against 2x load.
  */
 const POLL_MS = 400;
+
+/**
+ * Poll interval for status watch.
+ *
+ * Looser than POLL_MS: a watch runs in the background rather than holding a
+ * response open, so doubling PB's load to save 0.5s buys nothing.
+ */
+const WATCH_POLL_MS = 1_000;
 const lower = (value: string) => value.toLowerCase();
 const refFor = (operationKey: string): PbRef => `pb:${operationKey}`;
 const opFromRef = (ref: PbRef) => {
@@ -135,7 +131,10 @@ function mapToObject(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(mapToObject);
   if (value && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, mapToObject(item)]),
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        mapToObject(item),
+      ]),
     );
   }
   return value;
@@ -298,15 +297,15 @@ export class PbPrivacyPort implements PrivacyPort {
   }
 
   /**
-   * PB 세션을 얼마나 오래 재사용할 것인가.
+   * How long a PB session is reused.
    *
-   * 로그인으로 받는 JWT의 수명이 24시간이다(iat/exp 차이). 세션을 무기한 캐시하면
-   * 프로세스가 하루를 넘기는 순간 캐시된 세션이 통째로 죽고, SDK는 그 거절을
-   * 파싱하지 못해 'Cannot read properties of undefined' TypeError로 바꿔 던진다.
-   * 그러면 잔액을 읽는 모든 경로(/me/balance, /merchant/summary, /admin/metrics,
-   * /admin/snapshot)가 한꺼번에 500이 된다 — 실제로 그렇게 멈췄다.
+   * The login JWT lives 24 hours (iat/exp). Caching sessions indefinitely means
+   * every cached session dies once the process outlives a day, and the SDK cannot
+   * parse that rejection — it rethrows as a 'Cannot read properties of undefined'
+   * TypeError. Every balance read (/me/balance, /merchant/summary, /admin/metrics,
+   * /admin/snapshot) then 500s at once, which is exactly how it went down.
    *
-   * 컨테이너는 며칠씩 살아 있으므로 만료를 한참 앞두고 새로 맺는다.
+   * Containers live for days, so reconnect well before expiry.
    */
   private static readonly SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -326,12 +325,12 @@ export class PbPrivacyPort implements PrivacyPort {
   }
 
   /**
-   * 세션이 죽었을 수 있는 실패는 한 번만 다시 맺고 재시도한다.
+   * Reopens the session once and retries on any failure that might be a dead session.
    *
-   * TTL이 대부분을 막지만, 서버 쪽에서 세션을 먼저 끊는 경우(재배포·키 회전)까지
-   * 예방할 수는 없다. SDK가 인증 실패를 깔끔한 401로 주지 않고 파싱 오류로
-   * 바꿔 던지기 때문에 오류 모양으로 구분할 수 없어, 읽기 경로에서는 한 번
-   * 다시 시도한다 — 조회라 부작용이 없다.
+   * The TTL covers most cases but cannot prevent the server dropping a session first
+   * (redeploy, key rotation). The SDK turns auth failures into parse errors rather
+   * than a clean 401, so the error shape cannot distinguish them — read paths retry
+   * once, which is safe because reads have no side effects.
    */
   private async withSession<T>(owner: Address, run: (sdk: PbSdk) => Promise<T>): Promise<T> {
     try {
@@ -353,9 +352,7 @@ export class PbPrivacyPort implements PrivacyPort {
       let result;
       try {
         result = await sdk.auth.authenticate(bridge, {
-          keySource: mnemonic
-            ? { type: 'mnemonic', phrase: mnemonic }
-            : { type: 'walletDerived' },
+          keySource: mnemonic ? { type: 'mnemonic', phrase: mnemonic } : { type: 'walletDerived' },
           tokenProvider: apiSecretTokenProvider(sdk),
         });
       } catch (error) {
@@ -406,8 +403,13 @@ export class PbPrivacyPort implements PrivacyPort {
           `INSERT INTO pb_accounts
              (owner,recovery_secret,privacy_address,mpk,account_id,status)
            VALUES ($1,$2,$3,$4,$5,'active')`,
-          [lower(owner), JSON.stringify(encryptSecret('walletDerived')),
-           keys.privacyAddress, keys.mpk, keys.accountId],
+          [
+            lower(owner),
+            JSON.stringify(encryptSecret('walletDerived')),
+            keys.privacyAddress,
+            keys.mpk,
+            keys.accountId,
+          ],
         );
       }
       row = await q1<AccountRow>(`SELECT * FROM pb_accounts WHERE owner=$1`, [lower(owner)]);
@@ -446,14 +448,24 @@ export class PbPrivacyPort implements PrivacyPort {
       `INSERT INTO pb_operations
          (operation_key,kind,from_addr,to_addr,amount,memo,status)
        VALUES ($1,$2,$3,$4,$5,$6,'created') ON CONFLICT (operation_key) DO NOTHING`,
-      [operationKey, kind, from ? lower(from) : null, to ? lower(to) : null,
-       String(amount), memo ? JSON.stringify(memo) : null],
+      [
+        operationKey,
+        kind,
+        from ? lower(from) : null,
+        to ? lower(to) : null,
+        String(amount),
+        memo ? JSON.stringify(memo) : null,
+      ],
     );
-    const row = await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [operationKey]);
+    const row = await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [
+      operationKey,
+    ]);
     if (!row) throw new Error(`failed to journal PB operation ${operationKey}`);
     if (
-      row.kind !== kind || row.from_addr !== (from ? lower(from) : null) ||
-      row.to_addr !== (to ? lower(to) : null) || BigInt(row.amount) !== amount ||
+      row.kind !== kind ||
+      row.from_addr !== (from ? lower(from) : null) ||
+      row.to_addr !== (to ? lower(to) : null) ||
+      BigInt(row.amount) !== amount ||
       JSON.stringify(row.memo ?? null) !== JSON.stringify(memo ?? null)
     ) {
       throw new Error(`PB operation id reused with different parameters: ${operationKey}`);
@@ -547,7 +559,7 @@ export class PbPrivacyPort implements PrivacyPort {
       }
     });
     await this.waitUntil(operationKey, 'completed');
-    // 보존 불변식(I3) 확인은 결과를 기다리지 않는다 — 아래 verifyConservation 주석 참고
+    // The I3 conservation check is not awaited — see the verifyConservation comment below
     this.verifyConservation(operationKey);
     recordActivity('privacy-boost', '은닉 예치 완료', {
       operation: operationKey,
@@ -581,7 +593,10 @@ export class PbPrivacyPort implements PrivacyPort {
         if (op.status === 'outcome_unknown') throw new PbPending(operationKey);
       }
       if (op.status === 'created') {
-        await exec(`UPDATE pb_operations SET status='submitting',updated_at=now() WHERE operation_key=$1`, [operationKey]);
+        await exec(
+          `UPDATE pb_operations SET status='submitting',updated_at=now() WHERE operation_key=$1`,
+          [operationKey],
+        );
         try {
           recordActivity('privacy-boost', 'Privacy Boost에 은닉 전송 제출 중', {
             operation: operationKey,
@@ -637,7 +652,10 @@ export class PbPrivacyPort implements PrivacyPort {
         if (op.status === 'outcome_unknown') throw new PbPending(operationKey);
       }
       if (op.status === 'created') {
-        await exec(`UPDATE pb_operations SET status='submitting',updated_at=now() WHERE operation_key=$1`, [operationKey]);
+        await exec(
+          `UPDATE pb_operations SET status='submitting',updated_at=now() WHERE operation_key=$1`,
+          [operationKey],
+        );
         try {
           recordActivity('privacy-boost', 'Privacy Boost에 은닉 인출 제출 중', {
             operation: operationKey,
@@ -683,31 +701,33 @@ export class PbPrivacyPort implements PrivacyPort {
    * deployment invariant, so equality is the authoritative read barrier.
    */
   /**
-   * 보존 불변식(I3) 확인을 사용자 요청 밖으로 뺀다.
+   * Moves the I3 conservation check out of the user request.
    *
-   * PB는 작업을 '완료'로 보고한 뒤에도 잔액 투영이 6초쯤 늦게 따라온다. 그동안
-   * 풀 보유량과 은닉 잔액 합이 일시적으로 어긋나는데, 이건 우리 장부의 문제가
-   * 아니라 PB 인덱서가 아직 반영하지 않은 것이다. I3는 이 충전 한 건의 성질이
-   * 아니라 시스템 전체의 성질이므로, 그걸 확인하려고 사용자를 6초 더 세워 둘
-   * 이유가 없다. 확인 자체는 그대로 하고(어긋나면 error로 남긴다), /admin/metrics도
-   * 3초마다 같은 두 값을 대조한다.
+   * PB reports an operation 'completed' about 6s before the balance projection
+   * catches up. Pool holdings and the shielded balance sum diverge in that window,
+   * which is PB's indexer lagging, not a fault in our ledger. I3 is a property of
+   * the whole system rather than of this one charge, so there is no reason to hold
+   * the user 6s longer to confirm it. The check still runs (a mismatch is logged as
+   * error), and /admin/metrics compares the same two values every 3s.
    */
   private verifyConservation(operationKey: string): void {
     void this.waitForConservation(operationKey).catch((error) => {
-      recordActivity('privacy-boost', '풀 잔액 대사 확인 실패 — 조사 필요', {
-        operation: operationKey,
-        error,
-      }, 'error');
+      recordActivity(
+        'privacy-boost',
+        '풀 잔액 대사 확인 실패 — 조사 필요',
+        {
+          operation: operationKey,
+          error,
+        },
+        'error',
+      );
     });
   }
 
   private async waitForConservation(operationKey: string): Promise<void> {
     const deadline = Date.now() + requiredPbConfig().timeoutMs;
     while (Date.now() < deadline) {
-      const [holdings, shielded] = await Promise.all([
-        this.poolHoldings(),
-        this.totalShielded(),
-      ]);
+      const [holdings, shielded] = await Promise.all([this.poolHoldings(), this.totalShielded()]);
       if (holdings === shielded) {
         recordActivity('privacy-boost', 'Privacy Pool 보존 불변식 확인 완료', {
           operation: operationKey,
@@ -726,16 +746,29 @@ export class PbPrivacyPort implements PrivacyPort {
     await exec(
       `UPDATE pb_operations SET request_id=COALESCE(request_id,$2),status=$3,last_error=$4,
          updated_at=now() WHERE operation_key=$1`,
-      [operationKey, requestId, requestId ? 'pending' : isDefinitiveRejection(error) ? 'failed' : 'outcome_unknown', safeError(error)],
+      [
+        operationKey,
+        requestId,
+        requestId ? 'pending' : isDefinitiveRejection(error) ? 'failed' : 'outcome_unknown',
+        safeError(error),
+      ],
     );
-    recordActivity('privacy-boost', 'Privacy Boost 제출 결과가 아직 확정되지 않음', {
-      operation: operationKey,
-      requestId,
-      error: safeError(error),
-    }, isDefinitiveRejection(error) ? 'error' : 'warn');
+    recordActivity(
+      'privacy-boost',
+      'Privacy Boost 제출 결과가 아직 확정되지 않음',
+      {
+        operation: operationKey,
+        requestId,
+        error: safeError(error),
+      },
+      isDefinitiveRejection(error) ? 'error' : 'warn',
+    );
   }
 
-  private async readRemoteStatus(op: OperationRow, sdk: PbSdk): Promise<{ status: string; txHash?: string }> {
+  private async readRemoteStatus(
+    op: OperationRow,
+    sdk: PbSdk,
+  ): Promise<{ status: string; txHash?: string }> {
     if (!op.request_id) return { status: op.status };
     if (op.kind === 'shield') return sdk.transactions.getShieldStatus(op.request_id);
     if (op.kind === 'send') return sdk.transactions.getTransferStatus(op.request_id);
@@ -743,7 +776,9 @@ export class PbPrivacyPort implements PrivacyPort {
   }
 
   private async refreshOperation(operationKey: string): Promise<OperationRow> {
-    let op = await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [operationKey]);
+    let op = await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [
+      operationKey,
+    ]);
     if (!op) throw new Error(`unknown PB operation: ${operationKey}`);
     if (['completed', 'failed'].includes(op.status)) return op;
     const owner = (op.from_addr ?? op.to_addr) as Address;
@@ -754,13 +789,14 @@ export class PbPrivacyPort implements PrivacyPort {
     // A freshly mined shield can briefly return an empty projection before the
     // indexer has materialized its lifecycle row. Treat that as pending.
     const remoteStatus = remote.status ? lower(remote.status) : 'pending';
-    const status = remoteStatus === 'completed'
-      ? 'completed'
-      : remoteStatus === 'failed'
-        ? 'failed'
-        : remoteStatus === 'preconfirmed'
-          ? 'preconfirmed'
-          : 'pending';
+    const status =
+      remoteStatus === 'completed'
+        ? 'completed'
+        : remoteStatus === 'failed'
+          ? 'failed'
+          : remoteStatus === 'preconfirmed'
+            ? 'preconfirmed'
+            : 'pending';
     await exec(
       `UPDATE pb_operations SET status=$2,tx_hash=COALESCE($3,tx_hash),
          last_error=CASE WHEN $2='failed' THEN COALESCE(last_error,'Privacy Boost operation failed') ELSE last_error END,
@@ -768,24 +804,35 @@ export class PbPrivacyPort implements PrivacyPort {
       [operationKey, status, remote.txHash ?? null],
     );
     if (status !== op.status) {
-      recordActivity('privacy-boost', `Privacy Boost 작업 상태: ${PB_STATUS_LABEL[status] ?? status}`, {
-        operation: operationKey,
-        kind: op.kind,
-        previousStatus: op.status,
-        status,
-        transactionHash: remote.txHash ?? op.tx_hash,
-      }, status === 'failed' ? 'error' : 'info');
+      recordActivity(
+        'privacy-boost',
+        `Privacy Boost 작업 상태: ${PB_STATUS_LABEL[status] ?? status}`,
+        {
+          operation: operationKey,
+          kind: op.kind,
+          previousStatus: op.status,
+          status,
+          transactionHash: remote.txHash ?? op.tx_hash,
+        },
+        status === 'failed' ? 'error' : 'info',
+      );
     }
-    op = (await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [operationKey]))!;
+    op = (await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [
+      operationKey,
+    ]))!;
     return op;
   }
 
-  private async waitUntil(operationKey: string, target: 'preconfirmed' | 'completed'): Promise<void> {
+  private async waitUntil(
+    operationKey: string,
+    target: 'preconfirmed' | 'completed',
+  ): Promise<void> {
     const deadline = Date.now() + requiredPbConfig().timeoutMs;
     while (Date.now() < deadline) {
       const op = await this.refreshOperation(operationKey);
       if (op.status === 'failed') throw new AppError('POLICY_BLOCKED', 409);
-      if (op.status === 'completed' || (target === 'preconfirmed' && op.status === 'preconfirmed')) return;
+      if (op.status === 'completed' || (target === 'preconfirmed' && op.status === 'preconfirmed'))
+        return;
       await sleep(POLL_MS);
     }
     throw new PbPending(operationKey);
@@ -795,9 +842,12 @@ export class PbPrivacyPort implements PrivacyPort {
     const result = await sdk.transactions.fetchHistory({ limit: 100 });
     const type = op.kind === 'send' ? 'transfer' : op.kind;
     const createdFloor = new Date(op.created_at).getTime() / 1_000 - 120;
-    const candidates = result.data.filter((entry) =>
-      entry.txType === type && entry.direction === 'outgoing' &&
-      BigInt(entry.value) === BigInt(op.amount) && entry.createdAt >= createdFloor,
+    const candidates = result.data.filter(
+      (entry) =>
+        entry.txType === type &&
+        entry.direction === 'outgoing' &&
+        BigInt(entry.value) === BigInt(op.amount) &&
+        entry.createdAt >= createdFloor,
     );
     if (candidates.length === 1) {
       await exec(
@@ -806,7 +856,9 @@ export class PbPrivacyPort implements PrivacyPort {
         [op.operation_key, candidates[0]!.txHash],
       );
     }
-    return (await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [op.operation_key]))!;
+    return (await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [
+      op.operation_key,
+    ]))!;
   }
 
   async balanceOf(owner: Address): Promise<bigint> {
@@ -815,10 +867,15 @@ export class PbPrivacyPort implements PrivacyPort {
       const balance = await sdk.vault.getBalance(config.addr.lct);
       return balance.availableBalance ?? balance.shieldedBalance;
     });
-    recordActivity('privacy-boost', 'Privacy Boost 은닉 잔액 조회', {
-      owner,
-      availableBalance: available,
-    }, 'debug');
+    recordActivity(
+      'privacy-boost',
+      'Privacy Boost 은닉 잔액 조회',
+      {
+        owner,
+        availableBalance: available,
+      },
+      'debug',
+    );
     return available;
   }
 
@@ -828,11 +885,16 @@ export class PbPrivacyPort implements PrivacyPort {
        ORDER BY created_at DESC LIMIT $2`,
       [lower(owner), limit],
     );
-    recordActivity('privacy-boost', '은닉 작업 내역 조회', {
-      owner,
-      entries: rows.length,
-      limit,
-    }, 'debug');
+    recordActivity(
+      'privacy-boost',
+      '은닉 작업 내역 조회',
+      {
+        owner,
+        entries: rows.length,
+        limit,
+      },
+      'debug',
+    );
     return rows.map((row) => this.entryFromOperation(row));
   }
 
@@ -840,42 +902,74 @@ export class PbPrivacyPort implements PrivacyPort {
     return {
       ref: refFor(row.operation_key),
       kind: row.kind,
-      from: row.kind === 'unshield' ? null : row.from_addr as Address | null,
-      to: row.kind === 'shield' ? null : row.to_addr as Address | null,
+      from: row.kind === 'unshield' ? null : (row.from_addr as Address | null),
+      to: row.kind === 'shield' ? null : (row.to_addr as Address | null),
       amount: BigInt(row.amount),
       at: new Date(row.created_at),
       memo: row.memo,
     };
   }
 
+  /**
+   * Status subscription.
+   *
+   * A failed read does not fail the payment — briefly losing sight of something is
+   * not the same as it failing. Consecutive failures are capped, though: without a
+   * cap, a PB that kept rejecting was polled once a second forever, filling the log.
+   *
+   * Consecutive failures back off (1s up to 15s), so a brief wobble recovers quickly
+   * while a long outage widens the interval on its own.
+   */
   watch(ref: PbRef, cb: (status: PbStatus, detail?: unknown) => void): PbWatchHandle {
     const operationKey = opFromRef(ref);
     let active = true;
     let last: PbStatus | null = null;
+    let consecutiveErrors = 0;
     const poll = async () => {
       while (active) {
+        let delayMs = WATCH_POLL_MS;
         try {
           const op = await this.refreshOperation(operationKey);
-          const status: PbStatus | null = op.status === 'completed'
-            ? 'completed'
-            : op.status === 'failed'
-              ? 'failed'
-              : op.status === 'preconfirmed'
-                ? 'preconfirmed'
-                : null;
+          consecutiveErrors = 0;
+          const status: PbStatus | null =
+            op.status === 'completed'
+              ? 'completed'
+              : op.status === 'failed'
+                ? 'failed'
+                : op.status === 'preconfirmed'
+                  ? 'preconfirmed'
+                  : null;
           if (status && status !== last) {
             last = status;
             cb(status, { txHash: op.tx_hash });
           }
           if (status === 'completed' || status === 'failed') return;
         } catch (error) {
-          // A transient polling failure must not turn a PB request into a failed payment.
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= config.privacyBoost.watchMaxErrors) {
+            recordActivity(
+              'privacy-boost',
+              'PB 상태 구독 중단 — 조회가 계속 실패',
+              {
+                operation: operationKey,
+                attempts: consecutiveErrors,
+                error,
+              },
+              'error',
+            );
+            return;
+          }
+          delayMs = Math.min(WATCH_POLL_MS * 2 ** Math.min(consecutiveErrors, 4), 15_000);
         }
-        await sleep(1_000);
+        await sleep(delayMs);
       }
     };
     void poll();
-    return { unsubscribe() { active = false; } };
+    return {
+      unsubscribe() {
+        active = false;
+      },
+    };
   }
 
   async auditDecrypt(
@@ -893,8 +987,12 @@ export class PbPrivacyPort implements PrivacyPort {
     const pb = requiredPbConfig();
     const owners = target
       ? [lower(target)]
-      : (await q<{ owner: string }>(`SELECT owner FROM pb_accounts WHERE status='active' AND owner<>$1`, [lower(auditor)]))
-          .map((row) => row.owner);
+      : (
+          await q<{ owner: string }>(
+            `SELECT owner FROM pb_accounts WHERE status='active' AND owner<>$1`,
+            [lower(auditor)],
+          )
+        ).map((row) => row.owner);
     const accounts = await q<{ owner: string; account_id: string }>(
       `SELECT owner,account_id FROM pb_accounts WHERE status='active'`,
     );
@@ -914,16 +1012,23 @@ export class PbPrivacyPort implements PrivacyPort {
           offset,
         });
         page.transactions.forEach((record, index) => {
-          const counterparty = record.counterpartyType === 'account'
-            ? ownerByAccount.get(record.counterparty ?? '') ?? null
-            : (record.counterparty as Address | undefined) ?? null;
-          const kind = record.type === 'transfer' ? 'send' : record.type === 'shield' ? 'shield' : 'unshield';
+          const counterparty =
+            record.counterpartyType === 'account'
+              ? (ownerByAccount.get(record.counterparty ?? '') ?? null)
+              : ((record.counterparty as Address | undefined) ?? null);
+          const kind =
+            record.type === 'transfer' ? 'send' : record.type === 'shield' ? 'shield' : 'unshield';
           let from: Address | null = null;
           let to: Address | null = null;
           if (kind === 'shield') from = owner as Address;
           else if (kind === 'unshield') to = owner as Address;
-          else if (record.direction === 'out') { from = owner as Address; to = counterparty; }
-          else { from = counterparty; to = owner as Address; }
+          else if (record.direction === 'out') {
+            from = owner as Address;
+            to = counterparty;
+          } else {
+            from = counterparty;
+            to = owner as Address;
+          }
           entries.push({
             ref: `pb:audit:${page.accountId}:${record.createdAt}:${record.nullifier ?? index}`,
             kind,
@@ -938,16 +1043,17 @@ export class PbPrivacyPort implements PrivacyPort {
         if (!page.transactions.length || offset >= page.total) break;
       } while (true);
     }
-    // PB 기록의 이름 그대로 겹친 것만 걷어낸다 (ref = 계정 · createdAt · nullifier).
+    // Deduplicate only on PB's own identity (ref = account, createdAt, nullifier).
     //
-    // 예전에는 종류·금액·시각·당사자로 묶어 지웠다. 같은 전송이 보낸 쪽과 받는 쪽
-    // 장부에 두 번 잡히는 것을 하나로 만들려던 것인데, PB 감사 응답은 거래 단위가
-    // 아니라 노트 단위여서 그 둘은 애초에 같은 줄이 아니었다 — 보낸 쪽에 적히는
-    // 것은 쓴 노트고 받는 쪽에 적히는 것이 실제로 오간 금액이다. 그래서 그 키는
-    // 겹친 줄이 아니라 금액이 같은 **다른 노트**를 지웠고, 그만큼 감사 뷰의 합이
-    // 맞지 않았다 (인출 40,000이 35,000으로 보이는 식이다).
+    // The old key was kind, amount, time and parties, meant to collapse one transfer
+    // appearing in both the sender's and the receiver's ledger. But PB's audit
+    // response is per note, not per transaction, so those were never the same row:
+    // the sender's side records the note spent, the receiver's the amount actually
+    // moved. That key therefore deleted **different notes of equal amount** rather
+    // than duplicates, and the audit view's totals came up short (a 40,000
+    // withdrawal showing as 35,000).
     //
-    // 한 사건을 한 줄로 세우는 일은 도메인의 auditFold가 viewer를 보고 한다.
+    // Collapsing one event into one row is auditFold's job in the domain, keyed on viewer.
     const unique = new Map<string, PbEntry>();
     for (const entry of entries) unique.set(entry.ref, entry);
     const result = [...unique.values()].sort((a, b) => b.at.getTime() - a.at.getTime());
@@ -964,13 +1070,18 @@ export class PbPrivacyPort implements PrivacyPort {
   }
 
   async totalShielded(): Promise<bigint> {
-    const owners = await q<{ owner: string }>(`SELECT owner FROM pb_accounts WHERE status='active'`);
-    const balances = await Promise.all(owners.map(({ owner }) =>
-      this.withSession(owner as Address, async (sdk) => {
-        await sdk.vault.refreshBalance(config.addr.lct);
-        const balance = await sdk.vault.getBalance(config.addr.lct);
-        return balance.totalBalance ?? balance.availableBalance ?? balance.shieldedBalance;
-      })));
+    const owners = await q<{ owner: string }>(
+      `SELECT owner FROM pb_accounts WHERE status='active'`,
+    );
+    const balances = await Promise.all(
+      owners.map(({ owner }) =>
+        this.withSession(owner as Address, async (sdk) => {
+          await sdk.vault.refreshBalance(config.addr.lct);
+          const balance = await sdk.vault.getBalance(config.addr.lct);
+          return balance.totalBalance ?? balance.availableBalance ?? balance.shieldedBalance;
+        }),
+      ),
+    );
     return balances.reduce((sum, value) => sum + value, 0n);
   }
 }
@@ -980,13 +1091,9 @@ const privacyConfigAbi = parseAbi([
   'function privacyRelayer() view returns (address)',
 ]);
 
-const auditGatewayAbi = parseAbi([
-  'function isAuditor(address) view returns (bool)',
-]);
+const auditGatewayAbi = parseAbi(['function isAuditor(address) view returns (bool)']);
 
-const tokenRegistryAbi = parseAbi([
-  'function idOf(bytes32) view returns (uint16)',
-]);
+const tokenRegistryAbi = parseAbi(['function idOf(bytes32) view returns (uint16)']);
 
 export interface PbHealth {
   adapter: 'pb';
@@ -1010,13 +1117,23 @@ export async function initializePb(): Promise<PbHealth> {
     if (!info.tokenRegistryAddress) {
       throw new Error('PB server did not advertise a TokenRegistry');
     }
-    const tokenKey = keccak256(encodeAbiParameters(
-      [{ type: 'uint8' }, { type: 'address' }, { type: 'uint256' }],
-      [0, config.addr.lct, 0n],
-    ));
+    const tokenKey = keccak256(
+      encodeAbiParameters(
+        [{ type: 'uint8' }, { type: 'address' }, { type: 'uint256' }],
+        [0, config.addr.lct, 0n],
+      ),
+    );
     const [chainPool, chainRelayer, tokenId, isAuditor] = await Promise.all([
-      publicClient.readContract({ address: config.addr.lct, abi: privacyConfigAbi, functionName: 'privacyPool' }),
-      publicClient.readContract({ address: config.addr.lct, abi: privacyConfigAbi, functionName: 'privacyRelayer' }),
+      publicClient.readContract({
+        address: config.addr.lct,
+        abi: privacyConfigAbi,
+        functionName: 'privacyPool',
+      }),
+      publicClient.readContract({
+        address: config.addr.lct,
+        abi: privacyConfigAbi,
+        functionName: 'privacyRelayer',
+      }),
       publicClient.readContract({
         address: info.tokenRegistryAddress as Address,
         abi: tokenRegistryAbi,
@@ -1040,7 +1157,8 @@ export async function initializePb(): Promise<PbHealth> {
     if (lower(shieldContract) !== expectedPool || lower(info.poolAddress) !== expectedPool) {
       throw new Error('PB pool address does not match PRIVACY_POOL_ADDR');
     }
-    if (lower(chainPool) !== expectedPool) throw new Error('LCT privacyPool is not the configured PB pool');
+    if (lower(chainPool) !== expectedPool)
+      throw new Error('LCT privacyPool is not the configured PB pool');
     if (lower(chainRelayer) !== lower(RELAYERS.pbRelayer.address)) {
       throw new Error('LCT privacyRelayer is not the configured PB relayer');
     }

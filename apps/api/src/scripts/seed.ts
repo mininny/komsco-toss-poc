@@ -7,11 +7,11 @@ import { lct } from '../chain/client.ts';
 import { logger } from '../lib/logger.ts';
 
 /**
- * 데모 시딩 — 사용자 5인 로테이션 + 가맹점 4곳 (spec §2.5, D11).
+ * Demo seeding — 5 rotating users plus 4 merchants (spec §2.5, D11).
  *
- * 온체인 등록(KYC/명부/permit)은 contracts/script/Seed.s.sol이 담당한다.
- * 이 스크립트는 백엔드 DB에 페르소나·지갑을 등록하고, 이미 온체인에 존재하는
- * 공개 LCT 잔액을 은닉 기장에 동기화한다.
+ * On-chain registration (KYC, registry, permit) is handled by
+ * contracts/script/Seed.s.sol. This script registers personas and wallets in the
+ * backend DB and syncs existing on-chain public LCT balances into the shielded ledger.
  */
 export async function seed(): Promise<void> {
   await migrate();
@@ -48,7 +48,12 @@ export async function seed(): Promise<void> {
     displayName: '조폐공사 운영자',
     regionCode: null,
     businessCode: null,
-    personal: { address: config.addr.operator, privateKey: config.keys.operator, path: 'env', index: -1 },
+    personal: {
+      address: config.addr.operator,
+      privateKey: config.keys.operator,
+      path: 'env',
+      index: -1,
+    },
     gov: { address: config.addr.auditor, privateKey: config.keys.auditor, path: 'env', index: -2 },
   });
 
@@ -74,7 +79,10 @@ async function upsertActor(a: {
   );
   const actorId = row!.id;
 
-  for (const [kind, w] of [['personal', a.personal], ['gov', a.gov]] as const) {
+  for (const [kind, w] of [
+    ['personal', a.personal],
+    ['gov', a.gov],
+  ] as const) {
     await exec(
       `INSERT INTO wallets (actor_id, kind, address, hd_path, enc_key)
        VALUES ($1,$2,$3,$4,$5)
@@ -91,8 +99,8 @@ async function upsertActor(a: {
 }
 
 /**
- * 온체인에 이미 LCT를 보유한 지자체 지갑을 은닉 기장으로 옮긴다.
- * (Seed.s.sol의 스모크 충전 등으로 생긴 공개 잔액을 데모 시작 상태로 정리)
+ * Moves gov wallets that already hold on-chain LCT into the shielded ledger,
+ * clearing public balances left by Seed.s.sol smoke charges into a clean demo start.
  */
 async function syncShieldedFromChain(): Promise<void> {
   const rows = await pool.query<{ address: string }>(

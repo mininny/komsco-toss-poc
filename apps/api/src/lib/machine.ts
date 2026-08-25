@@ -40,11 +40,11 @@ function checkedTable(table: string): string {
 }
 
 /**
- * 상태머신 전이 (spec §8.4).
+ * State-machine transition (spec §8.4).
  *
- * 전이는 전부 `UPDATE ... WHERE id=$1 AND status=$expected` 형태의 낙관적 잠금이다.
- * rowCount === 0 이면 다른 워커가 이미 진행했다는 뜻이므로 조용히 종료한다 —
- * 이중 실행이 구조적으로 불가능하다.
+ * Every transition is optimistic locking: `UPDATE ... WHERE id=$1 AND status=$expected`.
+ * rowCount === 0 means another worker already advanced it, so return quietly —
+ * double execution is structurally impossible.
  */
 export async function transition(
   table: string,
@@ -56,7 +56,7 @@ export async function transition(
   return tx((c) => transitionWithClient(c, table, id, from, to, extra));
 }
 
-/** 상태 변경과 append-only 이벤트를 호출자의 트랜잭션 안에서 원자적으로 기록한다. */
+/** Writes the status change and its append-only event atomically in the caller's transaction. */
 export async function transitionWithClient(
   c: pg.PoolClient,
   table: string,
@@ -88,11 +88,11 @@ export async function transitionWithClient(
     'database',
     `${ENTITY_LABEL[table] ?? table} 상태: ${froms.map((status) => STATUS_LABEL[status] ?? status).join(' · ')} → ${STATUS_LABEL[to] ?? to}`,
     {
-    entity: table,
-    entityId: id,
-    from: froms.join(' | '),
-    to,
-    ...extra,
+      entity: table,
+      entityId: id,
+      from: froms.join(' | '),
+      to,
+      ...extra,
     },
     to === 'failed' ? 'error' : 'info',
   );
@@ -100,11 +100,13 @@ export async function transitionWithClient(
 }
 
 export async function currentStatus(table: string, id: string): Promise<string | null> {
-  const r = await q1<{ status: string }>(`SELECT status FROM ${checkedTable(table)} WHERE id=$1`, [id]);
+  const r = await q1<{ status: string }>(`SELECT status FROM ${checkedTable(table)} WHERE id=$1`, [
+    id,
+  ]);
   return r?.status ?? null;
 }
 
-/** 실패 종결 — failure_code를 남긴다 */
+/** Terminal failure — records failure_code. */
 export async function fail(
   table: string,
   id: string,

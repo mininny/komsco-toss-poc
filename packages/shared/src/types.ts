@@ -3,7 +3,7 @@ import { z } from 'zod';
 export type Address = `0x${string}`;
 export type Hex = `0x${string}`;
 
-// ─── 역할 / 페르소나 ────────────────────────────────────────────────
+// ─── Roles / personas ───────────────────────────────────────────────
 
 export const ActorRole = z.enum(['user', 'merchant', 'admin']);
 export type ActorRole = z.infer<typeof ActorRole>;
@@ -19,20 +19,34 @@ export interface Actor {
   govWallet?: Address;
 }
 
-// ─── 상태머신 (spec §8.4) ───────────────────────────────────────────
+// ─── State machines (spec §8.4) ─────────────────────────────────────
 
 export const ChargeStatus = [
-  'created', 'chain_submitted', 'chain_confirmed', 'shield_submitted', 'completed', 'failed',
+  'created',
+  'chain_submitted',
+  'chain_confirmed',
+  'shield_submitted',
+  'completed',
+  'failed',
 ] as const;
 export type ChargeStatus = (typeof ChargeStatus)[number];
 
 export const PaymentStatus = [
-  'created', 'pb_submitted', 'preconfirmed', 'completed', 'failed',
+  'created',
+  'pb_submitted',
+  'preconfirmed',
+  'completed',
+  'failed',
 ] as const;
 export type PaymentStatus = (typeof PaymentStatus)[number];
 
 export const RedemptionStatus = [
-  'created', 'unshield_submitted', 'unshielded', 'redeem_submitted', 'completed', 'failed',
+  'created',
+  'unshield_submitted',
+  'unshielded',
+  'redeem_submitted',
+  'completed',
+  'failed',
 ] as const;
 export type RedemptionStatus = (typeof RedemptionStatus)[number];
 
@@ -40,12 +54,18 @@ export const WithdrawalStatus = ['created', 'submitted', 'completed', 'failed'] 
 export type WithdrawalStatus = (typeof WithdrawalStatus)[number];
 
 export const CancelStatus = [
-  'pending_approval', 'approved', 'executing', 'post_shield',
-  'completed', 'rejected', 'expired', 'failed',
+  'pending_approval',
+  'approved',
+  'executing',
+  'post_shield',
+  'completed',
+  'rejected',
+  'expired',
+  'failed',
 ] as const;
 export type CancelStatus = (typeof CancelStatus)[number];
 
-/** 취소 분기 — 자금 소재 4상태 (spec §5.1, D3) */
+/** Cancel branch — the four states of where the funds sit (spec §5.1, D3) */
 export const CancelBranch = ['S1', 'S2', 'S3', 'S4'] as const;
 export type CancelBranch = (typeof CancelBranch)[number];
 
@@ -57,7 +77,7 @@ export const TERMINAL: Record<string, readonly string[]> = {
   cancel_requests: ['completed', 'rejected', 'expired', 'failed'],
 };
 
-// ─── 에러 코드 (spec §8.6) ──────────────────────────────────────────
+// ─── Error codes (spec §8.6) ────────────────────────────────────────
 
 export const ErrorCode = {
   SUBSIDY_EXHAUSTED: '금일 판매가 마감되었습니다',
@@ -81,8 +101,19 @@ export const ErrorCode = {
   NOT_FOUND: '대상을 찾을 수 없습니다',
   FORBIDDEN: '권한이 없습니다',
   INTERNAL: '일시적인 오류가 발생했습니다',
+  INVALID_ID: '잘못된 식별자입니다',
+  INVALID_ADDRESS: '지갑 주소 형식이 올바르지 않습니다',
+  /**
+   * Not yet confirmed is not failure.
+   *
+   * Privacy-pool work is persisted first and then awaits confirmation, so a 500
+   * here reads to the client as "it failed, build it again". This code says
+   * instead that a retry with the same idempotency key converges on the same
+   * result.
+   */
+  PROCESSING: '처리 중입니다. 잠시 후 다시 확인해 주십시오',
 
-  // 데모 접근 통제 (§접근 통제)
+  // Demo access control (§접근 통제)
   AUTH_REQUIRED: '데모 계정으로 로그인해 주십시오',
   AUTH_INVALID: '아이디 또는 비밀번호가 올바르지 않습니다',
   USERNAME_TAKEN: '이미 사용 중인 아이디입니다',
@@ -96,16 +127,31 @@ export type ErrorCode = keyof typeof ErrorCode;
 export const QrPayload = z.object({
   v: z.literal(1),
   merchantId: z.string(),
-  amount: z.number().int().positive().optional(), // 없으면 정적 QR
-  nonce: z.string().optional(), // 동적 QR만
+  amount: z.number().int().positive().optional(), // absent = static QR
+  nonce: z.string().optional(), // dynamic QR only
   exp: z.number().int().optional(),
   sig: z.string(),
 });
 export type QrPayload = z.infer<typeof QrPayload>;
 
-// ─── API 요청 스키마 ────────────────────────────────────────────────
+// ─── API request schemas ────────────────────────────────────────────
 
 export const idempotent = { idempotencyKey: z.string().min(8).max(128) };
+
+/**
+ * Every path parameter is a uuid.
+ *
+ * Passing a raw string through makes Postgres reject it with 22P02, which is
+ * not an AppError and so reached users as a 500 — a mistyped URL is not a
+ * server fault.
+ */
+export const IdParam = z.object({ id: z.string().uuid() });
+
+/** On-chain address — keeps admin console input from reaching viem unchecked */
+export const AddressInput = z
+  .string()
+  .regex(/^0x[0-9a-fA-F]{40}$/)
+  .transform((v) => v as Address);
 
 export const CreateChargeBody = z.object({
   amount: z.coerce.bigint().positive(),
@@ -114,7 +160,7 @@ export const CreateChargeBody = z.object({
 
 export const CreatePaymentBody = z.object({
   qrPayload: z.string().min(1),
-  amount: z.coerce.bigint().positive().optional(), // 정적 QR일 때만
+  amount: z.coerce.bigint().positive().optional(), // static QR only
   ...idempotent,
 });
 
@@ -140,13 +186,31 @@ export const DecideCancelBody = z.object({
   ...idempotent,
 });
 
-// ─── SSE 이벤트 ─────────────────────────────────────────────────────
+// ─── SSE events ─────────────────────────────────────────────────────
 
 export type SseEvent =
-  | { type: 'payment.preconfirmed'; paymentId: string; amount: string; merchantName: string; userName: string }
+  | {
+      type: 'payment.preconfirmed';
+      paymentId: string;
+      amount: string;
+      merchantName: string;
+      userName: string;
+    }
   | { type: 'payment.completed'; paymentId: string }
-  | { type: 'cancel.requested'; cancelId: string; paymentId: string; amount: string; userName: string }
-  | { type: 'cancel.resolved'; cancelId: string; status: CancelStatus; branch: CancelBranch | null; failureCode: string | null }
+  | {
+      type: 'cancel.requested';
+      cancelId: string;
+      paymentId: string;
+      amount: string;
+      userName: string;
+    }
+  | {
+      type: 'cancel.resolved';
+      cancelId: string;
+      status: CancelStatus;
+      branch: CancelBranch | null;
+      failureCode: string | null;
+    }
   | { type: 'charge.completed'; chargeId: string; amount: string }
   | { type: 'redemption.completed'; redemptionId: string; amount: string }
   | { type: 'withdrawal.completed'; withdrawalId: string; amount: string };

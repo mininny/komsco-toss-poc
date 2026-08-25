@@ -3,14 +3,12 @@ import { pool } from '../db/index.ts';
 import { AppError } from './errors.ts';
 
 /**
- * 멱등성 (spec §8.3).
- *
- * 모든 변경 API가 idempotencyKey를 요구한다.
- *   신규        → in_flight 삽입 후 처리, 완료 시 done + 응답 저장
- *   done 재요청 → 저장된 응답을 그대로 반환
+ * Idempotency (spec §8.3). Every mutating API requires an idempotencyKey.
+ *   new             → insert in_flight, run, then mark done with the response
+ *   replay of done  → return the stored response as-is
  *   fresh in_flight → 409 REQUEST_IN_FLIGHT
  *   stale in_flight → lease takeover and deterministic state-machine resume
- *   해시 불일치 → 422 IDEMPOTENCY_KEY_REUSED
+ *   hash mismatch   → 422 IDEMPOTENCY_KEY_REUSED
  */
 export async function withIdempotency<T>(
   callerId: string,
@@ -18,7 +16,9 @@ export async function withIdempotency<T>(
   request: unknown,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const hash = createHash('sha256').update(JSON.stringify(request ?? {})).digest('hex');
+  const hash = createHash('sha256')
+    .update(JSON.stringify(request ?? {}))
+    .digest('hex');
   const leaseToken = randomUUID();
   const c = await pool.connect();
   try {
@@ -44,8 +44,8 @@ export async function withIdempotency<T>(
         throw new AppError('IDEMPOTENCY_KEY_REUSED', 422);
       }
       if (row.status === 'in_flight') {
-        // 죽은 프로세스가 남긴 lease는 인계한다. 도메인 엔티티 ID도 같은
-        // caller/key에서 결정되므로 fn 재실행은 기존 상태머신을 resume한다.
+        // Take over a lease left by a dead process. The domain entity id derives
+        // from the same caller/key, so re-running fn resumes the existing machine.
         const taken = await c.query(
           `UPDATE idempotency_keys SET lease_token=$3, updated_at=now()
            WHERE caller_id=$1 AND key=$2 AND status='in_flight'
@@ -70,13 +70,11 @@ export async function withIdempotency<T>(
     );
     return out;
   } catch (e) {
-    // 실패한 요청은 키를 해제해 재시도를 허용한다
+    // Release the key on failure so the caller can retry
     await pool.query(
-      `DELETE FROM idempotency_keys WHERE caller_id=$1 AND key=$2 AND lease_token=$3`, [
-      callerId,
-      key,
-      leaseToken,
-    ]);
+      `DELETE FROM idempotency_keys WHERE caller_id=$1 AND key=$2 AND lease_token=$3`,
+      [callerId, key, leaseToken],
+    );
     throw e;
   }
 }

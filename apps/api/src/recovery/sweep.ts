@@ -10,14 +10,15 @@ import { forceRecover } from '../domain/admin.ts';
 import type { Address } from '@chak/shared';
 
 /**
- * 복구 스윕 (spec §8.5).
+ * Recovery sweep (spec §8.5).
  *
- * 모든 플로우는 단계마다 상태를 DB에 남기는 상태머신이다. 상태 전이는 낙관적
- * 잠금이라 이중 실행이 불가능하고, 서버가 어느 단계에서 죽어도 재기동 시
- * 중단 지점부터 재개한다.
+ * Every flow is a state machine that persists its state at each step. Transitions
+ * use optimistic locking, so double execution is impossible, and a server that dies
+ * mid-step resumes from where it stopped on restart.
  *
- * 이것이 "결제 미완료" 케이스가 소멸하는 근거다 — 현행의 망 취소(자동 롤백)가
- * 필요 없다. 트랜잭션은 확정되거나 미발생 둘 중 하나다.
+ * This is why the "payment incomplete" case disappears — no network-level
+ * cancellation or automatic rollback is needed. A transaction either confirmed or
+ * never happened.
  */
 
 const RESUMERS: Record<string, (id: string) => Promise<void>> = {
@@ -29,21 +30,39 @@ const RESUMERS: Record<string, (id: string) => Promise<void>> = {
 };
 
 /**
- * 지금 재개 중인 항목.
+ * Items currently being resumed.
  *
- * 스윕은 5초마다 도는데 재개 한 번이 그보다 오래 걸릴 수 있다(PB 완료를 기다리는
- * 동안 수십 초). 그 사이 다음 스윕이 같은 행을 다시 집어 같은 작업이 여러 겹으로
- * 쌓였다 — 한 충전에 '복구 재개'가 세 번 찍힌 이유다. 단계가 멱등이라 결과가
- * 틀어지진 않지만, PB 호출과 RPC 조회를 헛되이 배로 늘린다.
+ * The sweep runs every 5s but one resume can take far longer (tens of seconds
+ * waiting on PB). The next sweep then picked up the same row and stacked duplicate
+ * work — that is why one charge logged 'recovery resumed' three times. Steps are
+ * idempotent so results stay correct, but PB calls and RPC reads double for nothing.
  *
- * 행 단위로만 막는다. 스윕 자체를 직렬화하면 느린 행 하나가 나머지 복구를
- * 전부 붙잡는다.
+ * Guarded per row only. Serializing the sweep itself would let one slow row hold
+ * up every other recovery.
  */
-const inFlight = new Set<string>();
+const inFlight = new Map<string, number>();
+
+/**
+ * Longest a single resume is credited as 'in progress'.
+ *
+ * Relying on finally alone lets one resume that never returns lock its row for the
+ * life of the process. That path existed: an unbounded PB status watch never
+ * settled its promise, so the sweep meant to rescue that payment was blocked by it.
+ * The deadline now lives in the domain (payment.ts waitFor), but the sweep does not
+ * trust anyone else's deadline and must be able to free itself.
+ *
+ * Set generously. Crossing this threshold is incident cleanup, not routine, and
+ * every step is idempotent so overlapping runs give the same result.
+ */
+const IN_FLIGHT_CEILING_MS = 5 * 60_000;
 
 async function resumeOnce(key: string, run: () => Promise<void>): Promise<boolean> {
-  if (inFlight.has(key)) return false;
-  inFlight.add(key);
+  const startedAt = inFlight.get(key);
+  if (startedAt !== undefined) {
+    if (Date.now() - startedAt < IN_FLIGHT_CEILING_MS) return false;
+    logger.warn({ key, heldMs: Date.now() - startedAt }, 'recovery slot reclaimed');
+  }
+  inFlight.set(key, Date.now());
   try {
     await run();
     return true;
@@ -53,16 +72,17 @@ async function resumeOnce(key: string, run: () => Promise<void>): Promise<boolea
 }
 
 /**
- * 이 시간 넘게 진척이 없으면 버려진 작업으로 보고 재개한다.
+ * No progress for this long means the work is orphaned and gets resumed.
  *
- * 10초였을 때는 정상 충전(은닉 예치까지 12~18초)이 매번 이 문턱에 걸려, 살아
- * 있는 요청 옆에서 스윕이 같은 일을 한 번 더 했다. 스윕은 크래시로 주인을 잃은
- * 작업을 줍는 장치이지 진행 중인 요청과 경주하는 장치가 아니므로, 정상 소요보다
- * 확실히 길게 잡는다. 대가는 진짜로 끊긴 작업의 복구가 그만큼 늦어지는 것뿐이다.
+ * At 10s, a normal charge (12-18s through the shielded deposit) crossed the
+ * threshold every time and the sweep redid the work alongside a live request. The
+ * sweep exists to pick up work orphaned by a crash, not to race requests in flight,
+ * so keep it comfortably above normal duration. The only cost is that genuinely
+ * broken work is recovered later.
  */
 const STALE_MS = 30_000;
-// 계정 생성은 온체인 트랜잭션이 3~5건이라 정상 소요가 더 길다. 진행 중인 작업을
-// 스윕이 가로채지 않도록 여유를 크게 준다.
+// Account provisioning takes 3-5 on-chain transactions, so it normally runs longer.
+// Extra headroom keeps the sweep from cutting in on work still in progress.
 const PROVISION_STALE_MS = 60_000;
 
 export async function sweepOnce(): Promise<number> {
@@ -88,8 +108,8 @@ export async function sweepOnce(): Promise<number> {
     }
   }
 
-  // 런타임 계정 생성 — 다른 플로우와 달리 PK가 actor_id라 전용 조회를 쓴다.
-  // 단계가 전부 멱등이라 처음부터 다시 훑어도 안전하다.
+  // Runtime account provisioning — unlike other flows the PK is actor_id, so this
+  // needs its own query. Every step is idempotent, so rescanning from the start is safe.
   const jobs = await q<{ actor_id: string; status: string }>(
     `SELECT actor_id, status FROM provisioning_jobs
      WHERE status NOT IN ('completed') AND updated_at < now() - ($1 || ' milliseconds')::interval
@@ -144,7 +164,7 @@ export async function sweepOnce(): Promise<number> {
 let timer: NodeJS.Timeout | null = null;
 
 export function startSweeper(intervalMs = 5_000): void {
-  // 부팅 직후 1회 + 주기 실행
+  // Once right after boot, then on the interval
   void sweepOnce().catch((e) => logger.error({ err: e }, 'initial sweep failed'));
   timer = setInterval(() => {
     void sweepOnce().catch((e) => logger.error({ err: e }, 'sweep failed'));
