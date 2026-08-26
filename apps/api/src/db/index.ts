@@ -6,7 +6,41 @@ import { config } from '../config.ts';
 pg.types.setTypeParser(20, (v) => v); // int8
 pg.types.setTypeParser(1700, (v) => v); // numeric
 
-export const pool = new pg.Pool({ connectionString: config.app.databaseUrl, max: 12 });
+/**
+ * Query pool.
+ *
+ * `connectionTimeoutMillis` matters more than it looks: with the default (wait
+ * forever) an exhausted pool is indistinguishable from a healthy one that is
+ * merely busy — every caller parks and nothing is logged. A bounded wait turns
+ * exhaustion into an error the caller reports and the sweep retries.
+ */
+export const pool = new pg.Pool({
+  connectionString: config.app.databaseUrl,
+  max: 12,
+  connectionTimeoutMillis: 10_000,
+});
+
+/**
+ * Advisory-lock sessions, kept apart from the query pool.
+ *
+ * A lock lives on its session, so withAdvisoryLock has to hold a connection for
+ * as long as the caller holds the lock. Taking that connection from `pool` made
+ * lock holders compete with the work they are holding the lock *for*: submit()
+ * takes a chain-op lock and then reads chain_txs (chain/txQueue.ts), so twelve
+ * concurrent submits held all twelve clients and each waited for a thirteenth
+ * that could not exist. That deadlock is silent — Postgres sees twelve idle
+ * sessions and no blocked query — and it wedged the deployed API in 2026-08.
+ *
+ * Capped below `pool`'s max so every holder can still get a client to work with.
+ */
+const lockPool = new pg.Pool({
+  connectionString: config.app.databaseUrl,
+  max: 8,
+  connectionTimeoutMillis: 10_000,
+  // The one-shot scripts end `pool` and expect the process to exit; this pool is
+  // not theirs to close, so let an idle socket here stop holding the process open.
+  allowExitOnIdle: true,
+});
 
 export type Row = Record<string, any>;
 
@@ -46,7 +80,7 @@ export async function tx<T>(cb: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 
 /** Advisory lock used to serialize per relayer */
 export async function withAdvisoryLock<T>(key: string, cb: () => Promise<T>): Promise<T> {
-  const c = await pool.connect();
+  const c = await lockPool.connect();
   try {
     await c.query('SELECT pg_advisory_lock(hashtext($1))', [key]);
     return await cb();
