@@ -953,3 +953,65 @@ test('the user app bell opens 이용내역', async ({ page }) => {
   await page.getByRole('button', { name: '알림' }).click();
   await expect(page.getByRole('heading', { name: '이용내역' })).toBeVisible();
 });
+
+/**
+ * A payout in flight must not be contradicted by its own effect.
+ *
+ * payoutable is (상품권 + 정산지갑 원화) − 보류, and the withdrawal lowers it for
+ * real: the won leave the settlement wallet for the payout wallet, which is not
+ * part of that sum. summary polls every 3s, so on a 전액 withdrawal the new
+ * ceiling — 0 — routinely arrives while the request is still in flight. The
+ * screen used to validate against it and turn red with '가능 금액 초과' about the
+ * very withdrawal that was succeeding.
+ */
+test('the payout ceiling holds while the request is in flight', async ({ page }) => {
+  let sent = false;
+  // Counted so the assertions wait for the lower ceiling to actually arrive,
+  // rather than racing the poll and passing because it had not landed yet
+  let pollsAfterSend = 0;
+  await page.route('**/api/merchant/summary', async (route) => {
+    if (sent) pollsAfterSend++;
+    await route.fulfill({
+      json: {
+        unsettledLct: sent ? '0' : '55000',
+        shieldedLct: sent ? '0' : '55000',
+        settledMkrw: '0',
+        payoutMkrw: sent ? '55000' : '0',
+        softHold: '0',
+        redeemable: sent ? '0' : '55000',
+        withdrawable: '0',
+        payoutable: sent ? '0' : '55000',
+        pendingApprovals: 0,
+      },
+    });
+  });
+  await page.route('**/api/merchant/payouts', async (route) => {
+    sent = true;
+    // Long enough that the 3s poll lands mid-flight, as a real chain round-trip does
+    await new Promise((r) => setTimeout(r, 4500));
+    await route.fulfill({ json: { id: 'payout-1', status: 'completed' } });
+  });
+
+  await page.goto('/merchant');
+  await page.getByRole('button', { name: '출금하기', exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: '출금하기' })).toBeVisible();
+  await page.getByRole('button', { name: /전액/ }).click();
+  await page.locator('.screen__foot .btn-block').click();
+
+  // Wait until the poll has actually served payoutable 0 — otherwise these
+  // assertions can pass simply by running before it lands
+  await expect.poll(() => pollsAfterSend, { timeout: 10000 }).toBeGreaterThan(0);
+  // The counter increments in the route handler; give the response time to land
+  // and React to re-render before reading the screen
+  await page.waitForTimeout(600);
+
+  // Snapshot, not a retrying matcher. This state is transient — the screen
+  // leaves for 출금 완료 a moment later — and toHaveCount(0) would simply retry
+  // until it did, passing even with the bug present.
+  const overflowWarnings = await page.getByText('가능 금액 초과').count();
+  const ceiling = await page.locator('.bal-row').innerText();
+  expect(overflowWarnings).toBe(0);
+  expect(ceiling).toContain('55,000');
+
+  await expect(page.getByText('출금 완료')).toBeVisible({ timeout: 15000 });
+});

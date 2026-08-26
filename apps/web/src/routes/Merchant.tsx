@@ -1107,16 +1107,37 @@ function Swap({ s, go, push, onDone }: any) {
   // still in vouchers from won left in the settlement wallet by an interrupted
   // payout. Conversion and transfer happen in one go, so the only thing the
   // merchant chooses is the amount.
-  const cap = BigInt(s?.payoutable ?? '0');
+  const live = BigInt(s?.payoutable ?? '0');
+
+  /**
+   * The ceiling as it stood when the request went out.
+   *
+   * payoutable is (상품권 + 정산지갑 원화) − 보류, and a payout lowers it for real
+   * the moment the withdrawal lands: the won leave the settlement wallet and
+   * land in the payout wallet, which is not part of that sum. Meanwhile summary
+   * polls every 3s and refreshes on every SSE event, so the new, lower ceiling
+   * routinely arrives while the request is still in flight — on a 전액 withdrawal
+   * it arrives as 0.
+   *
+   * Validating against that told the merchant '가능 금액 초과' and showed
+   * 출금 가능 0원 about the very withdrawal that was succeeding, a second before
+   * the 출금 완료 screen. Once sent, the amount is settled and only the server's
+   * answer can change it. Released on failure, where the true ceiling is exactly
+   * what the merchant needs to see.
+   */
+  const [sentCap, setSentCap] = useState<bigint | null>(null);
+  const cap = sentCap ?? live;
   const amt = BigInt(amount || '0');
 
   const run = async () => {
+    setSentCap(live);
     setBusy(true);
     try {
       await api('/merchant/payouts', { method: 'POST', body: { amount, idempotencyKey: idem() } });
       onDone();
       go({ s: 'swap-done', amount });
     } catch (e: any) {
+      setSentCap(null);
       push(e.message, 'err', 6000);
     } finally {
       setBusy(false);
