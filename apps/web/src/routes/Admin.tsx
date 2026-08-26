@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import {
   ConsoleShell,
   Panel,
@@ -234,14 +234,7 @@ function Audit({ push }: any) {
   const entries = usePoll<any[]>(() => api(`/admin/audit${target ? `?target=${target}` : ''}`), 0, [
     target,
   ]);
-  const reads = usePoll<any[]>(() => api('/admin/audit/reads'), 0, []);
   const all = entries.data ?? [];
-
-  // The read history has to be fetched after the read is recorded, or the row
-  // just written is missing. Refreshing both at once yields a list without it.
-  useEffect(() => {
-    if (entries.data) void reads.refresh();
-  }, [entries.data, reads.refresh]);
 
   const rows = useMemo(() => all.filter(isPayment), [all]);
   // A narrower target shrinks the page count. Standing on page 3 when the
@@ -414,34 +407,6 @@ function Audit({ push }: any) {
           </div>
         )}
       </Panel>
-
-      <div style={{ marginTop: 16 }}>
-        <Panel
-          title="열람 이력"
-          note="누가 언제 무엇을 열어 봤는지 남습니다. PB 프로파일에서는 AuditGateway가 열람 증적을 온체인에도 기록합니다."
-        >
-          <div className="tablescroll">
-            <table className="ctable">
-              <thead>
-                <tr>
-                  <th>감사자</th>
-                  <th>대상</th>
-                  <th>시각</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(reads.data ?? []).slice(0, 15).map((r: any) => (
-                  <tr key={r.id}>
-                    <td className="mono">{shortAddr(r.auditor)}</td>
-                    <td className="mono">{r.target ? shortAddr(r.target) : '전체'}</td>
-                    <td className="cnote nowrap">{stamp(r.created_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
-      </div>
     </section>
   );
 }
