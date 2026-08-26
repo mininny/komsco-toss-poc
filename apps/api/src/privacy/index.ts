@@ -19,6 +19,25 @@ import { PbPrivacyPort, initializePb, PbPending, type PbHealth } from './pb.ts';
 export { PbPending };
 
 /**
+ * Is `to` the payout wallet of the very actor whose settlement wallet is `from`?
+ *
+ * The gov/personal pairing lives only in the wallets table — nothing on chain ties
+ * a merchant's two addresses together, which is the point. So the check is a join,
+ * and it is deliberately narrow: same actor, gov on the left, personal on the right.
+ */
+async function ownPayoutWallet(from: Address, to: Address): Promise<boolean> {
+  const row = await q1<{ ok: boolean }>(
+    `SELECT true AS ok
+       FROM wallets g
+       JOIN wallets p ON p.actor_id = g.actor_id
+      WHERE g.kind='gov'      AND lower(g.address)=lower($1)
+        AND p.kind='personal' AND lower(p.address)=lower($2)`,
+    [from, to],
+  );
+  return row?.ok === true;
+}
+
+/**
  * Postgres-backed shielded ledger store.
  * Switching to real PB replaces this with PB indexer queries.
  */
@@ -254,7 +273,14 @@ class PolicyPrivacyPort implements PrivacyPort {
     if (fromFrozen || toFrozen) throw new AppError('ACCOUNT_FROZEN', 409);
     const paymentDirection = fromKyc && toMerchant;
     const cancellationDirection = fromMerchant && toKyc;
-    if (!paymentDirection && !cancellationDirection) {
+    // A payout moves the merchant's own sale to its own payout wallet inside the
+    // pool (domain/settlement.ts). Both sides are registered merchants, so the two
+    // directions above do not cover it — and it must not be waved through on that
+    // basis alone, or merchant→merchant becomes a channel for moving value between
+    // different businesses with nothing on chain to show for it. The pair has to
+    // belong to one actor, which only the wallets table can say.
+    const payoutDirection = fromMerchant && toMerchant && (await ownPayoutWallet(from, to));
+    if (!paymentDirection && !cancellationDirection && !payoutDirection) {
       throw new AppError('POLICY_BLOCKED', 409);
     }
     return this.inner.send(from, to, amount, memo, operationId);
