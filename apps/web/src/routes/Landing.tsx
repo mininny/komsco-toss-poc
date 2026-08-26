@@ -4,12 +4,10 @@ import { leaveDemo } from '../session.ts';
 
 /** Role picker — the first screen, where the presenter chooses what each device opens */
 export function Landing() {
-  // The three role names say what they open. Only the side-by-side frame,
-  // which is not a role, still needs a line explaining itself.
-  const roles: [string, string, string?][] = [
-    ['/user', '사용자 앱'],
-    ['/merchant', '가맹점 앱'],
-    ['/admin', '운영자 콘솔'],
+  const roles: [string, string, string][] = [
+    ['/user', '사용자 앱', '충전 · QR 결제 · 취소 요청'],
+    ['/merchant', '가맹점 앱', 'QR 발급 · 결제 알림 · 환불 승인 · 정산'],
+    ['/admin', '운영자 콘솔', '담보 게이지 · 감사 뷰 · 명부 · 리포트'],
     ['/stage', '나란히 보기', '사용자·가맹점을 한 화면에 · 운영자 콘솔 토글'],
   ];
 
@@ -45,7 +43,7 @@ export function Landing() {
               >
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <h4>{title}</h4>
-                  {sub && <p>{sub}</p>}
+                  <p>{sub}</p>
                 </span>
                 <Ic n="chevron" className="ic sm chev" />
               </a>
