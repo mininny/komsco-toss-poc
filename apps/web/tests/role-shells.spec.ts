@@ -642,6 +642,15 @@ test('the camera opens once and survives the app polling behind it', async ({ pa
   await expect(page.locator('.scanner video')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gumCalls)).toBe(1);
 
+  // Scanning only — camera or a photo. Typing the payload by hand is gone: nobody
+  // reads a chak://pay?d=… string off a counter, and it was the one way a payload
+  // could reach the app without ever having been a QR code.
+  await expect(page.getByRole('button', { name: /카메라/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /사진/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /직접 입력/ })).toHaveCount(0);
+  await expect(page.getByPlaceholder('chak://pay?d=...')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '이 페이로드로 결제' })).toHaveCount(0);
+
   // Hold past two turns of the 4s poll — the time a customer takes to line up a QR
   await page.waitForTimeout(9000);
   expect(await page.evaluate(() => (window as any).__gumCalls)).toBe(1);

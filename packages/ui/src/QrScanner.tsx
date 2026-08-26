@@ -10,13 +10,17 @@ import { Ic, type IconName } from './icons.tsx';
  *   - jsQR otherwise. iOS Safari has no BarcodeDetector, so iPhone demos always
  *     take the jsQR path.
  *
- * Three input paths
+ * Two input paths
  *   camera  real scan. getUserMedia needs a secure context (HTTPS or localhost).
- *   image   take or pick a photo. Way around blocked camera permission.
- *   paste   type the payload string. For desktop demos.
+ *   image   take or pick a photo, or paste a screenshot. Way around a blocked
+ *           camera permission, and what a desktop demo uses.
+ *
+ * Typing the payload by hand is gone. Nobody reads a chak://pay?d=… string off a
+ * counter, so it demonstrated nothing a scan does not, and it was the one path
+ * that let a payload reach the app without ever having been a QR code.
  */
 
-type Mode = 'camera' | 'image' | 'paste';
+type Mode = 'camera' | 'image';
 
 interface BarcodeDetectorLike {
   detect(source: CanvasImageSource): Promise<{ rawValue: string }[]>;
@@ -36,9 +40,8 @@ function decodeImageData(d: ImageData): string | null {
 
 export function QrScanner({ onResult, hint }: { onResult: (text: string) => void; hint?: string }) {
   const canUseCamera = cameraAvailable();
-  const [mode, setMode] = useState<Mode>(canUseCamera ? 'camera' : 'paste');
+  const [mode, setMode] = useState<Mode>(canUseCamera ? 'camera' : 'image');
   const [err, setErr] = useState<string | null>(null);
-  const [paste, setPaste] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -103,8 +106,8 @@ export function QrScanner({ onResult, hint }: { onResult: (text: string) => void
       } catch (e: any) {
         setErr(
           e?.name === 'NotAllowedError'
-            ? '카메라 권한이 거부되었습니다. 사진 선택이나 직접 입력을 사용하십시오.'
-            : '카메라를 열 수 없습니다. 사진 선택이나 직접 입력을 사용하십시오.',
+            ? '카메라 권한이 거부되었습니다. 사진 선택을 사용하십시오.'
+            : '카메라를 열 수 없습니다. 사진 선택을 사용하십시오.',
         );
         return;
       }
@@ -200,7 +203,6 @@ export function QrScanner({ onResult, hint }: { onResult: (text: string) => void
   const MODES: [Mode, string, IconName, boolean][] = [
     ['camera', '카메라', 'camera', canUseCamera],
     ['image', '사진', 'image', true],
-    ['paste', '직접 입력', 'keyboard', true],
   ];
 
   return (
@@ -221,7 +223,7 @@ export function QrScanner({ onResult, hint }: { onResult: (text: string) => void
         ))}
       </div>
 
-      {!canUseCamera && mode !== 'paste' && (
+      {!canUseCamera && (
         <div className="banner info">
           <Ic n="info" className="ic sm" />
           <p>
@@ -266,28 +268,6 @@ export function QrScanner({ onResult, hint }: { onResult: (text: string) => void
             QR 사진을 찍거나 선택하십시오
           </div>
         </label>
-      )}
-
-      {mode === 'paste' && (
-        <div className="col" style={{ gap: 10 }}>
-          <textarea
-            className="cinput mono"
-            rows={4}
-            placeholder="chak://pay?d=..."
-            value={paste}
-            onChange={(e) => setPaste(e.target.value)}
-          />
-          <button
-            className="btn-ghost"
-            disabled={!paste.trim()}
-            onClick={() => {
-              firedRef.current = false;
-              emit(paste.trim());
-            }}
-          >
-            이 페이로드로 결제
-          </button>
-        </div>
       )}
 
       {mode !== 'camera' && hint && <div className="cnote">{hint}</div>}
