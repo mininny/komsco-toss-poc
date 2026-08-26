@@ -51,6 +51,7 @@ import {
   useToasts,
   won,
   num,
+  shortAddr,
   hhmm,
   ymd,
   mdhm,
@@ -376,47 +377,13 @@ function Home({ balance, history, go }: any) {
 
 // ─── Charge ─────────────────────────────────────────────────────────
 
-/** Probe amount for the rate display — one previewCharge call builds the headline */
-const RATE_PROBE = 100000n;
-
 function Charge({ balance, go }: any) {
   const [amount, setAmount] = useState('');
-  const [rate, setRate] = useState<number | null>(null);
-  const [preview, setPreview] = useState<{ payerAmount: string; subsidyAmount: string } | null>(
-    null,
-  );
   const gross = BigInt(amount || '0');
 
-  // The rate comes from the contract's previewCharge. Recomputing it in the
-  // frontend drifts silently the moment DISCOUNT_RATE_BPS changes.
-  useEffect(() => {
-    let stale = false;
-    api(`/charges/preview?amount=${RATE_PROBE}`)
-      .then((r) => {
-        if (stale) return;
-        const pct = Number((BigInt(r.subsidyAmount) * 1000n) / RATE_PROBE) / 10;
-        setRate(pct);
-      })
-      .catch(() => undefined);
-    return () => {
-      stale = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (gross <= 0n) return setPreview(null);
-    let stale = false;
-    const t = setTimeout(() => {
-      api(`/charges/preview?amount=${gross}`)
-        .then((r) => !stale && setPreview(r))
-        .catch(() => !stale && setPreview(null));
-    }, 200);
-    return () => {
-      stale = true;
-      clearTimeout(t);
-    };
-  }, [amount]);
-
+  // No subsidy figure is quoted here. The split between what the wallet pays
+  // and what the budget covers is settled on the confirm screen, against the
+  // amount actually being charged (ChargeConfirm).
   const add = (v: number) => setAmount(String(gross + BigInt(v)));
 
   return (
@@ -469,24 +436,6 @@ function Charge({ balance, go }: any) {
         </button>
 
         <div style={{ marginTop: 22 }}>
-          <NoteCard title={rate === null ? '지자체 할인 지원' : `충전 금액의 ${rate}% 할인 지원`}>
-            <p>
-              {preview ? (
-                <>
-                  {won(gross)} 충전 시 연결 지갑에서 <b>{won(preview.payerAmount)}</b>만 빠져나가고,
-                  차액 <b>{won(preview.subsidyAmount)}</b>은 지자체 예산이 보전합니다.
-                </>
-              ) : (
-                <>
-                  충전 금액의 일부를 지자체 예산이 보전합니다. 금액을 입력하면 내가 내는 금액과
-                  보전액이 정확히 계산됩니다.
-                </>
-              )}
-            </p>
-          </NoteCard>
-        </div>
-
-        <div style={{ marginTop: 14 }}>
           <NoteCard tone="grey" title="이용안내">
             <ul>
               <li>연결 지갑에서 결제되고, 충전 금액이 상품권 잔액에 바로 더해집니다.</li>
@@ -1003,8 +952,10 @@ function Accounts({ me, balance, go }: any) {
           </div>
           <FRow k="잔액">{won(balance?.mkrwPersonal)}</FRow>
           <FRow k="등록일">{me?.createdAt ? ymd(me.createdAt) : '-'}</FRow>
+          {/* Abbreviated so it stays on one line. Full-length, a 42-character
+              address wrapped onto three and pushed the card out of shape */}
           <FRow k="지갑 주소" mono>
-            {me?.personal ?? '-'}
+            {shortAddr(me?.personal)}
           </FRow>
         </FieldCard>
 

@@ -526,6 +526,40 @@ test('sales summary splits by QR medium and drills down to a receipt', async ({ 
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+/**
+ * Back walks the trail; only 홈으로 jumps.
+ *
+ * Every merchant back button used to name 홈 as its destination, so two screens
+ * deep — 매출내역 → 매체별 상세, or anything opened from 전체메뉴 — a single press
+ * threw the whole trail away.
+ */
+test('merchant back returns to the previous screen, not straight home', async ({ page }) => {
+  await page.goto('/merchant');
+
+  // Two deep, by way of 전체메뉴 rather than the home tiles
+  await page.getByRole('button', { name: '전체메뉴' }).click();
+  await page.getByRole('button', { name: '매출내역' }).click();
+  await expect(page.getByRole('heading', { name: '매출내역' })).toBeVisible();
+  await page.locator('.sumrow', { hasText: '가맹점 STAND QR' }).click();
+  await expect(page.locator('.li', { hasText: '박*훈' })).toBeVisible();
+
+  // …and back up it one screen at a time
+  await page.getByRole('button', { name: '뒤로' }).click();
+  await expect(page.locator('.sumrow', { hasText: '가맹점 APP QR' })).toBeVisible();
+  await page.getByRole('button', { name: '뒤로' }).click();
+  await expect(page.getByRole('heading', { name: '전체메뉴' })).toBeVisible();
+  await page.getByRole('button', { name: '뒤로' }).click();
+  await expect(page.getByRole('button', { name: '매출내역보기' })).toBeVisible();
+
+  // 홈으로 still cuts the trail, and home is the root — pressing back from there
+  // must not walk into the flow that was just left
+  await page.getByRole('button', { name: '결제받기' }).first().click();
+  await expect(page.getByRole('heading', { name: '스탠드 QR' })).toBeVisible();
+  await page.getByRole('button', { name: '홈으로' }).click();
+  await expect(page.getByRole('button', { name: '매출내역보기' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '스탠드 QR' })).toHaveCount(0);
+});
+
 test('taking a payment starts at the amount-free stand QR', async ({ page }) => {
   await page.goto('/merchant');
   await page.getByRole('button', { name: '결제받기' }).first().click();
@@ -743,19 +777,17 @@ test('admin console signs itself in — there is no second door', async ({ page 
   expect(await page.evaluate(() => localStorage.getItem('chak.gate.token'))).toBeNull();
 });
 
-test('audit log shows the auditor plaintext and filters by kind and exposure', async ({ page }) => {
+test('audit log lists payments alone, in plaintext', async ({ page }) => {
   await page.goto('/admin');
   await page.getByRole('button', { name: '감사 로그' }).first().click();
 
   const send = page.locator('tbody tr', { hasText: '12,000' });
-  const shield = page.locator('tbody tr', { hasText: '50,000' });
-  const unshield = page.locator('tbody tr', { hasText: '7,000' });
 
   // The auditor sees parties and amounts in plaintext
-  await expect(send).toContainText('은닉 전송');
+  await expect(send).toContainText('결제');
   await expect(send).toContainText('김민수');
+  await expect(send).toContainText('동네슈퍼');
   await expect(send).toContainText('12,000원');
-  await expect(shield).toContainText('예치');
 
   // Transactions open in a real explorer — PB's internal id used to be drawn as a hash
   await expect(send.getByRole('link')).toHaveAttribute(
@@ -768,21 +800,31 @@ test('audit log shows the auditor plaintext and filters by kind and exposure', a
   await expect(page.getByText('감사 자체도 감사됩니다')).toHaveCount(0);
   await expect(page.getByText(/온체인 트랜잭션이 발생하지 않습니다/)).toHaveCount(0);
   await expect(page.getByText('바깥에서 보이는 것')).toHaveCount(0);
-
-  // Exposure is a filter axis only, no longer a column — the per-row pill and the
-  // paragraph above the table both repeated what the type already said
   await expect(page.getByText(/은닉 전송 \d+건은 감사자에게만/)).toHaveCount(0);
   await expect(page.getByText(/노트를 쪼갠 흔적/)).toHaveCount(0);
-  await expect(send.getByText('비공개')).toHaveCount(0);
-  await expect(shield.getByText('공개')).toHaveCount(0);
+
+  // A payment is a transfer between two parties inside the pool. The charge and
+  // the payout around it are money entering and leaving the pool, not payments —
+  // the fixture holds one of each, and only the payment takes a row. The filters
+  // that sorted by kind and exposure went with them: one had a single value
+  // left, the other split the table into everything and nothing.
+  await expect(page.locator('.audit-table tbody tr')).toHaveCount(1);
+  await expect(page.getByText('은닉 전송')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '예치', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '인출', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '거스름', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '노출 전체' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '비공개', exact: true })).toHaveCount(0);
+
+  // Both sides of a payment sit inside the pool, so neither is tagged with a
+  // wallet — the same tag twice per row buried what actually differs (the person)
+  await expect(send).not.toContainText('은닉 잔액');
+  await expect(send.locator('.flowcell')).not.toContainText('—');
 
   // Spent notes and change get no rows of their own — one transaction, one row.
   // Each note used to take a row like a payment, inflating count and amount
   await expect(page.locator('tbody tr', { hasText: '38,000' })).toHaveCount(0);
-  // One shielded transfer row and one deposit row, that is all (a note is not a row)
-  await expect(page.locator('.audit-table tbody tr')).toHaveCount(3);
   await expect(page.getByText(/노트 \d+장/)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '거스름', exact: true })).toHaveCount(0);
 
   // What is folded comes out on expand — the arithmetic has to show here
   await send.getByRole('button', { name: /거래 낱낱/ }).click();
@@ -790,40 +832,6 @@ test('audit log shows the auditor plaintext and filters by kind and exposure', a
   const change = page.locator('tr.substep', { hasText: '거스름' });
   await expect(change).toContainText('38,000원');
   await expect(change).toContainText('0xchange1');
-  await send.getByRole('button', { name: /거래 낱낱/ }).click();
-
-  // Deposits and withdrawals arrive with one party blank because it is the pool,
-  // and a '—' erases where the money came from and went. That slot inside the pool
-  // belongs to the same person, so the name stays and only the wallet is renamed —
-  // a name that differs per role
-  await expect(shield).toContainText('김민수 (지자체지갑)');
-  await expect(shield).toContainText('김민수 (은닉 잔액)');
-  await expect(unshield).toContainText('동네슈퍼 (은닉 잔액)');
-  await expect(unshield).toContainText('동네슈퍼 (가맹점 지갑)');
-  // No blanks remain in the party column (the '—' in the transaction column is separate)
-  await expect(shield.locator('.flowcell')).not.toContainText('—');
-  await expect(unshield.locator('.flowcell')).not.toContainText('—');
-  // Shielded transfers are shielded on both sides and go untagged — the type pill
-  // already says it, and tagging twice buries what differs (the person)
-  await expect(send).not.toContainText('은닉 잔액');
-
-  // The expanded detail fills the blank side with the same wording
-  await unshield.getByRole('button', { name: /거래 낱낱/ }).click();
-  await expect(page.locator('tr.substep', { hasText: '보낸 곳' })).toContainText(
-    '동네슈퍼 (은닉 잔액)',
-  );
-  await unshield.getByRole('button', { name: /거래 낱낱/ }).click();
-
-  // Kind filter
-  await page.getByRole('button', { name: '예치', exact: true }).click();
-  await expect(shield).toBeVisible();
-  await expect(send).toHaveCount(0);
-
-  // Exposure filter — private alone leaves just the shielded transfer
-  await page.getByRole('button', { name: '전체', exact: true }).click();
-  await page.getByRole('button', { name: '비공개', exact: true }).click();
-  await expect(send).toBeVisible();
-  await expect(shield).toHaveCount(0);
 });
 
 test('the transaction table lives only in the audit log now, and folds the raw values away', async ({
@@ -880,32 +888,4 @@ test('audit log opens for anyone who reached the admin console', async ({ page }
   // Proof the door opened is that parties show in plaintext
   await expect(page.getByRole('heading', { name: '거래 열람' })).toBeVisible();
   await expect(page.getByText('동네슈퍼').first()).toBeVisible();
-});
-
-test('admin exposes a dedicated readable Korean live backend log page', async ({ page }) => {
-  await page.route('**/api/admin/activity-feed', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'text/event-stream',
-      body: `event: activity\ndata: ${JSON.stringify({
-        id: '1',
-        at: '2026-08-12T14:30:00.000Z',
-        level: 'info',
-        source: 'privacy-boost',
-        message: '은닉 예치 완료 · 풀 잔액 대사 일치',
-        details: { operation: 'charge:test:shield', amount: '100000' },
-      })}\n\n`,
-    });
-  });
-
-  await page.goto('/admin');
-  await expect(page.getByRole('heading', { name: '대시보드' })).toBeVisible();
-  await page.getByRole('button', { name: '실시간 로그' }).first().click();
-
-  await expect(page.getByRole('heading', { name: '실시간 로그' })).toBeVisible();
-  await expect(page.getByText('은닉 예치 완료 · 풀 잔액 대사 일치')).toBeVisible();
-  await expect(page.getByRole('log').getByText('프라이버시 부스트', { exact: true })).toBeVisible();
-  await expect(page.getByText(/키, 인증 헤더, 복구 문구/)).toBeVisible();
-  await expect(page.getByText('정보', { exact: true })).toBeVisible();
-  await expect(page.getByText(/작업=charge:test:shield/)).toBeVisible();
 });

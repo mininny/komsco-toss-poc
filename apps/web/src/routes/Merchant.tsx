@@ -160,15 +160,20 @@ const vatOf = (gross: bigint) => {
   return { supply, vat: gross - supply };
 };
 
-// ─── Quick-menu editing ─────────────────────────────────────────────
+// ─── Home quick menu ────────────────────────────────────────────────
 
 /**
- * Every tile that can sit in the home quick menu (manual p.73, '메뉴편집').
+ * The eight tiles of the home quick menu (manual p.73).
+ *
+ * Fixed. The manual's '메뉴편집' let a merchant choose which tiles fill the
+ * slots, but that choice lived in one browser's localStorage and bore on
+ * nothing this PoC demonstrates — a setting to be found and set again on every
+ * device the demo runs from.
  *
  * A tile without `scr` is a feature this PoC does not implement — same slot,
  * same look, no response to a tap (the rule in packages/ui/src/appchrome.tsx).
  */
-const TILE_CATALOG: { id: string; icon: IconName; label: string; scr?: Scr }[] = [
+const HOME_TILES: { id: string; icon: IconName; label: string; scr?: Scr }[] = [
   { id: 'qr', icon: 'scan', label: '결제받기', scr: { s: 'qr' } },
   { id: 'refunds', icon: 'refund', label: '환불승인', scr: { s: 'refunds' } },
   { id: 'swap', icon: 'swap', label: '출금하기', scr: { s: 'swap' } },
@@ -177,53 +182,21 @@ const TILE_CATALOG: { id: string; icon: IconName; label: string; scr?: Scr }[] =
   { id: 'mypage', icon: 'store', label: '가맹점 정보', scr: { s: 'mypage' } },
   { id: 'chart', icon: 'chart', label: '매출 분석' },
   { id: 'gear', icon: 'gear', label: '환경설정' },
-  { id: 'coupon', icon: 'gift', label: '쿠폰 발행' },
-  { id: 'mall', icon: 'blocks', label: '제휴몰 입점' },
-  { id: 'staff', icon: 'members', label: '직원관리' },
-  { id: 'notice', icon: 'bell', label: '공지사항' },
 ];
-
-const TILE_SLOTS = 8;
-const TILE_KEY = 'chak.merchant.tiles';
-const DEFAULT_TILES = TILE_CATALOG.slice(0, TILE_SLOTS).map((t) => t.id);
-
-const loadTiles = (): string[] => {
-  try {
-    const v = JSON.parse(localStorage.getItem(TILE_KEY) ?? 'null');
-    // Fall back to defaults quietly if the stored value broke or the catalog changed
-    if (
-      Array.isArray(v) &&
-      v.length === TILE_SLOTS &&
-      v.every((x) => TILE_CATALOG.some((t) => t.id === x))
-    )
-      return v;
-  } catch {
-    /* browsers that cannot read storage (Safari private, …) — defaults suffice */
-  }
-  return DEFAULT_TILES;
-};
 
 export function MerchantApp() {
   // No asking which store to enter — past the gate is straight into the merchant app
   const { me, booting, error } = useAutoSession('merchant');
-  const [scr, setScr] = useState<Scr>({ s: 'home' });
+  // Screen stack. Every back button used to name 홈 as its destination, so two
+  // screens deep — 매출내역 → 상세, or anything opened from 전체메뉴 — back threw
+  // away the trail instead of walking it.
+  const [stack, setStack] = useState<Scr[]>([{ s: 'home' }]);
+  const scr = stack[stack.length - 1]!;
   // Home and sales share one period — per-screen state measures the same
   // number two ways and reads as a mismatch (manual p.73·p.78)
   const [period, setPeriod] = useState<PeriodId>('week');
-  const [tiles, setTiles] = useState<string[]>(loadTiles);
-  const [editingTiles, setEditingTiles] = useState(false);
   const { toasts, push, dismiss } = useToasts();
   const chime = useChime();
-
-  const saveTiles = (next: string[]) => {
-    setTiles(next);
-    setEditingTiles(false);
-    try {
-      localStorage.setItem(TILE_KEY, JSON.stringify(next));
-    } catch {
-      /* even if the write is blocked, the change holds for this session */
-    }
-  };
 
   const summary = usePoll<any>(() => api('/merchant/summary'), 3000, [me?.id]);
   const approvals = usePoll<any[]>(() => api('/merchant/refund-approvals'), 3000, [me?.id]);
@@ -280,7 +253,15 @@ export function MerchantApp() {
     void approvals.refresh();
     void history.refresh();
   };
-  const go = (s: Scr) => setScr(s);
+  const go = (s: Scr | 'back') =>
+    setStack((st) => {
+      if (s === 'back') return st.length > 1 ? st.slice(0, -1) : [{ s: 'home' }];
+      // Home is the root, not one more screen on the pile. A flow closed with
+      // 확인, or left through the home button, must not come back under a press
+      // of back — that is the trail the merchant just chose to drop.
+      if (s.s === 'home') return [{ s: 'home' }];
+      return [...st, s];
+    });
   const list = approvals.data ?? [];
   const req = (id: string) => list.find((c: any) => c.id === id);
 
@@ -295,8 +276,6 @@ export function MerchantApp() {
             history={history.data}
             period={period}
             setPeriod={setPeriod}
-            tiles={tiles}
-            onEditTiles={() => setEditingTiles(true)}
             go={go}
           />
         );
@@ -364,15 +343,9 @@ export function MerchantApp() {
       {scr.s === 'home' && (
         <TabBar tabs={tabs} active="home" onSelect={(id) => go({ s: id } as Scr)} />
       )}
-      {/* The sheet covers screen and tab bar entirely, so it sits directly under the shell */}
-      {editingTiles && (
-        <MenuEditSheet tiles={tiles} onSave={saveTiles} onClose={() => setEditingTiles(false)} />
-      )}
     </>,
   );
 }
-
-const isToday = (d: string) => new Date(d).toDateString() === new Date().toDateString();
 
 /**
  * A refunded amount is not sales; a partial refund counts only the remainder.
@@ -402,7 +375,7 @@ function PayAmount({ p }: { p: any }) {
 
 // ─── Home ───────────────────────────────────────────────────────────
 
-function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, go }: any) {
+function Home({ me, s, pending, history, period, setPeriod, go }: any) {
   const r = periodRange(period);
   const payments: any[] = (history?.payments ?? []).filter((p: any) => inRange(p.createdAt, r));
   // A payout is created together with its redemption (voucher → won) in one
@@ -470,10 +443,10 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
 
           <VoucherCard
             tone="merchant"
-            name="가맹점 지갑"
+            name="가맹점 지갑 (상품권)"
             lead={
               <>
-                지갑 잔액
+                상품권 잔액
                 <br />
                 {won(s?.unsettledLct)}
               </>
@@ -520,26 +493,16 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
         </div>
 
         <Sheet>
-          <div className="sec-row" style={{ margin: '0 8px 2px' }}>
-            <button className="more" onClick={onEditTiles}>
-              메뉴편집
-              <Ic n="chevron" className="ic sm" />
-            </button>
-          </div>
           <TileGrid>
-            {tiles.map((id: string) => {
-              const t = TILE_CATALOG.find((x) => x.id === id);
-              if (!t) return null;
-              return (
-                <Tile
-                  key={t.id}
-                  icon={t.icon}
-                  label={t.label}
-                  badge={t.id === 'refunds' ? pending : undefined}
-                  onClick={t.scr ? () => go(t.scr as Scr) : undefined}
-                />
-              );
-            })}
+            {HOME_TILES.map((t) => (
+              <Tile
+                key={t.id}
+                icon={t.icon}
+                label={t.label}
+                badge={t.id === 'refunds' ? pending : undefined}
+                onClick={t.scr ? () => go(t.scr as Scr) : undefined}
+              />
+            ))}
           </TileGrid>
 
           <div className="sec-row" style={{ margin: '18px 8px 10px' }}>
@@ -578,67 +541,6 @@ function Home({ me, s, pending, history, period, setPeriod, tiles, onEditTiles, 
   );
 }
 
-/**
- * Quick-menu editing — pick what fills the 8 slots (manual p.73, '메뉴편집').
- *
- * The choice lives in this browser only. It is not server-worthy config, and
- * setting it once on the demo's merchant device is enough.
- */
-function MenuEditSheet({
-  tiles,
-  onSave,
-  onClose,
-}: {
-  tiles: string[];
-  onSave: (next: string[]) => void;
-  onClose: () => void;
-}) {
-  const [sel, setSel] = useState<string[]>(tiles);
-  const full = sel.length >= TILE_SLOTS;
-
-  // Selection order is slot order — sorting back to catalog order drops a
-  // just-added tile somewhere unexpected, losing the placement just made
-  const toggle = (id: string) =>
-    setSel((v) => (v.includes(id) ? v.filter((x) => x !== id) : full ? v : [...v, id]));
-
-  return (
-    <BottomSheet
-      title="메뉴편집"
-      onClose={onClose}
-      foot={
-        <>
-          <button className="btn-ghost" onClick={() => setSel(DEFAULT_TILES)}>
-            기본값
-          </button>
-          <button className="btn-block" disabled={!full} onClick={() => onSave(sel)}>
-            완료
-          </button>
-        </>
-      }
-    >
-      <p className="me-count">
-        퀵메뉴에 둘 {TILE_SLOTS}개를 고르십시오 · {sel.length}/{TILE_SLOTS}
-      </p>
-      {TILE_CATALOG.map((t) => {
-        const on = sel.includes(t.id);
-        return (
-          <button
-            key={t.id}
-            className={`meopt ${on ? 'on' : ''}`}
-            aria-pressed={on}
-            disabled={!on && full}
-            onClick={() => toggle(t.id)}
-          >
-            <Ic n={t.icon} className="ic me-ic" />
-            <span className="me-l">{t.label}</span>
-            <span className="me-k">{on && <Ic n="check" className="ic" />}</span>
-          </button>
-        );
-      })}
-    </BottomSheet>
-  );
-}
-
 // ─── Taking payment (QR) ────────────────────────────────────────────
 
 /**
@@ -668,7 +570,7 @@ function StandQr({ me, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="스탠드 QR" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="스탠드 QR" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="standqr">
           <div className="sq-store">{me.name}</div>
@@ -737,7 +639,7 @@ function AppQrAmount({ go, push }: any) {
 
   return (
     <Screen>
-      <NavBar title="결제하기" onBack={() => go({ s: 'qr' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="결제하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="sec-row" style={{ marginTop: 4 }}>
           <b>결제 금액정보</b>
@@ -818,11 +720,7 @@ function QrShow({ qr, me, go, push }: any) {
 
   return (
     <Screen>
-      <NavBar
-        title="결제 QR"
-        onBack={() => go({ s: qr.amount ? 'qr-amount' : 'qr' })}
-        onHome={() => go({ s: 'home' })}
-      />
+      <NavBar title="결제 QR" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll>
         <div className="showqr">
           <div className="qwrap">
@@ -871,13 +769,16 @@ function QrShow({ qr, me, go, push }: any) {
 // ─── Refund approval ────────────────────────────────────────────────
 
 function RefundList({ list, history, go }: any) {
-  const doneToday = (history?.payments ?? []).filter(
-    (p: any) => isRefunded(p) && isToday(p.createdAt),
-  );
+  // Was filtered to isToday, and on the *payment's* date at that — so a refund
+  // handled this morning on yesterday's payment never appeared, and by the next
+  // day the section was empty no matter how much had been approved. There is no
+  // refund timestamp on a payment to filter by, so it lists what has been
+  // handled, newest first (history already arrives ordered).
+  const done = (history?.payments ?? []).filter(isRefunded).slice(0, 20);
 
   return (
     <Screen>
-      <NavBar title="환불승인" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="환불승인" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="sec-row" style={{ marginTop: 6 }}>
           <b>승인 대기</b>
@@ -902,19 +803,20 @@ function RefundList({ list, history, go }: any) {
 
         <div className="sec-row" style={{ marginTop: 18 }}>
           <b>처리 완료</b>
-          <span className="more">오늘</span>
+          <span className="more">{done.length}건</span>
         </div>
         <div className="list flat">
-          {doneToday.map((p: any) => (
+          {done.map((p: any) => (
             <Li
               key={p.id}
               icon={<Ic n="check" className="ic" />}
               title={p.userName}
-              sub={`원 결제 ${won(p.amount)} · ${hhmm(p.createdAt)}`}
+              // Spanning more than a day now, so the date has to come with the time
+              sub={`원 결제 ${won(p.amount)} · ${mdhm(p.createdAt)}`}
               amount={<>-{num(p.cancelledAmount)}원</>}
             />
           ))}
-          {!doneToday.length && <div className="li__empty">오늘 처리한 환불이 없습니다</div>}
+          {!done.length && <div className="li__empty">처리한 환불이 없습니다</div>}
         </div>
       </Scroll>
     </Screen>
@@ -938,11 +840,7 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
   if (!shown) {
     return (
       <Screen>
-        <NavBar
-          title="환불 요청 상세"
-          onBack={() => go({ s: 'refunds' })}
-          onHome={() => go({ s: 'home' })}
-        />
+        <NavBar title="환불 요청 상세" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
         <Scroll white>
           <Empty icon="check" text="이미 처리된 요청입니다." />
         </Scroll>
@@ -973,7 +871,7 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
       // Approved, but nothing to pay with right now. Not a failure — it refunds
       // automatically once sales arrive, so state plainly only that it cannot pay yet
       if (r.status === 'awaiting_funds') {
-        push('지갑 잔액이 부족합니다', 'err', 6000, '매출이 들어오면 자동으로 환불됩니다');
+        push('상품권 잔액이 부족합니다', 'err', 6000, '매출이 들어오면 자동으로 환불됩니다');
         go({ s: 'refund-waiting', amount: shown.amount });
         return;
       }
@@ -992,11 +890,7 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar
-        title="환불 요청 상세"
-        onBack={() => go({ s: 'refunds' })}
-        onHome={() => go({ s: 'home' })}
-      />
+      <NavBar title="환불 요청 상세" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="amt-display" style={{ padding: '12px 0 8px' }}>
           <div className="big tnum">{num(shown.amount)}원</div>
@@ -1017,8 +911,8 @@ function RefundDetail({ c, s, go, push, onDone }: any) {
         </FieldCard>
 
         <FieldCard style={{ marginTop: 12 }}>
-          {/* Not labelled '지갑 잔액' — on home and the wallet screen that name
-              means the voucher balance alone. This number is vouchers plus
+          {/* Not labelled '상품권 잔액' — on home and the wallet screen that
+              name means the voucher balance alone. This number is vouchers plus
               settlement-wallet won: what this refund can actually draw on */}
           <FRow k="환불 가능 잔액">
             <span className="tnum">{won(nowAmt)}</span>
@@ -1082,11 +976,7 @@ function RefundReject({ c, go, push, onDone }: any) {
   if (!shown) {
     return (
       <Screen>
-        <NavBar
-          title="요청 반려"
-          onBack={() => go({ s: 'refunds' })}
-          onHome={() => go({ s: 'home' })}
-        />
+        <NavBar title="요청 반려" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
         <Scroll white>
           <Empty icon="check" text="이미 처리된 요청입니다." />
         </Scroll>
@@ -1112,11 +1002,7 @@ function RefundReject({ c, go, push, onDone }: any) {
 
   return (
     <Screen>
-      <NavBar
-        title="요청 반려"
-        onBack={() => go({ s: 'refund-detail', id: shown.id })}
-        onHome={() => go({ s: 'home' })}
-      />
+      <NavBar title="요청 반려" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <FieldCard style={{ marginTop: 8 }}>
           <FRow k="요청 번호" mono>
@@ -1175,7 +1061,7 @@ function RefundWaiting({ scr, go }: any) {
         tone="wait"
         title="지금은 환불할 수 없습니다"
         amount={scr.amount}
-        note="지갑 잔액이 부족합니다"
+        note="상품권 잔액이 부족합니다"
       >
         <RR k="승인">완료</RR>
         <RR k="환불 시점" total>
@@ -1242,11 +1128,7 @@ function Swap({ s, go, push, onDone }: any) {
 
   return (
     <Screen>
-      {/* The user app's go takes 'back' and rewinds history (User.tsx); the
-          merchant app's go swaps the screen directly — passing 'back' here
-          matched no case and blanked the screen. Name the destination, as the
-          other screens do */}
-      <NavBar title="출금하기" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="출금하기" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <Scroll white>
         <div className="bal-row" style={{ paddingTop: 12 }}>
           <span className="lbl">출금 가능</span>
@@ -1258,7 +1140,7 @@ function Swap({ s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n="card" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">가맹점 지갑</span>
+            <span className="fh-name">가맹점 지갑 (상품권)</span>
           </div>
           <div className="frow">
             <span className="fk">출금할 금액</span>
@@ -1322,7 +1204,7 @@ function SwapDone({ scr, go }: any) {
   return (
     <Screen>
       <Success title="출금 완료" amount={scr.amount} note="출금 지갑으로 보냈습니다">
-        <RR k="보낸 곳">가맹점 지갑</RR>
+        <RR k="보낸 곳">가맹점 지갑 (상품권)</RR>
         <RR k="받는 곳">출금 지갑 (원화 스테이블코인)</RR>
         <RR k="처리" total>
           완료
@@ -1381,25 +1263,27 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
 
   const body = () => {
     if (tab === 'settle') {
-      // Conversion to won and transfer to the payout wallet show as one thread.
-      // The total counts only what actually left the wallet — adding both
-      // double-counts, and including in-flight or failed rows diverges from
-      // home's '총 출금(정산) 금액', so the number jumps on the way in
-      const out = settlements
-        .filter((x) => x.kind === 'withdraw' && x.status === 'completed')
+      // Converting vouchers to won and sending them on to the payout wallet is
+      // one request and one movement of money (server.ts). Listed as two rows
+      // they read as two withdrawals and doubled what the merchant believed had
+      // left, so the pair shows as the single row the total already counts —
+      // the leg that actually left the wallet.
+      const withdrawals = settlements.filter((x: any) => x.kind === 'withdraw');
+      const out = withdrawals
+        .filter((x: any) => x.status === 'completed')
         .reduce((a: bigint, x: any) => a + BigInt(x.amount), 0n);
       return (
         <>
           <div style={{ padding: '0 0 14px' }}>
             <KRow k="이 기간 출금(정산) 합계">{won(out)}</KRow>
           </div>
-          {settlements.length ? (
+          {withdrawals.length ? (
             <div className="list flat">
-              {settlements.map((x) => (
+              {withdrawals.map((x: any) => (
                 <Li
                   key={x.id}
-                  icon={<Ic n={x.kind === 'redeem' ? 'swap' : 'bank'} className="ic" />}
-                  title={x.kind === 'redeem' ? '원화로 전환' : '지갑으로 출금'}
+                  icon={<Ic n="bank" className="ic" />}
+                  title="원화로 전환 후 지갑으로 출금"
                   tag={<StatusBadge status={x.status} />}
                   sub={mdhm(x.createdAt)}
                   amount={<>{num(x.amount)}원</>}
@@ -1471,7 +1355,7 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
 
   return (
     <Screen>
-      <NavBar title="매출내역" onBack={() => go({ s: 'home' })} onHome={() => go({ s: 'home' })} />
+      <NavBar title="매출내역" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <UTabs tabs={SALES_TABS} value={tab} onChange={setTab} />
       <PeriodBar bar value={period} onChange={setPeriod} />
       <Scroll white>{body()}</Scroll>
@@ -1492,11 +1376,7 @@ function SalesMedium({ history, period, setPeriod, medium, go }: any) {
 
   return (
     <Screen>
-      <NavBar
-        title="매출내역"
-        onBack={() => go({ s: 'sales', tab: 'pay' })}
-        onHome={() => go({ s: 'home' })}
-      />
+      <NavBar title="매출내역" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <PeriodBar bar value={period} onChange={setPeriod} />
       <Scroll white>
         <SumRow head title={m.label} sub={m.sub} count={num(rows.length)} amount={won(sum)} />
@@ -1588,7 +1468,7 @@ function AllMenu({ pending, go, onLogout }: any) {
   const leave = leaveApp();
   return (
     <Screen>
-      <NavBar title="전체메뉴" onBack={() => go({ s: 'home' })} />
+      <NavBar title="전체메뉴" onBack={() => go('back')} />
       <div className="menu-card-wrap">
         <div className="menu-card">
           <VoucherThumb tone="merchant" />
@@ -1641,15 +1521,11 @@ function AllMenu({ pending, go, onLogout }: any) {
 function Accounts({ s, go }: any) {
   return (
     <Screen>
-      <NavBar
-        title="가맹점 지갑"
-        onBack={() => go({ s: 'home' })}
-        onHome={() => go({ s: 'home' })}
-      />
+      <NavBar title="가맹점 지갑" onBack={() => go('back')} onHome={() => go({ s: 'home' })} />
       <div className="wdhead">
         <VoucherThumb tone="merchant" />
         <div className="wd-r">
-          <div className="wd-name">지갑 잔액</div>
+          <div className="wd-name">상품권 잔액</div>
           <div className="wd-amt tnum">
             <Won v={s?.unsettledLct} />
           </div>
@@ -1667,10 +1543,9 @@ function Accounts({ s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="won" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">가맹점 지갑</span>
+            <span className="fh-name">가맹점 지갑 (상품권)</span>
           </div>
-          <FRow k="지갑 잔액">{won(s?.unsettledLct)}</FRow>
-          <FRow k="원화 스테이블코인">{won(s?.settledMkrw)}</FRow>
+          <FRow k="상품권 잔액">{won(s?.unsettledLct)}</FRow>
           {BigInt(s?.softHold ?? '0') > 0n && (
             <FRow k="승인 대기로 보류">
               <span style={{ color: 'var(--p-wait)' }}>{won(s?.softHold)}</span>
@@ -1684,7 +1559,7 @@ function Accounts({ s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">출금 지갑</span>
+            <span className="fh-name">출금 지갑 (원화 스테이블코인)</span>
           </div>
           {/* This is where money already withdrawn piles up. Showing the
               settlement wallet's won instead reset it to 0 after every payout
@@ -1712,7 +1587,7 @@ function MyPage({ me, s, go, onLogout }: any) {
     <Screen>
       <NavBar
         title="가맹점 정보"
-        onBack={() => go({ s: 'home' })}
+        onBack={() => go('back')}
         rightIcon="gear"
         rightLabel="환경설정"
       />
