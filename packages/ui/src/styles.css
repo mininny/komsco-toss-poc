@@ -103,8 +103,15 @@ svg.ic.thin { stroke-width: 1.6; }
   padding: 20px; background: var(--canvas);
 }
 /* 앱을 띄운 동안의 문서 배경 (apps/web/src/App.tsx). 아이폰에서 위아래로 튕길 때
-   드러나는 여백이 시스템 다크 테마의 캔버스라서 흰 앱 밑에 까만 띠가 깔렸다. */
-body.in-app { background: var(--p-bg); }
+   드러나는 여백이 시스템 다크 테마의 캔버스라서 흰 앱 밑에 까만 띠가 깔렸다.
+
+   폰 화면은 기기 테마와 무관하게 늘 라이트다(.phone-viewport가 라이트 토큰을
+   자기 위에 다시 선언한다). 그래서 여기서 --p-bg를 그대로 쓰면 안 된다 — 그 토큰은
+   콘솔용 다크 변형이 있어서(아래 Product tokens) 다크 기기에서는 까만 띠가 그대로
+   돌아온다. App.tsx의 APP_CHROME과 같은 값을 고정으로 쓰고, 실제로 다크로 가야 하는
+   콘솔만 예외로 자기 팔레트를 따라가게 둔다. */
+body.in-app { --p-chrome:#F2F4F6; background: var(--p-chrome); }
+body.in-app:has(.app-shell--console) { --p-chrome: var(--p-bg); }
 .app-shell--console { align-items: flex-start; }
 /* Column flex so the tab bar can sit as a sibling below .screen */
 .phone-viewport {
@@ -140,7 +147,7 @@ body.in-app { background: var(--p-bg); }
   .app-shell { min-height: 100dvh; padding: 0; align-items: stretch; }
   /* 폰에서는 이 셸이 눈에 띄지 않는다(뷰포트가 덮는다) — 그래도 다크 캔버스를
      깔아 두면 dvh가 실제 화면보다 짧게 잡히는 순간에 까만 띠로 새어 나온다 */
-  body.in-app .app-shell { background: var(--p-bg); }
+  body.in-app .app-shell { background: var(--p-chrome); }
   .phone-viewport { width: 100%; height: 100dvh; }
   .console-viewport { max-width: none; min-height: 100dvh; }
   .screen > .phead:first-child, .screen > .appbar:first-child,
