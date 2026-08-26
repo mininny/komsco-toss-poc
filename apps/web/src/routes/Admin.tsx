@@ -179,12 +179,13 @@ const isChange = (e: any) =>
   e.kind === 'send' && e.from && e.to && e.from.toLowerCase() === e.to.toLowerCase();
 
 /**
- * What the table lists: payments, and nothing else.
+ * What the table lists: transfers between two parties, and nothing else.
  *
- * A pool transfer between two parties *is* the payment — charge (예치) and
- * payout (인출) are the money entering and leaving the pool around it, and
- * change is an artefact of how notes are spent. Auditing is about who paid whom
- * and how much, so those three no longer earn a row.
+ * A pool transfer between two parties is the movement worth auditing — charge
+ * (예치) and payout (인출) are the money entering and leaving the pool around
+ * it, and change is an artefact of how notes are spent. Auditing is about who
+ * paid whom and how much, so those three no longer earn a row. Which of the
+ * three movements a row is comes from the two roles (flowOf).
  */
 const isPayment = (e: any) => e.kind === 'send' && !isChange(e);
 
@@ -201,6 +202,26 @@ function parties(e: any): [string, string] {
 }
 
 /**
+ * What a pool transfer actually was.
+ *
+ * Every row used to read 결제, but the pool carries three movements between
+ * named wallets and the two roles tell them apart: a customer paying a merchant
+ * (결제), the reverse leg of a cancel (환불), and a merchant moving its own sale
+ * from 가맹점 지갑 to 가맹점 정산 지갑 (출금) — both of those are merchant
+ * wallets, so the pair is merchant→merchant.
+ */
+const FLOWS: Record<string, { label: string; tone: 'info' | 'warn' | 'on' }> = {
+  'user>merchant': { label: '결제', tone: 'info' },
+  'merchant>user': { label: '환불', tone: 'warn' },
+  'merchant>merchant': { label: '출금', tone: 'on' },
+};
+
+// A pair outside the three (an address the wallet table does not name) is still a
+// transfer — labelling it 결제 would assert a direction the roles do not support
+const flowOf = (e: any) =>
+  FLOWS[`${e.fromRole}>${e.toRole}`] ?? { label: '이체', tone: 'info' as const };
+
+/**
  * Audit log — open to anyone already inside the admin console.
  *
  * One event, one row. Auditor view and outside view used to sit in two columns
@@ -212,9 +233,9 @@ function parties(e: any): [string, string] {
  * is missing is not the transaction but the parties and amount inside it, and
  * the link lets an auditor check that directly.
  *
- * Every row is a payment (isPayment), so the type and exposure filters went
- * with the rows they sorted: one axis had a single value left, the other split
- * the table into everything and nothing.
+ * Every row is a pool transfer (isPayment), so the type and exposure filters
+ * went with the rows they sorted: one axis had a single value left, the other
+ * split the table into everything and nothing.
  *
  * The dashboard's separate '시스템 이벤트 이력' drew these same events from
  * another angle. One table remains, here, and it inherited what that one had:
@@ -304,6 +325,7 @@ function Audit({ push }: any) {
             <tbody>
               {shown.map((e) => {
                 const [payer, payee] = parties(e);
+                const flow = flowOf(e);
                 const expanded = open.has(e.ref);
                 return (
                   <Fragment key={e.ref}>
@@ -326,7 +348,7 @@ function Audit({ push }: any) {
                       </td>
                       <td className="cnote nowrap">{stamp(e.at)}</td>
                       <td className="nowrap">
-                        <Pill tone="info">결제</Pill>
+                        <Pill tone={flow.tone}>{flow.label}</Pill>
                       </td>
                       <td>
                         <span className="flowcell">
@@ -467,16 +489,12 @@ function Notes({ k, of }: { k: string; of: any[] }) {
 // ─── Cost report ───────────────────────────────────────────────────
 
 function Report() {
-  const [merchants, setMerchants] = useState(500_000);
-  const [days, setDays] = useState(250);
+  const [settlements, setSettlements] = useState(1_200_000);
   const [charges, setCharges] = useState(1_200_000);
   const r = usePoll<any>(
-    () =>
-      api(
-        `/admin/report?merchants=${merchants}&settlementDaysPerYear=${days}&chargesPerYear=${charges}`,
-      ),
+    () => api(`/admin/report?settlementsPerYear=${settlements}&chargesPerYear=${charges}`),
     0,
-    [merchants, days, charges],
+    [settlements, charges],
   );
   const d = r.data;
 
@@ -505,7 +523,7 @@ function Report() {
               </li>
               <li>
                 <span>정산 주기</span>
-                <span>D+1~2</span>
+                <span>D+1</span>
               </li>
             </ul>
           </div>
@@ -535,27 +553,6 @@ function Report() {
 
       <div className="assume">
         <label>
-          가맹점 수: {merchants.toLocaleString()}
-          <input
-            type="range"
-            min={100}
-            max={1_000_000}
-            step={100}
-            value={merchants}
-            onChange={(e) => setMerchants(+e.target.value)}
-          />
-        </label>
-        <label>
-          연간 정산일: {days}
-          <input
-            type="range"
-            min={12}
-            max={365}
-            value={days}
-            onChange={(e) => setDays(+e.target.value)}
-          />
-        </label>
-        <label>
           연간 충전 건수: {charges.toLocaleString()}
           <input
             type="range"
@@ -564,6 +561,17 @@ function Report() {
             step={10000}
             value={charges}
             onChange={(e) => setCharges(+e.target.value)}
+          />
+        </label>
+        <label>
+          연간 정산 건수: {settlements.toLocaleString()}
+          <input
+            type="range"
+            min={10000}
+            max={10_000_000}
+            step={10000}
+            value={settlements}
+            onChange={(e) => setSettlements(+e.target.value)}
           />
         </label>
         {d && (

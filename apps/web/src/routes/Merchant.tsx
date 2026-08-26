@@ -451,7 +451,7 @@ function Home({ me, s, pending, history, period, setPeriod, go }: any) {
 
           <VoucherCard
             tone="merchant"
-            name="가맹점 지갑 (상품권)"
+            name="가맹점 지갑 (수탁형 / 상품권)"
             lead={
               <>
                 상품권 잔액
@@ -1166,7 +1166,7 @@ function Swap({ s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n="card" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">가맹점 지갑 (상품권)</span>
+            <span className="fh-name">가맹점 지갑 (수탁형 / 상품권)</span>
           </div>
           <div className="frow">
             <span className="fk">출금할 금액</span>
@@ -1196,7 +1196,7 @@ function Swap({ s, go, push, onDone }: any) {
         <FieldCard>
           <div className="fc-head">
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">출금 지갑 (원화 스테이블코인)</span>
+            <span className="fh-name">가맹점 정산 지갑 (비수탁형 / 스테이블코인)</span>
           </div>
           <FRow k="받는 금액">{won(amt)}</FRow>
         </FieldCard>
@@ -1230,8 +1230,8 @@ function SwapDone({ scr, go }: any) {
   return (
     <Screen>
       <Success title="출금 완료" amount={scr.amount} note="출금 지갑으로 보냈습니다">
-        <RR k="보낸 곳">가맹점 지갑 (상품권)</RR>
-        <RR k="받는 곳">출금 지갑 (원화 스테이블코인)</RR>
+        <RR k="보낸 곳">가맹점 지갑 (수탁형 / 상품권)</RR>
+        <RR k="받는 곳">가맹점 정산 지갑 (비수탁형 / 스테이블코인)</RR>
         <RR k="처리" total>
           완료
         </RR>
@@ -1565,7 +1565,7 @@ function Accounts({ s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="won" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">가맹점 지갑 (상품권)</span>
+            <span className="fh-name">가맹점 지갑 (수탁형 / 상품권)</span>
           </div>
           <FRow k="상품권 잔액">{won(s?.unsettledLct)}</FRow>
           {BigInt(s?.softHold ?? '0') > 0n && (
@@ -1581,7 +1581,7 @@ function Accounts({ s, go }: any) {
         <FieldCard style={{ marginTop: 12 }}>
           <div className="fc-head">
             <Ic n="bank" className="ic sm" style={{ color: 'var(--p-sub)' }} />
-            <span className="fh-name">출금 지갑 (원화 스테이블코인)</span>
+            <span className="fh-name">가맹점 정산 지갑 (비수탁형 / 스테이블코인)</span>
           </div>
           {/* This is where money already withdrawn piles up. Showing the
               settlement wallet's won instead reset it to 0 after every payout

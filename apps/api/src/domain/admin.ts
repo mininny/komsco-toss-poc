@@ -480,8 +480,7 @@ export async function mintMkrw(address: Address, amount: bigint, operationKey?: 
 // ─── Cost report (spec §14.3, D9) ───────────────────────────────────
 
 export async function costReport(inputs?: {
-  merchants?: number;
-  settlementDaysPerYear?: number;
+  settlementsPerYear?: number;
   chargesPerYear?: number;
 }) {
   const gas = await q<any>(`
@@ -494,8 +493,10 @@ export async function costReport(inputs?: {
   const krwPerGas = gasPriceGwei * 1e-9 * ethKrw;
   const toKrw = (g: number) => Number((g * krwPerGas).toFixed(4));
 
-  const merchants = inputs?.merchants ?? 5000;
-  const settlementDays = inputs?.settlementDaysPerYear ?? 250;
+  // Settlement transfers are counted directly rather than derived from
+  // 가맹점 수 × 정산일: after tokenization a merchant settles when it wants to,
+  // so the count no longer follows from the merchant roster.
+  const settlementsPerYear = inputs?.settlementsPerYear ?? 1_200_000;
   const chargesPerYear = inputs?.chargesPerYear ?? 1_200_000;
 
   const chargeKrw = toKrw(byLabel['charge'] ?? 0);
@@ -503,13 +504,13 @@ export async function costReport(inputs?: {
 
   const current = {
     chargeFeeKrw: chargesPerYear * openBankingFeeKrw,
-    settlementFeeKrw: merchants * settlementDays * firmBankingFeeKrw,
+    settlementFeeKrw: settlementsPerYear * firmBankingFeeKrw,
   };
   const tokenized = {
     chargeFeeKrw: Math.round(chargesPerYear * chargeKrw),
-    // After tokenization merchants settle only when they want to, so the count itself
-    // drops. Assuming today's count is conservative — unit price alone still saves.
-    settlementFeeKrw: Math.round(merchants * settlementDays * redeemKrw),
+    // Both sides are priced on the same count. Holding it fixed is conservative —
+    // tokenized settlement is on demand, so the count itself tends to drop too.
+    settlementFeeKrw: Math.round(settlementsPerYear * redeemKrw),
   };
   const currentTotal = current.chargeFeeKrw + current.settlementFeeKrw;
   const tokenizedTotal = tokenized.chargeFeeKrw + tokenized.settlementFeeKrw;
@@ -534,7 +535,7 @@ export async function costReport(inputs?: {
       current_firmbanking: firmBankingFeeKrw,
     },
     annualModel: {
-      inputs: { merchants, settlementDaysPerYear: settlementDays, chargesPerYear },
+      inputs: { settlementsPerYear, chargesPerYear },
       current: { ...current, totalKrw: currentTotal },
       tokenized: { ...tokenized, totalKrw: tokenizedTotal },
       savingKrw: currentTotal - tokenizedTotal,

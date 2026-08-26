@@ -877,8 +877,7 @@ app.get('/admin/report', async (req) => {
   requireRole(req, 'admin');
   const qs = body(
     z.object({
-      merchants: z.coerce.number().int().positive().optional(),
-      settlementDaysPerYear: z.coerce.number().int().positive().optional(),
+      settlementsPerYear: z.coerce.number().int().positive().optional(),
       chargesPerYear: z.coerce.number().int().positive().optional(),
     }),
     req.query,
