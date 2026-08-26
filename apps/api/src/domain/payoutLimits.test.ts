@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { payoutLimits } from '@chak/shared';
+import { payoutLimits, splitPayout } from '@chak/shared';
 import { payoutBlocked } from './settlement.ts';
 
 /**
@@ -90,5 +90,43 @@ describe('payoutBlocked', () => {
       withdrawable: '0',
       softHold: '0',
     });
+  });
+});
+
+describe('splitPayout', () => {
+  it('takes everything from vouchers when the settlement wallet is empty', () => {
+    expect(splitPayout(50_000n, 0n)).toEqual({ fromSettlement: 0n, shortfall: 50_000n });
+  });
+
+  it('spends settled won first — they are already converted', () => {
+    expect(splitPayout(50_000n, 20_000n)).toEqual({
+      fromSettlement: 20_000n,
+      shortfall: 30_000n,
+    });
+  });
+
+  it('needs no redemption when settled won already cover it', () => {
+    expect(splitPayout(20_000n, 50_000n)).toEqual({ fromSettlement: 20_000n, shortfall: 0n });
+  });
+
+  it('never draws more from the settlement wallet than was asked for', () => {
+    const { fromSettlement } = splitPayout(1n, 10n ** 18n);
+    expect(fromSettlement).toBe(1n);
+  });
+
+  // This is the property the sales screen leans on: it adds a redemption row and
+  // a withdrawal row together, which is only safe while the two are disjoint.
+  it('splits into disjoint parts that sum to the request', () => {
+    for (const [amount, settled] of [
+      [0n, 0n],
+      [1n, 0n],
+      [50_000n, 20_000n],
+      [20_000n, 50_000n],
+      [7n, 7n],
+    ] as const) {
+      const { fromSettlement, shortfall } = splitPayout(amount, settled);
+      expect(fromSettlement + shortfall).toBe(amount);
+      expect(fromSettlement).toBeLessThanOrEqual(settled);
+    }
   });
 });

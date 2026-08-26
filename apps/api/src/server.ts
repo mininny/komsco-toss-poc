@@ -11,6 +11,7 @@ import {
   IdParam,
   AddressInput,
   type Address,
+  splitPayout,
 } from '@chak/shared';
 import { config } from './config.ts';
 import { pool, q, q1 } from './db/index.ts';
@@ -587,21 +588,30 @@ app.post('/merchant/payouts', async (req, reply) => {
     { amount: String(b.amount) },
     async () => {
       const before = await Settle.merchantSummary(s.actorId);
-      const have = BigInt(before.settledMkrw);
-      const shortfall = b.amount > have ? b.amount - have : 0n;
+
+      // Redemption pays the won straight into the payout wallet now (it unshields
+      // and redeems there), so the transfer leg is only for won an older payout
+      // left behind in the settlement wallet. On the ordinary path there are none
+      // and no withdrawal row is written at all.
+      const { fromSettlement, shortfall } = splitPayout(b.amount, BigInt(before.settledMkrw));
+
       const redemption =
         shortfall > 0n
           ? await Settle.createRedemption(
               s.actorId,
               shortfall,
               idempotencyEntityId(s.actorId, b.idempotencyKey, 'redemption'),
+              'payout',
             )
           : null;
-      const withdrawal = await Settle.createWithdrawal(
-        s.actorId,
-        b.amount,
-        idempotencyEntityId(s.actorId, b.idempotencyKey, 'withdrawal'),
-      );
+      const withdrawal =
+        fromSettlement > 0n
+          ? await Settle.createWithdrawal(
+              s.actorId,
+              fromSettlement,
+              idempotencyEntityId(s.actorId, b.idempotencyKey, 'withdrawal'),
+            )
+          : null;
       return { amount: String(b.amount), redemption, withdrawal };
     },
   );

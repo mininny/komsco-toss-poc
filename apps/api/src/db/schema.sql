@@ -226,6 +226,12 @@ CREATE TABLE IF NOT EXISTS redemptions (
   amount       bigint NOT NULL CHECK (amount > 0),
   status       text   NOT NULL,
   onchain_ref  text   NOT NULL UNIQUE,
+  -- Where the won land. 'settlement' keeps them at 가맹점 지갑, where a refund can
+  -- still reach them (cancel.resolveBranch S3). 'payout' moves the sale inside the
+  -- pool first and does the swap at 출금 지갑, so the won arrive already withdrawn.
+  destination  text   NOT NULL DEFAULT 'settlement',
+  -- The pool transfer 가맹점 지갑 → 출금 지갑 that opens a 'payout' redemption
+  send_ref     text,
   unshield_ref text,
   unshield_amount bigint,
   chain_tx_id  uuid REFERENCES chain_txs(id),
@@ -234,6 +240,9 @@ CREATE TABLE IF NOT EXISTS redemptions (
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE redemptions ADD COLUMN IF NOT EXISTS unshield_amount bigint;
+
+ALTER TABLE redemptions ADD COLUMN IF NOT EXISTS send_ref text;
+ALTER TABLE redemptions ADD COLUMN IF NOT EXISTS destination text NOT NULL DEFAULT 'settlement';
 
 CREATE TABLE IF NOT EXISTS withdrawals (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

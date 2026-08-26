@@ -79,6 +79,10 @@ contract Seed is Script {
         return vm.addr(vm.deriveKey(mnemonic, merchBase + uint32(2 * j + 1)));
     }
 
+    function _mPersonal(uint256 j) internal view returns (address) {
+        return vm.addr(vm.deriveKey(mnemonic, merchBase + uint32(2 * j)));
+    }
+
     // ---- 1) registry entries / linkedPayer / on-ramp mock / budget funding ----
 
     function _registerAndFund() internal {
@@ -101,6 +105,14 @@ contract Seed is Script {
 
         for (uint256 j = 0; j < nMerchants; j++) {
             if (!merchants.isActive(_mGov(j))) merchants.register(_mGov(j), region, bizCodes[j]);
+            // The payout wallet redeems now, so it has to clear two gates it did not
+            // before: LCT's _checkParty, to receive the LCT unshielded there, and
+            // ChakExchange.redeem's isActive. Registration is the single entry that
+            // satisfies both — there is no weaker credential that opens redeem, because
+            // being allowed to redeem is exactly what marks an address as a merchant.
+            if (!merchants.isActive(_mPersonal(j))) {
+                merchants.register(_mPersonal(j), region, bizCodes[j]);
+            }
         }
 
         if (treasury.available() < budget) {

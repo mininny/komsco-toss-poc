@@ -348,6 +348,17 @@ export function MerchantApp() {
 }
 
 /**
+ * Money that actually reached 출금 지갑.
+ *
+ * A 'payout' redemption unshields and burns at 출금 지갑, so it delivers its own
+ * amount there; a withdrawal carries won an older payout left in 가맹점 지갑. The
+ * two cover disjoint parts of one request, so both count and neither is the same
+ * money twice. A 'settlement' redemption only converted vouchers and left the won
+ * at 가맹점 지갑 — nothing was withdrawn, so it is not listed here.
+ */
+const isPayout = (x: any) => x.kind === 'withdraw' || x.destination === 'payout';
+
+/**
  * A refunded amount is not sales; a partial refund counts only the remainder.
  *
  * Refunds awaiting approval (pendingCancel) are not deducted yet — no money has
@@ -378,11 +389,8 @@ function PayAmount({ p }: { p: any }) {
 function Home({ me, s, pending, history, period, setPeriod, go }: any) {
   const r = periodRange(period);
   const payments: any[] = (history?.payments ?? []).filter((p: any) => inRange(p.createdAt, r));
-  // A payout is created together with its redemption (voucher → won) in one
-  // request. Counting both double-counts the same money, so only the leg that
-  // left the wallet is counted (server.ts)
   const payouts: any[] = (history?.settlements ?? []).filter(
-    (x: any) => x.kind === 'withdraw' && inRange(x.createdAt, r),
+    (x: any) => isPayout(x) && inRange(x.createdAt, r),
   );
 
   const sales = payments.reduce((a: bigint, p: any) => a + netOf(p), 0n);
@@ -1281,13 +1289,9 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
 
   const body = () => {
     if (tab === 'settle') {
-      // Converting vouchers to won and sending them on to the payout wallet is
-      // one request and one movement of money (server.ts). Listed as two rows
-      // they read as two withdrawals and doubled what the merchant believed had
-      // left, so the pair shows as the single row the total already counts —
-      // the leg that actually left the wallet.
-      const withdrawals = settlements.filter((x: any) => x.kind === 'withdraw');
-      const out = withdrawals
+      // One row per movement into 출금 지갑, and they no longer overlap (isPayout)
+      const withdrawn = settlements.filter(isPayout);
+      const out = withdrawn
         .filter((x: any) => x.status === 'completed')
         .reduce((a: bigint, x: any) => a + BigInt(x.amount), 0n);
       return (
@@ -1295,13 +1299,13 @@ function Sales({ history, period, setPeriod, initialTab, go }: any) {
           <div style={{ padding: '0 0 14px' }}>
             <KRow k="이 기간 출금(정산) 합계">{won(out)}</KRow>
           </div>
-          {withdrawals.length ? (
+          {withdrawn.length ? (
             <div className="list flat">
-              {withdrawals.map((x: any) => (
+              {withdrawn.map((x: any) => (
                 <Li
                   key={x.id}
                   icon={<Ic n="bank" className="ic" />}
-                  title="원화로 전환 후 지갑으로 출금"
+                  title={x.kind === 'redeem' ? '원화로 전환 후 지갑으로 출금' : '지갑으로 출금'}
                   tag={<StatusBadge status={x.status} />}
                   sub={mdhm(x.createdAt)}
                   amount={<>{num(x.amount)}원</>}

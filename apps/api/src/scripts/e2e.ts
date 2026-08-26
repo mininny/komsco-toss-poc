@@ -483,14 +483,18 @@ async function main() {
   await assertI1(admin, '출금 후');
 
   // ── 8. Cancel S4 (post-withdrawal, cannot be processed) ─────────
-  console.log('\n[8] 취소 S4 — 가맹점 재원 부족 시 실패 (자동 상계·대납 없음)');
+  console.log('\n[8] 취소 S4 — 가맹점 재원 부족 시 자금 대기 (자동 상계·대납 없음)');
   const m2qr = (await api('/merchant/qr?amount=5000', { token: m2 })).body;
   const pay2 = await api('/payments', {
     method: 'POST',
     token: u1,
     body: { qrPayload: m2qr.payload, idempotencyKey: key() },
   });
-  await sleep(1500);
+  // Wait for the sale to actually land, rather than hoping 1.5s is enough. When it
+  // was not, redeemable read 0, the drain below was a no-op, and the merchant still
+  // held the LCT — so the cancellation took S1 and this step silently tested
+  // something else. The failure looked like a regression in whatever had changed.
+  await waitPayment(pay2.body.id, ['completed', 'failed'], u1);
   // m2 settles then withdraws everything, exhausting its funds
   const m2s = (await api('/merchant/summary', { token: m2 })).body;
   await api('/redemptions', {
@@ -515,10 +519,73 @@ async function main() {
     token: m2,
     body: { approve: true, idempotencyKey: key() },
   });
-  const r4 = await waitCancel(cancel4.body.id, ['completed', 'failed'], u1);
-  check('S4 취소 실패', r4.status === 'failed', JSON.stringify(r4));
-  check('FUNDS_UNAVAILABLE 사유', r4.failureCode === 'FUNDS_UNAVAILABLE', r4.failureCode);
-  await assertI1(admin, 'S4 실패 후');
+  // S4 parks instead of failing. '재원 없음' means "not yet", not "never" — one
+  // incoming payment funds it, and the recovery sweep re-resolves the branch every
+  // 5s (domain/cancel.ts). The drill still asserted the pre-c53d2f4 behaviour of a
+  // permanent failure with FUNDS_UNAVAILABLE, so these two checks had been red
+  // regardless of what was being tested.
+  const r4 = await waitCancel(cancel4.body.id, ['completed', 'failed', 'awaiting_funds'], u1);
+  check('S4 자금 대기로 전환', r4.status === 'awaiting_funds', JSON.stringify(r4));
+  await assertI1(admin, 'S4 자금 대기 후');
+
+  // ── 9b. Payout — the swap happens at the payout wallet ──────────
+  //
+  // Distinct from [5]+[7]. /redemptions burns at 가맹점 지갑 and leaves the won
+  // there (still refundable, S3); /merchant/payouts hops inside the pool to
+  // 출금 지갑 and burns there, so the won arrive already withdrawn and no
+  // transfer leg runs. Nothing else in this drill covers that path.
+  console.log('\n[9b] 출금 — 풀 안에서 출금 지갑으로 옮긴 뒤 그쪽에서 상환');
+  const payQr = (await api('/merchant/qr?amount=20000', { token: m1 })).body;
+  const payIn = await api('/payments', {
+    method: 'POST',
+    token: u1,
+    body: { qrPayload: payQr.payload, idempotencyKey: key() },
+  });
+  check('출금용 매출 수령', payIn.status === 201, JSON.stringify(payIn.body));
+  await waitPayment(payIn.body.id, ['completed', 'preconfirmed'], u1);
+
+  const beforePayout = (await api('/merchant/summary', { token: m1 })).body;
+  const payoutAmount = 20_000n;
+  const po = await api('/merchant/payouts', {
+    method: 'POST',
+    token: m1,
+    body: { amount: String(payoutAmount), idempotencyKey: key() },
+  });
+  check('출금 생성', po.status === 201, JSON.stringify(po.body));
+  check('출금 상환 완료', po.body.redemption?.status === 'completed', JSON.stringify(po.body));
+  check(
+    "상환 destination='payout'",
+    po.body.redemption?.destination === 'payout',
+    String(po.body.redemption?.destination),
+  );
+  // The two legs are disjoint and sum to the request (splitPayout). Settled won are
+  // spent first, so a transfer leg appears only for what was already sitting in
+  // 가맹점 지갑 — here earlier steps left some, so both legs run. The sales screen
+  // adds these rows together, which is only sound while this holds.
+  const settledBefore = BigInt(beforePayout.settledMkrw);
+  const expectFromSettlement = payoutAmount < settledBefore ? payoutAmount : settledBefore;
+  const expectShortfall = payoutAmount - expectFromSettlement;
+  const legRedeem = BigInt(po.body.redemption?.amount ?? '0');
+  const legTransfer = BigInt(po.body.withdrawal?.amount ?? '0');
+  check(
+    `두 구간 합 = 요청 (${legRedeem} + ${legTransfer} = ${payoutAmount})`,
+    legRedeem + legTransfer === payoutAmount,
+  );
+  check(`상환 구간 ${expectShortfall}`, legRedeem === expectShortfall);
+  check(`전송 구간 ${expectFromSettlement}`, legTransfer === expectFromSettlement);
+
+  const afterPayout = (await api('/merchant/summary', { token: m1 })).body;
+  check(
+    `출금 지갑 mKRW +${payoutAmount} (${beforePayout.payoutMkrw} → ${afterPayout.payoutMkrw})`,
+    BigInt(afterPayout.payoutMkrw) - BigInt(beforePayout.payoutMkrw) === payoutAmount,
+  );
+  // Only the part that was already converted leaves 가맹점 지갑; the redeemed part
+  // never passes through it at all
+  check(
+    `정산지갑 -${expectFromSettlement} (${beforePayout.settledMkrw} → ${afterPayout.settledMkrw})`,
+    settledBefore - BigInt(afterPayout.settledMkrw) === expectFromSettlement,
+  );
+  await assertI1(admin, '출금(payout) 후');
 
   // ── 10. Audit view ──────────────────────────────────────────────
   console.log('\n[10] 감사 뷰 — 은닉 거래를 평문으로 열람');
