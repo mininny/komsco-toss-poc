@@ -19,16 +19,33 @@ const ROLE_NOUN: Record<Role, string> = {
 };
 
 /**
+ * Which persona each role opens as.
+ *
+ * There is no picker (it went in ed3455e), so the choice has to be written down
+ * somewhere, and this is it. A slug missing from the seed falls back to the
+ * first persona of that role, so lowering DEMO_USER_COUNT cannot lock an app
+ * out — it just opens as whoever is there.
+ *
+ * The seed creates 5 users and 4 merchants (apps/api/src/config.ts); any of
+ * those slugs works here.
+ */
+const DEFAULT_PERSONA: Record<Role, string> = {
+  user: 'user2', // 이서연
+  merchant: 'merchant2', // 우리정육점
+  admin: 'admin', // 조폐공사 운영자 — the only one
+};
+
+/**
  * Opens a session on its own — no picker screen.
  *
  * The demo gate already identified the person, so picking a persona afterwards
- * was paperwork, not a choice. A stored session is reused; otherwise the first
- * persona of that role is used — `/personas` is ordered by slug, so the user app
- * opens as 김민수 and the merchant app as 동네슈퍼 (name order in
- * apps/api/src/config.ts).
+ * was paperwork, not a choice. A stored session is reused; otherwise the role's
+ * DEFAULT_PERSONA is signed in.
  *
- * To demo as someone else, change the data (e.g. `pnpm demo:reset`); the UI has
- * no switcher any more.
+ * Note a stored session wins over a changed default: a device already signed in
+ * as someone else keeps them until it signs out. That is what makes reload and
+ * home-screen launch keep their place, and it is why changing the default above
+ * does not move a phone that has already opened the demo.
  */
 export function useAutoSession(role: Role) {
   const [me, setMe] = useState<Persona | null>(null);
@@ -40,12 +57,14 @@ export function useAutoSession(role: Role) {
     (async () => {
       const restored = await restoreSession();
       if (restored?.role === role) return restored;
-      const first = (await listPersonas()).find((p) => p.role === role);
-      if (!first) {
+      const personas = await listPersonas();
+      const ofRole = personas.filter((p) => p.role === role);
+      const pick = ofRole.find((p) => p.slug === DEFAULT_PERSONA[role]) ?? ofRole[0];
+      if (!pick) {
         throw new Error(`${ROLE_NOUN[role]} 계정이 없습니다 — pnpm demo:seed를 먼저 돌리십시오`);
       }
-      await login(first.slug);
-      return first;
+      await login(pick.slug);
+      return pick;
     })()
       .then((p) => alive && setMe(p))
       .catch((e: any) => alive && setError(e.message))

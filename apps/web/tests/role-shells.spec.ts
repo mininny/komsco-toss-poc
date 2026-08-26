@@ -28,6 +28,26 @@ const personas = [
     personal: '0x0000000000000000000000000000000000000003',
     gov: '0x0000000000000000000000000000000000000013',
   },
+  // The personas the apps actually open as (DEFAULT_PERSONA in packages/ui/src/hooks.ts).
+  // They sit after admin so the /auth/login fallback below still indexes it at [2].
+  {
+    id: 'user-2',
+    slug: 'user2',
+    role: 'user',
+    name: '이서연',
+    businessCode: null,
+    personal: '0x0000000000000000000000000000000000000004',
+    gov: '0x0000000000000000000000000000000000000014',
+  },
+  {
+    id: 'merchant-2',
+    slug: 'merchant2',
+    role: 'merchant',
+    name: '우리정육점',
+    businessCode: 5200,
+    personal: '0x0000000000000000000000000000000000000005',
+    gov: '0x0000000000000000000000000000000000000015',
+  },
 ];
 
 /**
@@ -426,7 +446,7 @@ test('user, merchant, and admin routes render their correct persona boundary', a
   await expect(page.getByRole('tablist', { name: '화면 전환' })).toHaveCount(0);
 
   await page.goto('/merchant');
-  await expect(page.locator('.chead .store-name')).toHaveText('동네슈퍼');
+  await expect(page.locator('.chead .store-name')).toHaveText('우리정육점');
   await expect(page.locator('.login')).toHaveCount(0);
   // Customer names are masked
   await expect(page.getByText('김민수')).toHaveCount(0);
@@ -668,13 +688,13 @@ test('user and merchant apps open without choosing a persona', async ({ page }) 
   await expect(page.locator('.login')).toHaveCount(0);
   // '새 계정 만들기' belonged to that screen and went with it
   await expect(page.getByRole('button', { name: '새 계정 만들기' })).toHaveCount(0);
-  expect(loginCalls).toEqual(['user1']);
+  expect(loginCalls).toEqual(['user2']);
 
   loginCalls.length = 0;
   await page.goto('/merchant');
-  await expect(page.locator('.chead .store-name')).toHaveText('동네슈퍼');
+  await expect(page.locator('.chead .store-name')).toHaveText('우리정육점');
   await expect(page.locator('.login')).toHaveCount(0);
-  expect(loginCalls).toEqual(['merchant1']);
+  expect(loginCalls).toEqual(['merchant2']);
 });
 
 test('refund approval counts the settlement wallet, not just the voucher balance', async ({
@@ -911,7 +931,7 @@ test('the wallet address shows in full on a single line', async ({ page }) => {
   await page.getByRole('button', { name: '계좌관리' }).click();
 
   const addr = page.locator('.frow--stack .fv');
-  await expect(addr).toHaveText('0x0000000000000000000000000000000000000001');
+  await expect(addr).toHaveText('0x0000000000000000000000000000000000000004');
 
   // One line: the rendered box is a single line-height, and nothing overflows it
   const box = await addr.evaluate((el) => {
