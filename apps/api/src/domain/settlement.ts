@@ -11,6 +11,7 @@ import { loadActor } from '../lib/auth.ts';
 import { krw, publicClient } from '../chain/client.ts';
 import { awaitHead, confirmedHead, confirmedHeadIsFresh } from '../chain/head.ts';
 import { crashPoint } from '../lib/chaos.ts';
+import { logger } from '../lib/logger.ts';
 import { OPEN_CANCEL_STATUSES } from './cancel.ts';
 
 /**
@@ -224,13 +225,22 @@ export async function resumeRedemption(id: string): Promise<void> {
 
   if (r?.status === 'send_submitted') {
     try {
-      const ref = await privacy.send(
-        m.gov,
-        m.personal,
-        amount,
-        { redemptionId: id },
-        `redemption:${id}:transfer`,
-      );
+      // Only move what is not already there. A redemption resumed after the send
+      // landed but before the row advanced would otherwise send a second time,
+      // and the first amount is already sitting at 출금 지갑 with nothing pointing
+      // at it. PB dedupes by operation key, but the balance is the honest check.
+      const atPayout = await privacy.balanceOf(m.personal);
+      const need = amount > atPayout ? amount - atPayout : 0n;
+      const ref =
+        need > 0n
+          ? await privacy.send(
+              m.gov,
+              m.personal,
+              need,
+              { redemptionId: id },
+              `redemption:${id}:transfer`,
+            )
+          : `reused:${id}`;
       crashPoint('redemption.after_send');
       await exec(`UPDATE redemptions SET send_ref=$2 WHERE id=$1`, [id, ref]);
       await transition('redemptions', id, 'send_submitted', 'sent');
@@ -261,6 +271,18 @@ export async function resumeRedemption(id: string): Promise<void> {
     try {
       const toUnshield = BigInt(r.unshield_amount ?? r.amount);
       if (toUnshield > 0n) {
+        // A pool transfer is not spendable the instant send() returns — PB has to
+        // index it. Unshielding straight away came back INSUFFICIENT_BALANCE and
+        // failed the redemption, stranding the amount at 출금 지갑 where nothing
+        // reads it. Leave the row where it is and let the sweep come back: that
+        // is what the 5s recovery loop is for.
+        if (toPayout && (await privacy.balanceOf(target)) < toUnshield) {
+          logger.info(
+            { id, target, toUnshield: String(toUnshield) },
+            'payout transfer not settled yet, retrying',
+          );
+          return;
+        }
         const ref = await privacy.unshield(target, toUnshield, `redemption:${id}:unshield`);
         crashPoint('redemption.after_unshield');
         await exec(`UPDATE redemptions SET unshield_ref=$2 WHERE id=$1`, [id, ref]);
