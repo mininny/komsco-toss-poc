@@ -78,6 +78,37 @@ const POLL_MS = 400;
  */
 const WATCH_POLL_MS = 1_000;
 const lower = (value: string) => value.toLowerCase();
+
+/**
+ * How many accounts may hold a PB session at once.
+ *
+ * Opening a session takes a per-account advisory lock, and a lock holds a
+ * database connection for the whole PB round trip (db/index.ts). Fanning out
+ * over every account at once therefore took every connection the lock pool
+ * has — and before those pools were split, the metrics call deadlocked
+ * against itself and wedged the whole API. The work is network-bound, so a
+ * handful at a time costs little and leaves room for live traffic.
+ */
+const SESSION_FANOUT = 6;
+
+/** Promise.all with a ceiling on how many run at once. Rejects like Promise.all. */
+async function mapWithLimit<T, R>(
+  items: T[],
+  limit: number,
+  run: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await run(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 const refFor = (operationKey: string): PbRef => `pb:${operationKey}`;
 const opFromRef = (ref: PbRef) => {
   if (!ref.startsWith('pb:') || ref.length === 3) throw new Error(`invalid PB reference: ${ref}`);
@@ -1089,14 +1120,12 @@ export class PbPrivacyPort implements PrivacyPort {
     const owners = await q<{ owner: string }>(
       `SELECT owner FROM pb_accounts WHERE status='active'`,
     );
-    const balances = await Promise.all(
-      owners.map(({ owner }) =>
-        this.withSession(owner as Address, async (sdk) => {
-          await sdk.vault.refreshBalance(config.addr.lct);
-          const balance = await sdk.vault.getBalance(config.addr.lct);
-          return balance.totalBalance ?? balance.availableBalance ?? balance.shieldedBalance;
-        }),
-      ),
+    const balances = await mapWithLimit(owners, SESSION_FANOUT, ({ owner }) =>
+      this.withSession(owner as Address, async (sdk) => {
+        await sdk.vault.refreshBalance(config.addr.lct);
+        const balance = await sdk.vault.getBalance(config.addr.lct);
+        return balance.totalBalance ?? balance.availableBalance ?? balance.shieldedBalance;
+      }),
     );
     return balances.reduce((sum, value) => sum + value, 0n);
   }

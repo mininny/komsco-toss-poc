@@ -32,10 +32,12 @@ export const pool = new pg.Pool({
  * sessions and no blocked query — and it wedged the deployed API in 2026-08.
  *
  * Capped below `pool`'s max so every holder can still get a client to work with.
+ * Callers that fan out over many accounts bound themselves further (privacy/pb.ts
+ * SESSION_FANOUT), leaving slots here for live traffic while metrics are read.
  */
 const lockPool = new pg.Pool({
   connectionString: config.app.databaseUrl,
-  max: 8,
+  max: 10,
   connectionTimeoutMillis: 10_000,
   // The one-shot scripts end `pool` and expect the process to exit; this pool is
   // not theirs to close, so let an idle socket here stop holding the process open.
