@@ -146,10 +146,13 @@ pnpm pb:local:status
 
 브라우저에서 `http://localhost:5180`을 엽니다. 랜딩 하단에
 `Privacy Boost · REAL`과 `PB ready`가 둘 다 표시되어야 합니다.
-운영자 콘솔의 **실시간 로그** 탭에서는 API 요청, 상태 전이, 컨트랙트 RPC/트랜잭션,
-Privacy Boost shield/send/unshield/audit 과정을 줄 단위로 실시간 확인할 수 있습니다.
-이 스트림은 운영자 인증이 필요하며 키·인증 헤더·복구 구문·raw calldata·서명된
-트랜잭션·PB 자격증명은 서버에서 제거합니다.
+운영자 콘솔의 **감사 로그** 탭에서는 결제 한 건이 실제 PB 참조와 온체인 트랜잭션을
+달고 들어오는 것을 확인할 수 있습니다.
+
+API 요청·상태 전이·컨트랙트 RPC/트랜잭션·Privacy Boost shield/send/unshield/audit을
+줄 단위로 흘리던 화면은 콘솔에서 내렸습니다. 스트림 자체는 서버에 그대로 있으므로
+필요하면 `GET /admin/activity-feed`(SSE, 운영자 인증 필요)를 직접 구독합니다. 키·인증
+헤더·복구 구문·raw calldata·서명된 트랜잭션·PB 자격증명은 서버에서 제거합니다.
 `pb:local:status`는 다음을 모두 확인하지 못하면 실패합니다.
 
 - PB public/admin readiness와 RPC chain ID
