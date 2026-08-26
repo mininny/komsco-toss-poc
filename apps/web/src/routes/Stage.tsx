@@ -18,8 +18,8 @@ import { navigate } from '../App.tsx';
  */
 
 const FRAMES = [
-  { role: 'user', label: '사용자', sub: '충전 · QR 결제 · 취소 요청' },
-  { role: 'merchant', label: '가맹점', sub: 'QR 발급 · 결제 알림 · 정산' },
+  { role: 'user', label: '사용자' },
+  { role: 'merchant', label: '가맹점' },
 ] as const;
 
 export function Stage() {
@@ -52,7 +52,6 @@ export function Stage() {
               <section key={f.role} className="stage-frame">
                 <header>
                   <b>{f.label}</b>
-                  <span>{f.sub}</span>
                 </header>
                 {/* allow="camera": QR scanning does not inherit the parent document's permission */}
                 <iframe
@@ -69,7 +68,6 @@ export function Stage() {
             <section className="stage-frame stage-frame--console">
               <header>
                 <b>운영자 콘솔</b>
-                <span>담보 게이지 · 감사 로그 · 명부</span>
               </header>
               <iframe title="운영자 콘솔" src="/admin?embed=1" className="stage-console" />
             </section>
