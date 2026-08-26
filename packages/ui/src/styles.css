@@ -1125,9 +1125,6 @@ body.in-app:has(.app-shell--console) { --p-chrome: var(--p-bg); }
 .standqr .sq-store { font-size: 15.5px; font-weight: 800; letter-spacing: -.03em; }
 .standqr .sq-row { display: flex; align-items: center; justify-content: center; gap: 6px;
   margin-top: 14px; }
-.standqr .sq-arrow { width: 34px; height: 34px; border-radius: 10px; display: grid;
-  place-items: center; color: var(--p-off); flex: none; }
-.standqr .sq-page { margin-top: 10px; font-size: 13px; font-weight: 600; color: var(--p-sub); }
 .standqr .sq-guide { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--p-line);
   font-size: 12.5px; line-height: 1.7; color: var(--p-body); }
 .standqr .sq-guide em { display: block; font-style: normal; color: var(--p-sub); }

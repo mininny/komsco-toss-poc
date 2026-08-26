@@ -568,7 +568,14 @@ test('taking a payment starts at the amount-free stand QR', async ({ page }) => 
   await expect(page.getByRole('heading', { name: '스탠드 QR' })).toBeVisible();
   await expect(page.getByText('고객이 결제금액 입력')).toBeVisible();
   await expect(page.locator('.standqr').getByAltText('QR')).toBeVisible();
-  await expect(page.locator('.sq-page')).toHaveText('1 / 1');
+  // The manual's pager is gone: it could never act (there is only one stand QR),
+  // and its left arrow drew the nav bar's back icon, so the screen the merchant
+  // uses most carried two identical ‹ — one live, one dead
+  await expect(page.locator('.sq-page')).toHaveCount(0);
+  await expect(page.locator('.sq-arrow')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '이전 QR' })).toHaveCount(0);
+  // The real back button is still there and still the only one
+  await expect(page.getByRole('button', { name: '뒤로' })).toHaveCount(1);
 
   // The merchant-priced path takes one more step
   await page.getByRole('button', { name: 'APP 결제' }).click();

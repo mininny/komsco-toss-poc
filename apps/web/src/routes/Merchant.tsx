@@ -574,12 +574,12 @@ function StandQr({ me, go }: any) {
       <Scroll white>
         <div className="standqr">
           <div className="sq-store">{me.name}</div>
+          {/* The manual's left/right pager is gone, and the '1 / 1' beneath it.
+              There is only ever one stand QR, so it could never act — and its
+              left arrow drew the same back icon as the nav bar, which put two
+              identical ‹ on the screen the merchant uses most, one live and one
+              dead. A control that cannot act costs more than the fidelity buys. */}
           <div className="sq-row">
-            {/* There is only one stand QR. The manual's left/right pager stays
-                in place but has nowhere to go, so it is disabled */}
-            <button className="sq-arrow" aria-label="이전 QR" disabled>
-              <Ic n="back" className="ic sm" />
-            </button>
             {qr ? (
               <Qr value={qr.payload} size={188} />
             ) : (
@@ -587,11 +587,7 @@ function StandQr({ me, go }: any) {
                 {err ?? 'QR 발급 중…'}
               </div>
             )}
-            <button className="sq-arrow" aria-label="다음 QR" disabled>
-              <Ic n="chevron" className="ic sm" />
-            </button>
           </div>
-          <div className="sq-page tnum">1 / 1</div>
 
           <p className="sq-guide">
             고객에게 QR코드 이미지를 보여주고 앱을 통해 결제하도록 안내해 주십시오.
@@ -791,7 +787,8 @@ function RefundList({ list, history, go }: any) {
                 key={c.id}
                 icon={<Ic n="refund" className="ic" />}
                 title={c.userName}
-                sub={`${hhmm(c.requestedAt)} 요청${c.reason ? ` · ${c.reason}` : ''}`}
+                // Time alone read as today's no matter how old the request was
+                sub={`${mdhm(c.requestedAt)} 요청${c.reason ? ` · ${c.reason}` : ''}`}
                 amount={won(c.amount)}
                 onClick={() => go({ s: 'refund-detail', id: c.id })}
               />
