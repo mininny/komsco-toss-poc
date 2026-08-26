@@ -101,6 +101,10 @@ async function upsertActor(a: {
 /**
  * Moves gov wallets that already hold on-chain LCT into the shielded ledger,
  * clearing public balances left by Seed.s.sol smoke charges into a clean demo start.
+ *
+ * Merchant payout wallets get a pool account too. A redemption now opens with a
+ * shielded transfer 가맹점 지갑 → 출금 지갑, and the recipient of a pool transfer
+ * needs an account to hold the note.
  */
 async function syncShieldedFromChain(): Promise<void> {
   const rows = await pool.query<{ address: string }>(
@@ -114,6 +118,17 @@ async function syncShieldedFromChain(): Promise<void> {
       logger.info({ address: r.address, amount: String(open) }, 'shielding pre-existing LCT');
       await privacy.shield(r.address as `0x${string}`, open, `seed:${r.address}:shield`);
     }
+  }
+
+  // Payout wallets receive the pool transfer that opens a redemption, so they need
+  // an account. Nothing is shielded here — LCT only ever passes through on its way
+  // out, and it is burned in the same request.
+  const payouts = await pool.query<{ address: string }>(
+    `SELECT w.address FROM wallets w JOIN actors a ON a.id=w.actor_id
+     WHERE w.kind='personal' AND a.role='merchant'`,
+  );
+  for (const r of payouts.rows) {
+    await privacy.registerAccount(r.address as `0x${string}`);
   }
 }
 

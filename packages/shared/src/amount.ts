@@ -52,6 +52,22 @@ export function toPositiveAmount(v: unknown): bigint {
  *
  * The arithmetic sits apart because this rule was once wrong.
  */
+/**
+ * Splits a payout between the two ways won reach 출금 지갑.
+ *
+ * A 'payout' redemption converts vouchers and delivers straight to 출금 지갑; a
+ * withdrawal only carries won an older payout left behind in 가맹점 지갑. Settled
+ * won are spent first — they are already converted, so using them costs one
+ * transfer instead of a pool hop, an unshield and a burn.
+ *
+ * The two parts are disjoint and sum to the request, which is what lets the sales
+ * screen add both rows without counting the same money twice.
+ */
+export function splitPayout(amount: bigint, settlementKrw: bigint) {
+  const fromSettlement = amount < settlementKrw ? amount : settlementKrw;
+  return { fromSettlement, shortfall: amount - fromSettlement };
+}
+
 export function payoutLimits(totalLct: bigint, settlementKrw: bigint, hold: bigint) {
   const total = totalLct + settlementKrw;
   const free = total > hold ? total - hold : 0n;

@@ -3,6 +3,7 @@ export const CHAOS_POINTS = [
   'charge.after_issue',
   'charge.after_shield',
   'payment.after_send',
+  'redemption.after_send',
   'redemption.after_unshield',
   'redemption.after_redeem',
   'withdrawal.after_transfer',
