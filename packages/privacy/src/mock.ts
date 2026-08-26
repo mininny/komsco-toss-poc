@@ -139,6 +139,14 @@ export class MockPrivacyPort implements PrivacyPort {
     return this.deps.store.all(range, target);
   }
 
+  /**
+   * Nothing to reconcile: the mock ledger has no pool transactions, so no operation
+   * is ever left waiting on a transaction hash from somewhere else.
+   */
+  async reconcilePending(): Promise<number> {
+    return 0;
+  }
+
   poolHoldings(): Promise<bigint> {
     return this.deps.poolLctBalance();
   }

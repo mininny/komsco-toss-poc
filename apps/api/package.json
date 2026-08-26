@@ -9,6 +9,7 @@
     "migrate": "tsx src/db/migrate.ts",
     "seed": "tsx src/scripts/seed.ts",
     "users": "tsx src/scripts/users.ts",
+    "probe-tx-hash": "tsx src/scripts/probe-tx-hash.ts",
     "reset": "tsx src/scripts/reset.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -24,6 +24,7 @@ import {
 } from '../chain/client.ts';
 import { AppError } from '../lib/errors.ts';
 import { foldNotes } from './auditFold.ts';
+import { realTxHashSql } from '../privacy/txHash.ts';
 
 /**
  * Operator console (spec §10.6, §14).
@@ -166,7 +167,7 @@ export async function auditView(target: Address | null, from?: Date, to?: Date) 
     // and payments never did. A recorded hash means the transaction reached the chain.
     `SELECT kind, from_addr, to_addr, amount, tx_hash, created_at
        FROM pb_operations
-      WHERE tx_hash IS NOT NULL AND status <> 'failed'`,
+      WHERE ${realTxHashSql()} AND status <> 'failed'`,
   );
 
   // Index by both parties so an event is found from either address. PB reports the
@@ -628,7 +629,7 @@ export async function eventHistory(limit = 25, offset = 0) {
        LEFT JOIN LATERAL (
          SELECT o.tx_hash, o.kind
            FROM pb_operations o
-          WHERE o.tx_hash IS NOT NULL
+          WHERE ${realTxHashSql('o.tx_hash')}
             AND split_part(o.operation_key, ':', 2) = g.entity_id::text
             AND split_part(o.operation_key, ':', 1) = CASE g.entity_type
                   WHEN 'charges'         THEN 'charge'

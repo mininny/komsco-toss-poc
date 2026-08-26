@@ -23,6 +23,7 @@ import {
 } from '../chain/keystore.ts';
 import { AppError } from '../lib/errors.ts';
 import { recordActivity } from '../realtime/activity.ts';
+import { onChainHash, realTxHashSql } from './txHash.ts';
 
 type PbSdk = PrivacyBoost;
 
@@ -77,6 +78,24 @@ const POLL_MS = 400;
  * response open, so doubling PB's load to save 0.5s buys nothing.
  */
 const WATCH_POLL_MS = 1_000;
+
+/**
+ * How many hash-less operations one sweep re-asks PB about.
+ *
+ * Each one may open a PB session, and a session takes a per-account advisory lock
+ * that holds a database connection for the round trip. The backlog is finite and
+ * drains over a few sweeps, so there is no reason to make the sweep expensive.
+ */
+const RECONCILE_BATCH = 20;
+
+/**
+ * How long an operation must sit untouched before the sweep re-asks about it.
+ *
+ * Comfortably past settleWaitMs (25s), so a transfer whose own settleLater is still
+ * chasing the hash is left to finish rather than polled from two places at once.
+ */
+const RECONCILE_STALE_MS = 60_000;
+
 const lower = (value: string) => value.toLowerCase();
 
 /**
@@ -321,6 +340,8 @@ export class PbPrivacyPort implements PrivacyPort {
   readonly kind = 'pb' as const;
   private readonly sessions = new Map<string, { sdk: Promise<PbSdk>; openedAt: number }>();
   private feeValidation: Promise<void> | null = null;
+  /** Transfers being polled to completion in the background — see settleLater */
+  private readonly settling = new Set<string>();
 
   /**
    * I3 assumes PB does not remove value as a protocol fee. Validate the app's
@@ -592,9 +613,9 @@ export class PbPrivacyPort implements PrivacyPort {
             commitment: prepared.commitment as Hex,
           });
           await exec(
-            `UPDATE pb_operations SET request_id=$2,tx_hash=$3,status='pending',updated_at=now()
-             WHERE operation_key=$1`,
-            [operationKey, finalized.requestId, finalized.txHash],
+            `UPDATE pb_operations SET request_id=$2,tx_hash=COALESCE($3,tx_hash),status='pending',
+               updated_at=now() WHERE operation_key=$1`,
+            [operationKey, finalized.requestId, onChainHash(finalized.txHash)],
           );
           recordActivity('privacy-boost', 'Privacy Boost가 풀 예치를 접수함', {
             operation: operationKey,
@@ -656,15 +677,16 @@ export class PbPrivacyPort implements PrivacyPort {
             amount,
             recipient: recipient.privacy_address as any,
           });
+          const txHash = onChainHash(result.txHash);
           await exec(
-            `UPDATE pb_operations SET request_id=$2,tx_hash=$3,status='pending',updated_at=now()
-             WHERE operation_key=$1`,
-            [operationKey, result.requestId, result.txHash],
+            `UPDATE pb_operations SET request_id=$2,tx_hash=COALESCE($3,tx_hash),status='pending',
+               updated_at=now() WHERE operation_key=$1`,
+            [operationKey, result.requestId, txHash],
           );
           recordActivity('privacy-boost', 'Privacy Boost가 은닉 전송을 접수함', {
             operation: operationKey,
             requestId: result.requestId,
-            transactionHash: result.txHash,
+            transactionHash: txHash,
           });
         } catch (error) {
           await this.recordSubmissionError(operationKey, error);
@@ -673,6 +695,9 @@ export class PbPrivacyPort implements PrivacyPort {
       }
     });
     await this.waitUntil(operationKey, 'preconfirmed');
+    // The transaction hash lands with the completed status, which this call does not
+    // wait for. Chase it in the background so the audit log has something to link.
+    this.settleLater(operationKey);
     recordActivity('privacy-boost', '은닉 전송 사전 확정', {
       operation: operationKey,
       from,
@@ -714,15 +739,16 @@ export class PbPrivacyPort implements PrivacyPort {
             amount,
             recipient: owner,
           });
+          const txHash = onChainHash(result.txHash);
           await exec(
-            `UPDATE pb_operations SET request_id=$2,tx_hash=$3,status='pending',updated_at=now()
-             WHERE operation_key=$1`,
-            [operationKey, result.requestId, result.txHash],
+            `UPDATE pb_operations SET request_id=$2,tx_hash=COALESCE($3,tx_hash),status='pending',
+               updated_at=now() WHERE operation_key=$1`,
+            [operationKey, result.requestId, txHash],
           );
           recordActivity('privacy-boost', 'Privacy Boost가 은닉 인출을 접수함', {
             operation: operationKey,
             requestId: result.requestId,
-            transactionHash: result.txHash,
+            transactionHash: txHash,
           });
         } catch (error) {
           await this.recordSubmissionError(operationKey, error);
@@ -738,6 +764,99 @@ export class PbPrivacyPort implements PrivacyPort {
       amount,
     });
     return refFor(operationKey);
+  }
+
+  /**
+   * Re-ask PB about operations that finished without leaving a transaction hash.
+   *
+   * send() answers at preconfirmed, and PB only reports the pool transaction's hash
+   * with the completed status. A payment goes on to wait for completed and picks it
+   * up; a cancel's reverse leg (환불) and a redemption's payout transfer (출금) stop
+   * at preconfirmed, so the hash was on chain and nobody ever went back for it —
+   * those were the audit log's untraceable rows.
+   *
+   * settleLater now chases it as each transfer is made, but that only helps
+   * transfers made from here on, and it dies with the process. This is the other
+   * half: a bounded pass that picks up whatever was left behind, whether by an older
+   * build or by a restart mid-chase. The request id is what makes it possible — it
+   * was stored at submit time and simply never used again.
+   *
+   * Rows round-robin by updated_at (every refresh touches it), so a row PB cannot
+   * answer for falls to the back of the queue instead of being retried in a spin.
+   *
+   * Returns how many gained a hash, for the sweep's log.
+   */
+  async reconcilePending(limit = RECONCILE_BATCH): Promise<number> {
+    const rows = await q<{ operation_key: string }>(
+      `SELECT operation_key FROM pb_operations
+        WHERE request_id IS NOT NULL AND status <> 'failed'
+          AND NOT (${realTxHashSql()})
+          AND updated_at < now() - ($1 || ' milliseconds')::interval
+        ORDER BY updated_at ASC LIMIT $2`,
+      [String(RECONCILE_STALE_MS), limit],
+    );
+    // A transfer whose own settleLater is still running owns it; leave it alone.
+    const keys = rows.map((r) => r.operation_key).filter((key) => !this.settling.has(key));
+    if (!keys.length) return 0;
+
+    const filled = await mapWithLimit(keys, SESSION_FANOUT, async (operationKey) => {
+      try {
+        const op = await this.refreshOperation(operationKey);
+        return onChainHash(op.tx_hash) ? 1 : 0;
+      } catch (error) {
+        // One unreachable account must not stop the rest of the batch
+        recordActivity(
+          'privacy-boost',
+          '작업 추적 정보를 다시 가져오지 못함',
+          { operation: operationKey, error: safeError(error) },
+          'debug',
+        );
+        return 0;
+      }
+    });
+    return filled.reduce<number>((sum, one) => sum + one, 0);
+  }
+
+  /**
+   * Follow a preconfirmed transfer to its terminal status, detached.
+   *
+   * send() answers at preconfirmed — that speed is the point of the pool — but PB
+   * only reports the pool transaction's hash with the completed status. A flow that
+   * stops at preconfirmed therefore never learns it, and the operation keeps a
+   * request id with no trace beside it.
+   *
+   * Payment is fine because the payment state machine waits for completed on its
+   * own. The reverse leg of a cancel (환불) and a redemption's payout transfer (출금)
+   * do not, so those two were the rows the audit log could never link — the hash was
+   * on chain, nobody ever went back for it.
+   *
+   * Not awaited, the same way the I3 conservation check is not: the caller already
+   * has its answer and this only fills the trace in behind it. refreshOperation is
+   * idempotent and returns at once on a terminal row, so overlapping with a domain
+   * watch costs a poll, not correctness.
+   */
+  private settleLater(operationKey: string): void {
+    if (this.settling.has(operationKey)) return;
+    this.settling.add(operationKey);
+    void (async () => {
+      const deadline = Date.now() + requiredPbConfig().settleWaitMs;
+      try {
+        while (Date.now() < deadline) {
+          const op = await this.refreshOperation(operationKey);
+          if (op.status === 'completed' || op.status === 'failed') return;
+          await sleep(WATCH_POLL_MS);
+        }
+      } catch (error) {
+        recordActivity(
+          'privacy-boost',
+          '은닉 전송 완료 상태를 확인하지 못함',
+          { operation: operationKey, error: safeError(error) },
+          'warn',
+        );
+      } finally {
+        this.settling.delete(operationKey);
+      }
+    })();
   }
 
   /**
@@ -827,7 +946,13 @@ export class PbPrivacyPort implements PrivacyPort {
       operationKey,
     ]);
     if (!op) throw new Error(`unknown PB operation: ${operationKey}`);
-    if (['completed', 'failed'].includes(op.status)) return op;
+    // 'failed' is final — there is no transaction to learn about. 'completed' normally
+    // is too, but a row can reach it holding no usable hash: send() answers at
+    // preconfirmed and PB only reports the hash with the completed status, so a flow
+    // that stopped there left the column empty (or, before onChainHash, holding a
+    // placeholder). That one case is allowed to ask once more.
+    if (op.status === 'failed') return op;
+    if (op.status === 'completed' && onChainHash(op.tx_hash)) return op;
     const owner = (op.from_addr ?? op.to_addr) as Address;
     const sdk = await this.session(owner);
     if (op.status === 'outcome_unknown') return this.recoverFromHistory(op, sdk);
@@ -848,7 +973,7 @@ export class PbPrivacyPort implements PrivacyPort {
       `UPDATE pb_operations SET status=$2,tx_hash=COALESCE($3,tx_hash),
          last_error=CASE WHEN $2='failed' THEN COALESCE(last_error,'Privacy Boost operation failed') ELSE last_error END,
          updated_at=now() WHERE operation_key=$1`,
-      [operationKey, status, remote.txHash ?? null],
+      [operationKey, status, onChainHash(remote.txHash)],
     );
     if (status !== op.status) {
       recordActivity(
@@ -859,7 +984,7 @@ export class PbPrivacyPort implements PrivacyPort {
           kind: op.kind,
           previousStatus: op.status,
           status,
-          transactionHash: remote.txHash ?? op.tx_hash,
+          transactionHash: onChainHash(remote.txHash) ?? op.tx_hash,
         },
         status === 'failed' ? 'error' : 'info',
       );
@@ -898,9 +1023,9 @@ export class PbPrivacyPort implements PrivacyPort {
     );
     if (candidates.length === 1) {
       await exec(
-        `UPDATE pb_operations SET status='completed',tx_hash=$2,last_error=NULL,updated_at=now()
-         WHERE operation_key=$1`,
-        [op.operation_key, candidates[0]!.txHash],
+        `UPDATE pb_operations SET status='completed',tx_hash=COALESCE($2,tx_hash),last_error=NULL,
+           updated_at=now() WHERE operation_key=$1`,
+        [op.operation_key, onChainHash(candidates[0]!.txHash)],
       );
     }
     return (await q1<OperationRow>(`SELECT * FROM pb_operations WHERE operation_key=$1`, [

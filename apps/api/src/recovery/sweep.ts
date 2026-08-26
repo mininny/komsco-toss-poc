@@ -7,6 +7,7 @@ import { resumeRedemption, resumeWithdrawal } from '../domain/settlement.ts';
 import { resumeCancel, expireStaleCancels } from '../domain/cancel.ts';
 import { resumeProvisioning } from '../domain/provisioning.ts';
 import { forceRecover } from '../domain/admin.ts';
+import { privacy } from '../privacy/index.ts';
 import type { Address } from '@chak/shared';
 
 /**
@@ -125,6 +126,19 @@ export async function sweepOnce(): Promise<number> {
     } catch (e) {
       logger.error({ err: e, actorId: j.actor_id }, 'provisioning resume failed');
     }
+  }
+
+  // PB operations that finished without leaving a transaction hash. A shielded
+  // transfer is answered at preconfirmed and the pool transaction's hash only comes
+  // with the completed status, so a cancel's reverse leg and a redemption's payout
+  // transfer never went back for it — the audit log had nothing to link on exactly
+  // those two rows. The adapter chases it as each transfer is made now, but that
+  // dies with the process and does nothing for what is already stored.
+  try {
+    const filled = await privacy.reconcilePending();
+    if (filled) logger.info({ filled }, 'pb transaction traces recovered');
+  } catch (e) {
+    logger.error({ err: e }, 'pb trace reconcile failed');
   }
 
   const recoveries = await q<{

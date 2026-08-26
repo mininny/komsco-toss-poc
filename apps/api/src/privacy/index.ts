@@ -306,6 +306,10 @@ class PolicyPrivacyPort implements PrivacyPort {
     return this.inner.auditDecrypt(auditor, target, range);
   }
 
+  reconcilePending(limit?: number) {
+    return this.inner.reconcilePending(limit);
+  }
+
   poolHoldings() {
     return this.inner.poolHoldings();
   }

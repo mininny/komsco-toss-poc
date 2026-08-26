@@ -85,6 +85,18 @@ export interface PrivacyPort {
     range?: { from?: Date; to?: Date },
   ): Promise<PbEntry[]>;
 
+  /**
+   * Re-ask the provider about operations that finished without leaving a
+   * transaction hash, and record any that now have one. Returns how many gained one.
+   *
+   * A shielded transfer is answered at preconfirmed, but the pool transaction's hash
+   * only comes with the completed status — so a flow that stops at preconfirmed
+   * leaves a hole the audit view cannot fill. Driven by the recovery sweep rather
+   * than by any request, and safe to call repeatedly: it is a read plus an
+   * idempotent write of what the provider reports.
+   */
+  reconcilePending(limit?: number): Promise<number>;
+
   /** For the I3 check: total LCT the pool actually holds */
   poolHoldings(): Promise<bigint>;
 
