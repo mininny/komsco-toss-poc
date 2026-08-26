@@ -2,29 +2,30 @@
 /**
  * Registers merchant payout wallets in MerchantRegistry.
  *
- * A payout now unshields and redeems at 출금 지갑 (domain/settlement.ts), and both
+ * A payout unshields and redeems at 출금 지갑 (domain/settlement.ts), and both
  * gates demand a registry entry: LCT._checkParty, to receive the LCT unshielded
  * there, and ChakExchange.redeem's isActive. Seed.s.sol does this for new
  * environments; this script does it for one already seeded, without the seed's
- * other side effects — it would also top user mKRW and the subsidy budget back up
- * to their initial values, which on a live demo is not what anyone asked for.
+ * other effects — that would also top user mKRW and the subsidy budget back to
+ * their initial values, which is not something to do quietly to a live demo.
  *
  *   node scripts/register-payout-wallets.mjs --env-file .env.devnet-pb            # dry run
  *   node scripts/register-payout-wallets.mjs --env-file .env.devnet-pb --confirm
  *
  * Idempotent: an address already active is skipped, so a partial run resumes.
  *
- * Note this is a public, permanent record. register() writes regionCode and
- * businessCode into a public mapping, so 출금 지갑 becomes publicly linkable to the
- * same merchant as 가맹점 지갑. setStatus can deactivate an entry later, but it
- * cannot unpublish it.
+ * Addresses derive the same way Seed.s.sol derives them — payout at
+ * MERCHANT_BASE + 2j, settlement at +2j+1 — so the two cannot drift apart.
+ *
+ * This writes a public, permanent record. register() stores regionCode and
+ * businessCode in a public mapping, so 출금 지갑 becomes publicly linkable to the
+ * same merchant as 가맹점 지갑. setStatus can deactivate an entry later; nothing
+ * can unpublish it.
  */
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPublicClient, createWalletClient, http, defineChain } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
-import pg from 'pg';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (n, d) => {
@@ -35,8 +36,8 @@ const arg = (n, d) => {
   return nx && !nx.startsWith('--') ? nx : d;
 };
 const confirm = process.argv.includes('--confirm');
-
 const envFile = arg('env-file', '.env.devnet-pb');
+
 const env = Object.fromEntries(
   readFileSync(join(ROOT, envFile), 'utf8')
     .split('\n')
@@ -53,78 +54,81 @@ const env = Object.fromEntries(
     }),
 );
 
-const REGISTRY_ABI = [
-  {
-    name: 'isActive',
-    type: 'function',
-    stateMutability: 'view',
-    inputs: [{ name: 'account', type: 'address' }],
-    outputs: [{ type: 'bool' }],
-  },
-  {
-    name: 'register',
-    type: 'function',
-    stateMutability: 'nonpayable',
-    inputs: [
-      { name: 'account', type: 'address' },
-      { name: 'regionCode', type: 'uint16' },
-      { name: 'businessCode', type: 'uint16' },
-    ],
-    outputs: [],
-  },
-];
+for (const k of ['RPC_URL', 'ADDR_MERCHANT', 'OPERATOR_PK', 'WALLET_MNEMONIC']) {
+  if (!env[k]) die(`${envFile}에 ${k}이(가) 없습니다`);
+}
 
-const chain = defineChain({
-  id: Number(env.CHAIN_ID),
-  name: 'chak',
-  nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-  rpcUrls: { default: { http: [env.RPC_URL] } },
-});
-const publicClient = createPublicClient({ chain, transport: http(env.RPC_URL) });
-const operator = privateKeyToAccount(env.OPERATOR_PK);
-const wallet = createWalletClient({ account: operator, chain, transport: http(env.RPC_URL) });
+function die(msg) {
+  console.error(`\n  ${msg}\n`);
+  process.exit(1);
+}
 
-// The registry stores a business code per merchant; reuse each merchant's own so the
-// payout wallet is not filed under a category its sales never came from.
-const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
-await db.connect();
-const { rows } = await db.query(
-  `SELECT a.slug, a.display_name, a.business_code,
-          MAX(CASE WHEN w.kind='personal' THEN w.address END) AS payout
-   FROM actors a JOIN wallets w ON w.actor_id=a.id
-   WHERE a.role='merchant' GROUP BY a.slug, a.display_name, a.business_code ORDER BY a.slug`,
-);
-await db.end();
+/** Never let the operator key reach stdout, including on a cast failure. */
+function cast(args, { secret } = {}) {
+  const r = spawnSync('cast', args, { encoding: 'utf8' });
+  if (r.status !== 0) {
+    const scrub = (s) =>
+      secret
+        ? String(s ?? '')
+            .split(secret)
+            .join('<redacted>')
+        : String(s ?? '');
+    die(`cast ${args[0]} 실패\n  ${scrub(r.stderr).trim().split('\n').slice(0, 4).join('\n  ')}`);
+  }
+  return r.stdout.trim();
+}
 
-const region = Number(env.DEMO_REGION_CODE);
-console.log(`\nMerchantRegistry ${env.ADDR_MERCHANT}  ·  region ${region}  ·  ${envFile}`);
-console.log(confirm ? '' : '\n  DRY RUN — pass --confirm to send transactions\n');
+const RPC = env.RPC_URL;
+const REG = env.ADDR_MERCHANT;
+const region = String(Number(env.DEMO_REGION_CODE ?? 11110));
+const base = Number(env.WALLET_INDEX_MERCHANT_BASE ?? 20);
+const count = Number(env.DEMO_MERCHANT_COUNT ?? 4);
+// Same order Seed.s.sol uses: grocery, butcher, salon, pharmacy
+const BIZ = [5100, 5200, 7200, 5910];
+
+console.log(`\n  MerchantRegistry ${REG}`);
+console.log(`  region ${region} · ${count} merchants · ${envFile}`);
+if (!confirm) console.log('\n  DRY RUN — 실제로 보내려면 --confirm 을 붙이십시오');
+console.log('');
 
 let sent = 0;
-for (const m of rows) {
-  const active = await publicClient.readContract({
-    address: env.ADDR_MERCHANT,
-    abi: REGISTRY_ABI,
-    functionName: 'isActive',
-    args: [m.payout],
-  });
-  const label = `${m.slug.padEnd(10)} ${String(m.display_name).padEnd(8)} ${m.payout}`;
-  if (active) {
-    console.log(`  skip      ${label}  (already active)`);
+for (let j = 0; j < count; j++) {
+  const payout = cast([
+    'wallet',
+    'address',
+    '--mnemonic',
+    env.WALLET_MNEMONIC,
+    '--mnemonic-index',
+    String(base + 2 * j),
+  ]);
+  const active = cast(['call', REG, 'isActive(address)(bool)', payout, '--rpc-url', RPC]);
+  const label = `merchant${j + 1}  ${payout}  biz=${BIZ[j]}`;
+
+  if (active === 'true') {
+    console.log(`  skip        ${label}  (이미 등록됨)`);
     continue;
   }
   if (!confirm) {
-    console.log(`  would register ${label}  biz=${m.business_code}`);
+    console.log(`  would add   ${label}`);
     continue;
   }
-  const hash = await wallet.writeContract({
-    address: env.ADDR_MERCHANT,
-    abi: REGISTRY_ABI,
-    functionName: 'register',
-    args: [m.payout, region, Number(m.business_code)],
-  });
-  const rc = await publicClient.waitForTransactionReceipt({ hash });
-  console.log(`  registered ${label}  biz=${m.business_code}  ${rc.status}  ${hash}`);
+  cast(
+    [
+      'send',
+      REG,
+      'register(address,uint16,uint16)',
+      payout,
+      region,
+      String(BIZ[j]),
+      '--rpc-url',
+      RPC,
+      '--private-key',
+      env.OPERATOR_PK,
+    ],
+    { secret: env.OPERATOR_PK },
+  );
+  const now = cast(['call', REG, 'isActive(address)(bool)', payout, '--rpc-url', RPC]);
+  console.log(`  registered  ${label}  active=${now}`);
   sent++;
 }
-console.log(`\n${confirm ? `${sent} registered` : 'dry run complete'}\n`);
+console.log(`\n  ${confirm ? `${sent}건 등록 완료` : 'dry run 완료'}\n`);
