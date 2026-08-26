@@ -192,10 +192,26 @@ function sdkConfig() {
   };
 }
 
+/**
+ * The custody key PB signs with.
+ *
+ * Restricted to wallets that legitimately hold a pool account. That used to mean
+ * gov wallets alone, which is why the lookup filtered on kind='gov' — but a payout
+ * now lands in the merchant's 출금 지갑 by way of a shielded transfer
+ * (domain/settlement.ts), so that wallet needs a session too and it is kind
+ * 'personal'. Without this it failed as 'no custody key', 500, with the redemption
+ * parked at send_submitted.
+ *
+ * A user's personal wallet is still excluded. It holds mKRW, never a pool
+ * position, and nothing should be able to open a PB session against it.
+ */
 async function signingAccount(owner: Address) {
   if (lower(owner) === lower(config.addr.auditor)) return privateKeyToAccount(config.keys.auditor);
   const wallet = await q1<{ enc_key: EncryptedKey }>(
-    `SELECT enc_key FROM wallets WHERE lower(address)=lower($1) AND kind='gov'`,
+    `SELECT w.enc_key FROM wallets w
+       JOIN actors a ON a.id = w.actor_id
+      WHERE lower(w.address)=lower($1)
+        AND (w.kind='gov' OR (w.kind='personal' AND a.role='merchant'))`,
     [owner],
   );
   if (!wallet) throw new Error(`no custody key for PB account ${owner}`);
