@@ -51,7 +51,6 @@ import {
   useToasts,
   won,
   num,
-  shortAddr,
   hhmm,
   ymd,
   mdhm,
@@ -297,7 +296,10 @@ function Home({ balance, history, go }: any) {
       <AppHeader>
         {/* Search and notifications are outside this PoC — the slots stay, disabled */}
         <HeadIcon n="search" label="검색" />
-        <HeadIcon n="bell" label="알림" />
+        {/* No notification centre in this PoC. What would fill one — payments,
+            charges, refunds — is already the 이용내역 tab, so the bell opens it
+            rather than sitting dead under a tap */}
+        <HeadIcon n="bell" label="알림" onClick={() => go({ s: 'hist' })} />
         <HeadIcon n="user" label="마이페이지" onClick={() => go({ s: 'mypage' })} />
       </AppHeader>
 
@@ -952,10 +954,10 @@ function Accounts({ me, balance, go }: any) {
           </div>
           <FRow k="잔액">{won(balance?.mkrwPersonal)}</FRow>
           <FRow k="등록일">{me?.createdAt ? ymd(me.createdAt) : '-'}</FRow>
-          {/* Abbreviated so it stays on one line. Full-length, a 42-character
-              address wrapped onto three and pushed the card out of shape */}
-          <FRow k="지갑 주소" mono>
-            {shortAddr(me?.personal)}
+          {/* Full address, on its own line. Abbreviating it fit the row but
+              left nothing to check an address against */}
+          <FRow k="지갑 주소" mono stack>
+            {me?.personal ?? '-'}
           </FRow>
         </FieldCard>
 

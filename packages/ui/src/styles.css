@@ -593,6 +593,16 @@ body.in-app:has(.app-shell--console) { --p-chrome: var(--p-bg); }
   letter-spacing: -.01em; min-width: 0; overflow-wrap: anywhere; }
 .frow .fv.mono { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; }
 .frow .fv.sub { color: var(--p-sub); font-weight: 600; }
+/* Value on its own line. A 42-character address cannot share a row with its
+   label and stay readable, and letting it wrap turned one row into three and
+   pushed the card out of shape. It sits below at a size that fits the phone
+   viewport whole; the overflow is a safety valve for unusually narrow devices,
+   so the address stays on one line rather than wrapping there either. */
+.frow--stack { flex-direction: column; align-items: stretch; gap: 3px; }
+.frow--stack .fv { margin-left: 0; text-align: left; white-space: nowrap;
+  overflow-wrap: normal; font-size: 11.5px; letter-spacing: -.01em;
+  overflow-x: auto; scrollbar-width: none; }
+.frow--stack .fv::-webkit-scrollbar { display: none; }
 .fc-head { display: flex; align-items: center; gap: 8px; padding: 14px 0 2px; }
 .fc-head .fh-name { font-size: 14px; font-weight: 700; }
 .fc-head .fh-name.sub { color: var(--p-sub); }

@@ -184,14 +184,18 @@ export function FRow({
   children,
   mono,
   sub,
+  /** Value on its own line below the label — for one that cannot share a row
+      with it and still be read, such as a full 42-character address */
+  stack,
 }: {
   k: string;
   children: ReactNode;
   mono?: boolean;
   sub?: boolean;
+  stack?: boolean;
 }) {
   return (
-    <div className="frow">
+    <div className={`frow ${stack ? 'frow--stack' : ''}`}>
       <span className="fk">{k}</span>
       <span className={`fv ${mono ? 'mono' : ''} ${sub ? 'sub' : ''}`}>{children}</span>
     </div>

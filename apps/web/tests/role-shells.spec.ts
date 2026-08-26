@@ -632,8 +632,9 @@ test.describe('다크 모드 기기', () => {
   const chrome = (page: Page) =>
     page.evaluate(() => ({
       body: getComputedStyle(document.body).backgroundColor,
-      themeColors: [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
-        .map((m) => m.content),
+      themeColors: [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')].map(
+        (m) => m.content,
+      ),
     }));
 
   test('the app paints the document chrome in its own light color', async ({ page }) => {
@@ -888,4 +889,40 @@ test('audit log opens for anyone who reached the admin console', async ({ page }
   // Proof the door opened is that parties show in plaintext
   await expect(page.getByRole('heading', { name: '거래 열람' })).toBeVisible();
   await expect(page.getByText('동네슈퍼').first()).toBeVisible();
+});
+
+/**
+ * The wallet address must read whole and on one line.
+ *
+ * Abbreviating it fit the row but left nothing to check an address against;
+ * printing it in full beside the label wrapped onto three lines and pushed the
+ * card out of shape. It now takes its own line, sized to fit the viewport.
+ */
+test('the wallet address shows in full on a single line', async ({ page }) => {
+  await page.goto('/user');
+  await page.getByRole('button', { name: '전체메뉴' }).click();
+  await page.getByRole('button', { name: '계좌관리' }).click();
+
+  const addr = page.locator('.frow--stack .fv');
+  await expect(addr).toHaveText('0x0000000000000000000000000000000000000001');
+
+  // One line: the rendered box is a single line-height, and nothing overflows it
+  const box = await addr.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      lines: Math.round(el.getBoundingClientRect().height / parseFloat(cs.lineHeight || '16')),
+      overflows: el.scrollWidth > el.clientWidth + 1,
+      wrap: cs.whiteSpace,
+    };
+  });
+  expect(box.wrap).toBe('nowrap');
+  expect(box.lines).toBe(1);
+  expect(box.overflows).toBe(false); // fits without needing the scroll safety valve
+});
+
+/** The bell had no handler at all — it opens 이용내역, which is what would fill a notification centre */
+test('the user app bell opens 이용내역', async ({ page }) => {
+  await page.goto('/user');
+  await page.getByRole('button', { name: '알림' }).click();
+  await expect(page.getByRole('heading', { name: '이용내역' })).toBeVisible();
 });
