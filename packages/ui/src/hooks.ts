@@ -30,8 +30,8 @@ const ROLE_NOUN: Record<Role, string> = {
  * those slugs works here.
  */
 const DEFAULT_PERSONA: Record<Role, string> = {
-  user: 'user2', // 이서연
-  merchant: 'merchant2', // 우리정육점
+  user: 'user3', // 박지훈
+  merchant: 'merchant4', // 튼튼약국
   admin: 'admin', // 조폐공사 운영자 — the only one
 };
 
